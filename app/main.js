@@ -60,6 +60,7 @@ let serviceReady = null;
 let serviceRecovering = null;
 let waitingForInstaller = false;
 let wantShowAfterWait = false;
+let appReady = false;
 let quitting = false;
 let installingUpdate = false;
 let deliberate = false;          // stopService is ending the service: do not restart it
@@ -130,15 +131,16 @@ function readSavedAppSettingsFile() {
     return parsed && typeof parsed === "object" ? parsed : {};
   } catch { return {}; }
 }
-/** @returns {{ closeToTray: boolean, theme: ThemePref, autoCheckUpdates: boolean, updateChannel: UpdateChannel, updateChannelAuto: boolean, updateSource: UpdateSource, macOnboardingDone: boolean }} */
+/** @returns {{ closeToTray: boolean, hideDockWhenClosed: boolean, theme: ThemePref, autoCheckUpdates: boolean, updateChannel: UpdateChannel, updateChannelAuto: boolean, updateSource: UpdateSource, macOnboardingDone: boolean }} */
 function readAppSettings() {
-  const defaults = { closeToTray: true, theme: /** @type {ThemePref} */ ("hades"), autoCheckUpdates: true };
+  const defaults = { closeToTray: true, hideDockWhenClosed: true, theme: /** @type {ThemePref} */ ("hades"), autoCheckUpdates: true };
   const parsed = readSavedAppSettingsFile();
   const hasExplicitChannel = parsed.updateChannel === "stable" || parsed.updateChannel === "beta";
   const updateChannel = resolveUpdateChannel(hasExplicitChannel ? parsed.updateChannel : null, app.getVersion());
   const updateSource = resolveUpdateSource(parsed.updateSource);
   return {
     closeToTray: typeof parsed.closeToTray === "boolean" ? parsed.closeToTray : defaults.closeToTray,
+    hideDockWhenClosed: typeof parsed.hideDockWhenClosed === "boolean" ? parsed.hideDockWhenClosed : defaults.hideDockWhenClosed,
     theme: typeof parsed.theme === "string" ? /** @type {ThemePref} */ (parsed.theme) : defaults.theme,
     autoCheckUpdates: typeof parsed.autoCheckUpdates === "boolean" ? parsed.autoCheckUpdates : defaults.autoCheckUpdates,
     updateChannel,
@@ -147,11 +149,12 @@ function readAppSettings() {
     macOnboardingDone: parsed.macOnboardingDone === true,
   };
 }
-/** @param {{ closeToTray: boolean, theme: ThemePref, autoCheckUpdates: boolean, updateChannel?: UpdateChannel, updateSource?: UpdateSource, macOnboardingDone?: boolean }} s */
+/** @param {{ closeToTray: boolean, hideDockWhenClosed: boolean, theme: ThemePref, autoCheckUpdates: boolean, updateChannel?: UpdateChannel, updateSource?: UpdateSource, macOnboardingDone?: boolean }} s */
 function writeAppSettings(s) {
   /** @type {Record<string, unknown>} */
   const out = {
     closeToTray: s.closeToTray,
+    hideDockWhenClosed: s.hideDockWhenClosed,
     theme: s.theme,
     autoCheckUpdates: s.autoCheckUpdates,
   };
@@ -548,8 +551,19 @@ function createWindow() {
     // closing the window quits the app.
     if (!quitting && !SHOTS && !readAppSettings().closeToTray) { quitting = true; app.quit(); }
   });
-  win.on("closed", () => { win = null; });
+  win.on("closed", () => {
+    win = null;
+    syncDockVisibility();
+  });
   if (SHOTS) win.once("ready-to-show", () => { if (win) win.show(); });
+}
+
+function syncDockVisibility({ startupHidden = false } = {}) {
+  if (!MAC || SHOTS || quitting) return null;
+  const s = readAppSettings();
+  const hasWindow = !!(win && !win.isDestroyed());
+  const shouldHide = !hasWindow && !!(s.closeToTray && s.hideDockWhenClosed) && (startupHidden || appReady);
+  return platform.setDockVisible(!shouldHide);
 }
 
 /** @param {number} pid */
@@ -599,8 +613,14 @@ function bringWindowToFront() {
 
 function showWindow() {
   if (waitingForInstaller) { wantShowAfterWait = true; return; }
+  const dockShown = (MAC && !SHOTS && !quitting) ? platform.setDockVisible(true) : null;
   if (!win || win.isDestroyed()) createWindow();
   bringWindowToFront();
+  if (dockShown) {
+    dockShown.then(() => {
+      if (win && !win.isDestroyed() && !quitting && !platform.isDockHidden()) bringWindowToFront();
+    }).catch(() => {});
+  }
   if (!SHOTS && !child && !deliberate && !quitting && !installingUpdate && !flasherState.active && !isFirmwareLockActive()) {
     recoverService({ resetCrashes: true, notify: true }).catch(() => {});
   }
@@ -790,12 +810,14 @@ ipcMain.handle("set-app-settings", (_e, changes) => {
   let sourceChanged = false;
   const s = {
     closeToTray: prev.closeToTray,
+    hideDockWhenClosed: prev.hideDockWhenClosed,
     theme: prev.theme,
     autoCheckUpdates: prev.autoCheckUpdates,
     updateSource: prev.updateSource,
     macOnboardingDone: prev.macOnboardingDone,
   };
   if (typeof changes.closeToTray === "boolean") s.closeToTray = changes.closeToTray;
+  if (typeof changes.hideDockWhenClosed === "boolean") s.hideDockWhenClosed = changes.hideDockWhenClosed;
   if (typeof changes.autoCheckUpdates === "boolean") s.autoCheckUpdates = changes.autoCheckUpdates;
   if (typeof changes.macOnboardingDone === "boolean") s.macOnboardingDone = changes.macOnboardingDone;
   if (typeof changes.theme === "string" && (changes.theme === "auto" || Object.prototype.hasOwnProperty.call(THEME_CHROME, changes.theme))) {
@@ -811,6 +833,9 @@ ipcMain.handle("set-app-settings", (_e, changes) => {
     s.updateSource = changes.updateSource;
   }
   writeAppSettings(explicitChannel ? { ...s, updateChannel: explicitChannel } : s);
+  if (typeof changes.hideDockWhenClosed === "boolean" || typeof changes.closeToTray === "boolean") {
+    syncDockVisibility();
+  }
   if (typeof changes.autoCheckUpdates === "boolean") syncAutoUpdateSchedule();
   if (channelChanged || sourceChanged) invalidateUpdateCache();
   if (typeof changes.autostart === "boolean" && !SHOTS) {
@@ -944,6 +969,7 @@ if (!app.requestSingleInstanceLock()) {
     }
     showWindow();
   });
+  if (MAC && !SHOTS && HIDDEN) syncDockVisibility({ startupHidden: true });
   app.whenReady().then(async () => {
     if (WINDOWS && PACKAGED && !FAKE && !SHOTS && readUpdatingLock()) {
       waitingForInstaller = true;
@@ -1009,11 +1035,14 @@ if (!app.requestSingleInstanceLock()) {
     }
     if (quitting) { renderBridge?.close(); return; }
     serviceReady = recoverService({ resetCrashes: true });
+    appReady = true;
     const shouldShow = !HIDDEN || SHOTS || wantShowAfterWait;
     wantShowAfterWait = false;
     if (shouldShow) {
       createWindow();   // load renderer in parallel while the service starts
       if (!SHOTS) bringWindowToFront();
+    } else {
+      syncDockVisibility();
     }
     try {
       await serviceReady;

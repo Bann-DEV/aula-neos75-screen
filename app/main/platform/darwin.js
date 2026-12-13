@@ -21,6 +21,41 @@ function createDarwinAdapter({ app, Menu, nativeImage, appDir, execFile, shell, 
       try { resolve(JSON.parse(stdout)); } catch (parseError) { reject(parseError); }
     });
   });
+  const DOCK_HIDE_COOLDOWN_MS = 1100;
+  let dockDesired = true;
+  let dockHidden = false;
+  let lastDockHideAt = -Infinity;
+  /** @type {NodeJS.Timeout | null} */
+  let dockHideTimer = null;
+  let dockShowInFlight = false;
+  const clearDockHideTimer = () => {
+    if (dockHideTimer) {
+      clearTimeout(dockHideTimer);
+      dockHideTimer = null;
+    }
+  };
+  const scheduleDockHide = () => {
+    clearDockHideTimer();
+    if (dockDesired) return;
+    const doHide = () => {
+      dockHideTimer = null;
+      if (dockDesired || dockShowInFlight) return;
+      lastDockHideAt = Date.now();
+      dockHidden = true;
+      if (typeof app.dock?.hide === "function") {
+        app.dock.hide();
+      } else if (typeof app.setActivationPolicy === "function") {
+        app.setActivationPolicy("accessory");
+      }
+    };
+    const elapsed = Date.now() - lastDockHideAt;
+    if (elapsed >= DOCK_HIDE_COOLDOWN_MS) {
+      doHide();
+    } else {
+      dockHideTimer = setTimeout(doHide, DOCK_HIDE_COOLDOWN_MS - elapsed);
+      if (typeof dockHideTimer.unref === "function") dockHideTimer.unref();
+    }
+  };
   return {
     async platformCapabilities(paths) {
       const helper = helperBinary(paths);
@@ -132,6 +167,35 @@ function createDarwinAdapter({ app, Menu, nativeImage, appDir, execFile, shell, 
     },
     bindTray() {},
     adoptDevAutostart() {},
+    setDockVisible(visible) {
+      if (!visible) {
+        dockDesired = false;
+        if (dockShowInFlight) return null;
+        const stillVisible = typeof app.dock?.isVisible === "function" ? app.dock.isVisible() : !dockHidden;
+        if (dockHidden && !stillVisible && !dockHideTimer) return null;
+        scheduleDockHide();
+        return null;
+      }
+      dockDesired = true;
+      clearDockHideTimer();
+      const alreadyVisible = typeof app.dock?.isVisible === "function" ? app.dock.isVisible() : !dockHidden;
+      if (!dockHidden && !dockShowInFlight && alreadyVisible) return null;
+      dockHidden = false;
+      if (typeof app.dock?.show === "function") {
+        dockShowInFlight = true;
+        return Promise.resolve(app.dock.show()).catch(() => {}).finally(() => {
+          dockShowInFlight = false;
+          if (!dockDesired) scheduleDockHide();
+        });
+      }
+      if (typeof app.setActivationPolicy === "function") {
+        app.setActivationPolicy("regular");
+      }
+      return null;
+    },
+    isDockHidden() {
+      return dockHidden || !dockDesired;
+    },
     autostartSupported: app.isPackaged,
     loginItemSettings: () => app.getLoginItemSettings(),
     setAutostart(enabled) {

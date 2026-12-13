@@ -331,7 +331,12 @@ function createMacGuideController(deps) {
         });
         guideWin = win;
         win.setAlwaysOnTop(true, "floating");
-        try { win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch { /* ignore */ }
+        const skipTransform = Boolean(platform.isDockHidden?.());
+        try {
+          win.setVisibleOnAllWorkspaces(true, skipTransform
+            ? { visibleOnFullScreen: true, skipTransformProcessType: true }
+            : { visibleOnFullScreen: true });
+        } catch { /* ignore */ }
         positionGuide(win);
         win.on("closed", () => {
           if (guideWin === win) {

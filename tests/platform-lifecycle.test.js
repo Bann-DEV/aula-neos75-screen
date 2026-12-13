@@ -166,3 +166,183 @@ test("the native quit path keeps the app alive during a protected write", t => {
   assert.equal(vm.runInContext("quitting", h.context), false);
   assert.deepEqual(h.exits, []);
 });
+
+test("macOS adapter hides and shows Dock with 1100ms cooldown and in-flight show protection", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const calls = [];
+  let visible = true;
+  let resolveShow = null;
+  const dock = {
+    isVisible: () => visible,
+    hide() { visible = false; calls.push("hide"); },
+    show() {
+      calls.push("show");
+      return new Promise(resolve => {
+        resolveShow = () => { visible = true; resolve(); };
+      });
+    },
+  };
+  const darwin = createPlatformAdapter("darwin", { app: { isPackaged: true, dock } });
+  const win32 = createPlatformAdapter("win32", { app: { isPackaged: true }, execPath: "a", appDir: "b" });
+
+  // Windows adapter is a no-op.
+  assert.equal(win32.setDockVisible(false), null);
+  assert.equal(win32.isDockHidden(), false);
+
+  // Already visible is a no-op.
+  assert.equal(darwin.isDockHidden(), false);
+  assert.equal(darwin.setDockVisible(true), null);
+  assert.deepEqual(calls, []);
+
+  // First hide runs immediately; redundant hide is a no-op.
+  assert.equal(darwin.setDockVisible(false), null);
+  assert.equal(darwin.isDockHidden(), true);
+  assert.equal(darwin.setDockVisible(false), null);
+  assert.deepEqual(calls, ["hide"]);
+
+  // Reopen within 1s calls dock.show(); closing again while show() is in flight waits for show() + cooldown.
+  t.mock.timers.tick(300);
+  const shown = darwin.setDockVisible(true);
+  assert.ok(shown && typeof shown.then === "function");
+  assert.equal(darwin.isDockHidden(), false);
+  assert.deepEqual(calls, ["hide", "show"]);
+
+  // Window closes again before show() resolves.
+  darwin.setDockVisible(false);
+  assert.equal(darwin.isDockHidden(), true);
+  assert.deepEqual(calls, ["hide", "show"]);
+
+  // show() resolves at t=400ms; hide must wait until t=1100ms (700ms remaining).
+  t.mock.timers.tick(100);
+  resolveShow();
+  await shown;
+  assert.deepEqual(calls, ["hide", "show"]);
+
+  t.mock.timers.tick(699);
+  assert.deepEqual(calls, ["hide", "show"]);
+  t.mock.timers.tick(1);
+  assert.deepEqual(calls, ["hide", "show", "hide"]);
+  assert.equal(visible, false);
+
+  // Reopening before a deferred hide fires cancels the timer.
+  t.mock.timers.tick(200);
+  const shown2 = darwin.setDockVisible(true);
+  resolveShow();
+  await shown2;
+  darwin.setDockVisible(false);
+  t.mock.timers.tick(400);
+  const shown3 = darwin.setDockVisible(true);
+  assert.equal(shown3, null); // still visible while hide was deferred
+  t.mock.timers.tick(1000);
+  assert.deepEqual(calls, ["hide", "show", "hide", "show"]);
+  assert.equal(visible, true);
+});
+
+test("macOS main process hides Dock when window closes, restores on reopen, and honors silent login launch", async t => {
+  const makeDock = () => {
+    const events = [];
+    let visible = true;
+    let pendingShow = null;
+    const dock = {
+      isVisible: () => visible,
+      hide() { visible = false; events.push("hide"); },
+      show() {
+        events.push("show");
+        return new Promise(resolve => { pendingShow = () => { visible = true; resolve(); }; });
+      },
+    };
+    return { dock, events, finishShow: () => { const fn = pendingShow; pendingShow = null; fn?.(); }, isVisible: () => visible };
+  };
+
+  const runCase = async ({ argv = [], savedSettings = null }) => {
+    const d = makeDock();
+    const h = loadMain({
+      platform: "darwin",
+      singleInstance: true,
+      argv,
+      beforeRun({ appDataDir, electron }) {
+        electron.app.dock = d.dock;
+        if (savedSettings) {
+          const dir = path.join(appDataDir, "neos75screen");
+          fs.mkdirSync(dir, { recursive: true });
+          fs.writeFileSync(path.join(dir, "app.json"), JSON.stringify(savedSettings));
+        }
+      },
+    });
+    t.after(() => fs.rmSync(h.tempRoot, { recursive: true, force: true }));
+    vm.runInContext(`
+      ensureService = async () => ({ pid: process.pid, port: 1, token: "tok" });
+    `, h.context);
+    return { h, d };
+  };
+
+  // Normal launch: defaults to hideDockWhenClosed=true, stays visible while open, hides on close, restores on reopen.
+  const { h, d } = await runCase({});
+  assert.deepEqual(d.events, []);
+  h.resolveReady();
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+
+  assert.equal(h.handlers.get("app-settings")().hideDockWhenClosed, true);
+  assert.deepEqual(d.events, []);
+
+  // Closing window hides Dock by default.
+  h.winEvents.get("close")({ preventDefault() {} });
+  h.winEvents.get("closed")();
+  assert.deepEqual(d.events, ["hide"]);
+
+  // Reopening window via showWindow restores Dock and brings window to front once dock.show() resolves.
+  const actionsBefore = h.winActions.length;
+  vm.runInContext("showWindow()", h.context);
+  assert.deepEqual(d.events, ["hide", "show"]);
+  d.finishShow();
+  await new Promise(r => setImmediate(r));
+  const reopenedActions = h.winActions.slice(actionsBefore);
+  assert.ok(reopenedActions.filter(a => a === "app.focus").length >= 2);
+
+  // Turning off hideDockWhenClosed persists false in app.json and keeps Dock visible on window close.
+  const turnedOff = h.handlers.get("set-app-settings")(null, { hideDockWhenClosed: false });
+  assert.equal(turnedOff.hideDockWhenClosed, false);
+  assert.equal(h.handlers.get("app-settings")().hideDockWhenClosed, false);
+  const savedOff = JSON.parse(fs.readFileSync(path.join(h.appDataDir, "neos75screen", "app.json"), "utf8"));
+  assert.equal(savedOff.hideDockWhenClosed, false);
+  h.winEvents.get("close")({ preventDefault() {} });
+  h.winEvents.get("closed")();
+  assert.deepEqual(d.events, ["hide", "show"]);
+
+  // Reopening and re-enabling keeps Dock visible while window stays open; quitting must not call dock.hide().
+  vm.runInContext("showWindow()", h.context);
+  const turnedOn = h.handlers.get("set-app-settings")(null, { hideDockWhenClosed: true });
+  assert.equal(turnedOn.hideDockWhenClosed, true);
+  assert.deepEqual(d.events, ["hide", "show"]);
+  h.appEvents.get("before-quit")({ preventDefault() {} });
+  h.winEvents.get("closed")();
+  assert.deepEqual(d.events, ["hide", "show"]);
+
+  // Silent --hidden startup hides Dock by default before whenReady() resolves (no startup bounce) and keeps it hidden after ready.
+  const { h: hHidden, d: dHidden } = await runCase({
+    argv: ["--hidden"],
+  });
+  assert.deepEqual(dHidden.events, ["hide"]);
+  hHidden.resolveReady();
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert.equal(hHidden.winActions.includes("createWindow"), false);
+  assert.deepEqual(dHidden.events, ["hide"]);
+
+  // Opening from tray/activate restores Dock and creates window.
+  vm.runInContext("showWindow()", hHidden.context);
+  assert.deepEqual(dHidden.events, ["hide", "show"]);
+  assert.equal(hHidden.winActions.includes("createWindow"), true);
+
+  // Silent --hidden startup with hideDockWhenClosed=false keeps Dock visible.
+  const { h: hHiddenKeep, d: dHiddenKeep } = await runCase({
+    argv: ["--hidden"],
+    savedSettings: { closeToTray: true, hideDockWhenClosed: false, autoCheckUpdates: false },
+  });
+  assert.deepEqual(dHiddenKeep.events, []);
+  hHiddenKeep.resolveReady();
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(dHiddenKeep.events, []);
+});

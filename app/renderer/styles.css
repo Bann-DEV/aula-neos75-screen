@@ -716,6 +716,7 @@ dialog.p5-dialog[open] { display: flex; flex-direction: column; gap: 14px; }
 .switch input:checked + i { background: var(--accent-soft); border-color: var(--accent-border); }
 .switch input:checked + i::after { transform: translateX(20px); background: radial-gradient(circle at 35% 35%, #ffffff, var(--accent) 88%); }
 .switch input:focus-visible + i { outline: 2px solid var(--accent-border); outline-offset: 2px; }
+.switch input:disabled + i { opacity: .45; cursor: not-allowed; }
 
 /* knob cards */
 .knob-notes { display: grid; gap: 6px; margin: 12px 0 4px; font-size: 12.5px; }
@@ -792,6 +793,7 @@ dialog.p5-dialog[open] { display: flex; flex-direction: column; gap: 14px; }
 .settings-nav button:hover { color: var(--text-strong); }
 .settings-nav button[aria-pressed="true"] { border-color: var(--accent-border); color: var(--accent-text); }
 :root:not(.darwin) [data-settings="permissions"] { display: none; }
+:root:not(.darwin) .mac-only { display: none; }
 .view:has(.mac-panel.needs-attention) [data-settings="permissions"]::after { content: ""; width: 6px; height: 6px; background: var(--warn); border-radius: 50%; }
 .settings-stack .panel + .panel { margin-top: 0; }
 .settings-stack .panel { padding: 10px 24px; }

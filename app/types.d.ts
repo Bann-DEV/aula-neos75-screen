@@ -8,6 +8,7 @@ type EffectiveUpdateSource = "github" | "mirror";
 
 interface AppSettings {
   closeToTray: boolean;
+  hideDockWhenClosed?: boolean;
   theme: ThemePref;
   autoCheckUpdates: boolean;
   updateChannel: UpdateChannel;
@@ -375,6 +376,8 @@ interface PlatformAdapter {
   trayIcon(): Electron.NativeImage;
   bindTray(tray: Electron.Tray, showWindow: () => void): void;
   adoptDevAutostart(repo?: string): void;
+  setDockVisible(visible: boolean): Promise<void> | null;
+  isDockHidden(): boolean;
   loginItemSettings(): Electron.LoginItemSettings;
   setAutostart(enabled: boolean): void;
   autostartSupported: boolean;

@@ -2560,6 +2560,21 @@ function selectSettings(group) {
   }
 }
 
+function syncHideDockControl() {
+  const input = /** @type {HTMLInputElement | null} */ ($("#s-hide-dock"));
+  if (!input) return;
+  const canHide = !!S.appSettings?.closeToTray;
+  input.disabled = !canHide;
+  input.checked = canHide && S.appSettings?.hideDockWhenClosed !== false;
+  input.title = canHide ? "" : "需先开启「关闭窗口时隐藏到托盘」";
+  const desc = $("#s-hide-dock-desc");
+  if (desc) {
+    desc.textContent = canHide
+      ? "仅保留顶部菜单栏图标，重新打开窗口后恢复"
+      : "需先开启「关闭窗口时隐藏到托盘」";
+  }
+}
+
 async function openSettings() {
   void refreshMacPermissions();
   const [settings, appSettings] = await Promise.all([api("GET", "/api/settings"), window.neos.appSettings()]);
@@ -2570,6 +2585,7 @@ async function openSettings() {
   $("#s-autostart").title = S.info.autostartSupported ? "" : "安装版支持登录时启动";
   $("#s-autostart").checked = S.info.autostartSupported && !!appSettings.autostart;
   $("#s-tray").checked = !!appSettings.closeToTray;
+  syncHideDockControl();
   $("#s-auto-check-updates").checked = appSettings.autoCheckUpdates !== false;
   renderUpdateChannelControls();
   renderUpdateSourceControls();
@@ -3547,7 +3563,19 @@ function wire() {
     if (cancel) cancel.click();
   });
   $("#s-autostart").onchange = async e => { S.appSettings = await window.neos.setAppSettings({ autostart: e.target.checked }); toast(S.appSettings.autostart ? "已设为开机启动" : "已取消开机启动"); };
-  $("#s-tray").onchange = async e => { S.appSettings = await window.neos.setAppSettings({ closeToTray: e.target.checked }); };
+  $("#s-tray").onchange = async e => {
+    S.appSettings = await window.neos.setAppSettings({ closeToTray: e.target.checked });
+    syncHideDockControl();
+  };
+  const hideDock = /** @type {HTMLInputElement | null} */ ($("#s-hide-dock"));
+  if (hideDock) {
+    hideDock.onchange = async e => {
+      const target = /** @type {HTMLInputElement} */ (e.target);
+      S.appSettings = await window.neos.setAppSettings({ hideDockWhenClosed: target.checked });
+      syncHideDockControl();
+      toast(S.appSettings.hideDockWhenClosed ? "关闭窗口后将从程序坞隐藏，可从顶部菜单栏重新打开" : "关闭窗口后将保留程序坞图标");
+    };
+  }
   $("#s-auto-check-updates").onchange = async e => {
     S.appSettings = await window.neos.setAppSettings({ autoCheckUpdates: e.target.checked });
     toast(S.appSettings.autoCheckUpdates ? "已开启自动检查新版本" : "已关闭自动检查新版本（仍可手动检查）");

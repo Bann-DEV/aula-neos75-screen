@@ -33,6 +33,8 @@ function createWindowsAdapter({ app, iconImage, execPath, appDir, execFileSync }
       execFileSync("reg", ["delete", key, "/v", name, "/f"], { windowsHide: true });
       app.setLoginItemSettings({ openAtLogin: true, ...loginOptions });
     },
+    setDockVisible() { return null; },
+    isDockHidden() { return false; },
     autostartSupported: true,
     loginItemSettings: () => app.getLoginItemSettings(loginOptions),
     setAutostart: enabled => app.setLoginItemSettings({ openAtLogin: enabled, ...loginOptions }),

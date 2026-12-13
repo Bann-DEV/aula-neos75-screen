@@ -809,3 +809,93 @@ test("setup probes HID only with clear ownership records in both data directorie
   }
   assert.match(run(), /DIRECT/);
 });
+
+test("macOS hide-from-Dock setting is mac-only, enabled by default, and syncs with closeToTray state", () => {
+  const html = read("app/renderer/index.html");
+  const css = read("app/renderer/styles.css");
+  assert.match(html, /class="setting mac-only" id="s-hide-dock-row"/);
+  assert.match(html, /<input type="checkbox" id="s-hide-dock" role="switch" aria-describedby="s-hide-dock-desc" checked>/);
+  assert.match(css, /:root:not\(\.darwin\)\s+\.mac-only\s*\{\s*display:\s*none;\s*\}/);
+
+  const { context, run } = renderer("darwin");
+  const input = new Element("input");
+  const desc = new Element("div");
+  context.document.querySelector = sel => (sel === "#s-hide-dock" ? input : sel === "#s-hide-dock-desc" ? desc : null);
+  const state = run("S");
+
+  // Default (unset) is enabled when closeToTray is true.
+  state.appSettings = { closeToTray: true };
+  run("syncHideDockControl()");
+  assert.equal(input.disabled, false);
+  assert.equal(input.checked, true);
+  assert.match(desc.textContent, /菜单栏/);
+
+  // Explicit false disables hide-from-Dock while remaining interactive.
+  state.appSettings = { closeToTray: true, hideDockWhenClosed: false };
+  run("syncHideDockControl()");
+  assert.equal(input.disabled, false);
+  assert.equal(input.checked, false);
+
+  // Turning off closeToTray disables and unchecks the switch while preserving the stored preference.
+  state.appSettings = { closeToTray: true, hideDockWhenClosed: true };
+  run("syncHideDockControl()");
+  state.appSettings = { closeToTray: false, hideDockWhenClosed: true };
+  run("syncHideDockControl()");
+  assert.equal(input.disabled, true);
+  assert.equal(input.checked, false);
+  assert.match(desc.textContent, /隐藏到托盘/);
+
+  // Re-enabling closeToTray restores the saved preference immediately.
+  state.appSettings = { closeToTray: true, hideDockWhenClosed: true };
+  run("syncHideDockControl()");
+  assert.equal(input.disabled, false);
+  assert.equal(input.checked, true);
+});
+
+test("macOS floating guide passes skipTransformProcessType when Dock is hidden", async t => {
+  const workspaceCalls = [];
+  class FakeBrowserWindow {
+    constructor() {
+      this.destroyed = false;
+      this.events = new Map();
+      this.webContents = { mainFrame: { id: 1 }, send() {}, startDrag() {} };
+    }
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces(visible, opts) { workspaceCalls.push([visible, opts]); }
+    getSize() { return [356, 592]; }
+    setPosition() {}
+    isDestroyed() { return this.destroyed; }
+    isVisible() { return false; }
+    showInactive() {}
+    setBackgroundColor() {}
+    on(evt, cb) { this.events.set(evt, cb); }
+    once(evt, cb) { this.events.set(evt, cb); }
+    async loadFile() {}
+    close() { this.destroyed = true; }
+  }
+  const fakeIcon = { isEmpty: () => false, resize: () => fakeIcon };
+  const controller = createMacGuideController({
+    BrowserWindow: FakeBrowserWindow,
+    ipcMain: { handle() {}, on() {} },
+    screen: {
+      getCursorScreenPoint: () => ({ x: 0, y: 0 }),
+      getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }),
+    },
+    app: { isPackaged: false, relaunch() {}, quit() {} },
+    nativeImage: { createFromPath: () => fakeIcon },
+    shell: { showItemInFolder() {} },
+    platform: {
+      isDockHidden: () => true,
+      requestSystemPermission: async () => ({ ok: true, granted: false, openedSettings: true }),
+      platformCapabilities: async () => ({ platform: "darwin", helperReady: true, permissions: { accessibility: false } }),
+      openSystemSettings: async () => ({ ok: true }),
+    },
+    appDir: path.join(root, "app"),
+    execPath: "/tmp/electron",
+    getPaths: () => ({ repo: root, resourcesPath: root, packaged: false }),
+    getTheme: () => ({ id: "hades", bg: "#08090b" }),
+  });
+  t.after(() => controller.close());
+  await controller.open("accessibility");
+  assert.deepEqual(workspaceCalls, [[true, { visibleOnFullScreen: true, skipTransformProcessType: true }]]);
+});

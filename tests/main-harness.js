@@ -32,6 +32,7 @@ function loadMain({
 
   const sentEvents = [];
   const mainFrame = { id: 1 };
+  const winEvents = new Map();
   let minimized = false;
   const fakeWin = {
     isDestroyed: () => false,
@@ -43,7 +44,7 @@ function loadMain({
     setAlwaysOnTop: flag => { winActions.push(`alwaysOnTop:${flag}`); },
     focus: () => { winActions.push("focus"); },
     loadFile: () => {},
-    on: () => {},
+    on: (ev, fn) => { winEvents.set(ev, fn); },
     once: () => {},
     webContents: {
       mainFrame,
@@ -65,6 +66,7 @@ function loadMain({
       requestSingleInstanceLock: () => singleInstance,
       on: (ev, fn) => appEvents.set(ev, fn),
       whenReady: () => readyPromise,
+      focus: () => winActions.push("app.focus"),
       quit: () => exits.push("quit"),
       exit: code => exits.push(code),
     },
@@ -74,11 +76,14 @@ function loadMain({
         return fakeWin;
       }
     },
-    Menu: { buildFromTemplate: items => items },
+    Menu: { buildFromTemplate: items => items, setApplicationMenu() {} },
     Tray: class { setToolTip() {} setContextMenu() {} on() {} },
-    ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
+    ipcMain: { handle: (name, fn) => handlers.set(name, fn), on() {} },
     dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }), showErrorBox() {}, showMessageBox() {} },
-    nativeImage: { createFromPath: () => ({ isEmpty: () => true, resize: () => ({}) }) },
+    nativeImage: {
+      createFromPath: () => ({ isEmpty: () => true, resize: () => ({ toBitmap: () => Buffer.alloc(36 * 36 * 4) }) }),
+      createFromBitmap: () => ({ setTemplateImage() {} }),
+    },
     nativeTheme: { shouldUseDarkColors: true, on() {} },
     shell: { showItemInFolder() {}, openPath: async () => "", openExternal: async () => true },
     clipboard: { writeText() {} },
@@ -87,7 +92,7 @@ function loadMain({
     ...electronOverrides,
   };
 
-  if (beforeRun) beforeRun({ appDataDir, tempDir, tempRoot });
+  if (beforeRun) beforeRun({ appDataDir, tempDir, tempRoot, electron });
 
   const cpMod = spawnFn ? { ...require("node:child_process"), spawn: spawnFn } : require("node:child_process");
   const cleanEnv = { APPDATA: appDataDir, LOCALAPPDATA: path.join(tempRoot, "local"), ...env };
@@ -119,7 +124,7 @@ function loadMain({
     },
   });
   vm.runInContext(fs.readFileSync(path.join(appDir, "main.js"), "utf8"), context, { filename: path.join(appDir, "main.js") });
-  return { context, electron, handlers, appEvents, exits, winActions, resolveReady, tempRoot, appDataDir, tempDir, fakeWin, sentEvents };
+  return { context, electron, handlers, appEvents, winEvents, exits, winActions, resolveReady, tempRoot, appDataDir, tempDir, fakeWin, sentEvents };
 }
 
 module.exports = { loadMain };
