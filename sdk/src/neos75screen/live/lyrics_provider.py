@@ -32,6 +32,15 @@ _OFFSET_RE = re.compile(r"\[offset\s*:\s*([+-]?\d+)\s*\]", re.IGNORECASE)
 _ENHANCED_TAG_RE = re.compile(r"<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>")
 _UNSAFE_FILENAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+_BRACKET_RE = re.compile(r"\s*[\(\（\[\【][^\)\）\]\】]{0,60}[\)\）\]\】]")
+_COMPACT_RE = re.compile(r"[\W_]+")
+_ARTIST_SPLIT_RE = re.compile(r"\s*(?:/|、|,|，|;|&|\b(?:feat\.?|ft\.?|featuring|with)\b|[×✕])\s*", re.IGNORECASE)
+_NON_VOCAL_RE = re.compile(
+    r"(纯音乐|伴奏|钢琴版|钢琴曲|轻音乐|器乐|卡拉ok|instrumental|karaoke|off\s*vocal|backing\s*track|piano\s*ver)",
+    re.IGNORECASE,
+)
+_PURE_MUSIC_LINE_RE = re.compile(r"^纯音乐[，,\s]*请欣赏[。！!]*$")
+_PLACEHOLDER_LYRIC_MIN_TS = 3540.0  # e.g. NetEase [99:00.00] placeholder lines
 
 
 def _clean_line(text: str) -> str:
@@ -201,20 +210,105 @@ def _http_get_json(url: str, timeout: float = ONLINE_TIMEOUT_S) -> dict[str, Any
         return doc if isinstance(doc, dict) else None
 
 
+def _compact_match(text: str) -> str:
+    return _COMPACT_RE.sub("", text.lower())
+
+
+def _base_match(text: str) -> str:
+    stripped = _BRACKET_RE.sub(" ", text).strip()
+    return _compact_match(stripped) if stripped else _compact_match(text)
+
+
+def _split_artist_tokens(artist: str) -> list[str]:
+    if not artist or not artist.strip():
+        return []
+    tokens = [_compact_match(part) for part in _ARTIST_SPLIT_RE.split(artist)]
+    full = _compact_match(artist)
+    seen = [t for t in dict.fromkeys(tokens) if t]
+    if full and full not in seen:
+        seen.append(full)
+    return seen
+
+
+def _collect_netease_artists(song: Mapping[str, Any]) -> list[str]:
+    names: list[str] = []
+    for artist in (song.get("artists") or song.get("ar") or []):
+        if not isinstance(artist, Mapping):
+            continue
+        for raw in (artist.get("name"), *(artist.get("alias") or [])):
+            if isinstance(raw, str) and (compact := _compact_match(raw)):
+                names.append(compact)
+    return list(dict.fromkeys(names))
+
+
+def _title_match_score(want_full: str, want_base: str, raw_name: str, *, is_alias: bool = False) -> int:
+    cand_full = _compact_match(raw_name)
+    cand_base = _base_match(raw_name)
+    if not cand_full:
+        return 0
+    if cand_full == want_full:
+        return 3 if is_alias else 4
+    if want_base and cand_base and cand_base == want_base:
+        return 3
+    if want_base and cand_base:
+        shorter, longer = (want_base, cand_base) if len(want_base) <= len(cand_base) else (cand_base, want_base)
+        if len(shorter) >= 4 and (len(shorter) / len(longer)) >= 0.75 and shorter in longer:
+            return 2
+    return 0
+
+
 def _pick_netease_song_id(songs: list[Any], title: str, artist: str) -> int | None:
-    want_title, want_artist = " ".join(title.split()).lower(), " ".join(artist.split()).lower()
-    best_id, best_score = None, -1
+    want_full, want_base = _compact_match(title), _base_match(title)
+    if not want_full:
+        return None
+    want_artists = _split_artist_tokens(artist)
+    want_non_vocal = bool(_NON_VOCAL_RE.search(title))
+    best_id, best_score = None, 0
     for song in songs:
         if not isinstance(song, dict) or not isinstance(sid := song.get("id"), int) or sid <= 0:
             continue
-        s_name = " ".join(str(song.get("name") or "").split()).lower()
-        a_names = [" ".join(str(a.get("name") or "").split()).lower() for a in (song.get("artists") or song.get("ar") or []) if isinstance(a, dict)]
-        score = (4 if s_name == want_title else (2 if want_title and (want_title in s_name or s_name in want_title) else 0))
-        if want_artist:
-            score += (4 if any(a == want_artist for a in a_names) else (2 if any(want_artist in a or a in want_artist for a in a_names if a) else 0))
-        if score > best_score:
+        raw_name = str(song.get("name") or "")
+        title_score = _title_match_score(want_full, want_base, raw_name)
+        for alias in (song.get("alias") or []):
+            if isinstance(alias, str):
+                title_score = max(title_score, _title_match_score(want_full, want_base, alias, is_alias=True))
+        if title_score == 0:
+            continue
+
+        non_vocal_mismatch = bool(_NON_VOCAL_RE.search(raw_name)) and not want_non_vocal
+        if want_artists:
+            cand_artists = _collect_netease_artists(song)
+            if any(wa == ca for wa in want_artists for ca in cand_artists):
+                artist_score = 4
+            elif any(
+                len(shorter) >= 2 and shorter in longer
+                for wa in want_artists
+                for ca in cand_artists
+                for shorter, longer in ((wa, ca) if len(wa) <= len(ca) else (ca, wa),)
+            ):
+                artist_score = 2
+            else:
+                continue  # Known artist must match; avoid cross-artist false matches.
+        else:
+            if title_score < 4 or non_vocal_mismatch:
+                continue  # Without artist metadata, require an exact vocal title match.
+            artist_score = 0
+
+        score = title_score + artist_score - (2 if non_vocal_mismatch else 0)
+        if score >= 4 and score > best_score:
             best_score, best_id = score, sid
     return best_id
+
+
+def _is_placeholder_netease_lrc(lrc_text: str) -> bool:
+    parsed = parse_lrc(lrc_text)
+    if not parsed:
+        return True
+    if len(parsed) == 1:
+        line = parsed[0]
+        if line["t"] >= _PLACEHOLDER_LYRIC_MIN_TS or _PURE_MUSIC_LINE_RE.match(line["text"]):
+            return True
+    return False
 
 
 def fetch_netease_lyrics(title: str, artist: str, *, timeout: float = ONLINE_TIMEOUT_S) -> tuple[str, str | None] | None:
@@ -228,10 +322,10 @@ def fetch_netease_lyrics(title: str, artist: str, *, timeout: float = ONLINE_TIM
     if song_id is None:
         return None
     lyric_doc = _http_get_json(f"https://music.163.com/api/song/lyric?id={song_id}&lv=1&tv=1", timeout=timeout)
-    if not lyric_doc:
+    if not lyric_doc or lyric_doc.get("nolyric") or lyric_doc.get("uncollected"):
         return None
     lrc_text = lyric_doc.get("lrc", {}).get("lyric") if isinstance(lyric_doc.get("lrc"), dict) else ""
-    if not isinstance(lrc_text, str) or not lrc_text.strip():
+    if not isinstance(lrc_text, str) or not lrc_text.strip() or _is_placeholder_netease_lrc(lrc_text):
         return None
     tlyric = lyric_doc.get("tlyric", {}).get("lyric") if isinstance(lyric_doc.get("tlyric"), dict) else None
     return lrc_text, (tlyric if isinstance(tlyric, str) and tlyric.strip() else None)

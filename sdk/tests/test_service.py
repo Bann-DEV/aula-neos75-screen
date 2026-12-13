@@ -1091,7 +1091,7 @@ def test_builtin_geometry_and_media_states_offline() -> None:
                 baselines = {}
                 empty = {"artwork": "", "artwork_id": "", "artwork_color": ""}
                 samples = [(False, name, {**empty, **row}) for name, row in cases.items()]
-                if entry in ("neos_player", "neos_hifi_player", "neos_cassette", "neos_cover"):
+                if entry in ("neos_player", "neos_hifi_player", "neos_cassette", "neos_cover", "neos_lyrics"):
                     art = tab.evaluate("keys => Object.fromEntries(keys.map(key => [key, DATA[key]]))", list(empty))
                     assert art["artwork"]
                     samples.extend((True, name, {**art, **row}) for name, row in cases.items()
@@ -1104,25 +1104,33 @@ def test_builtin_geometry_and_media_states_offline() -> None:
                         }))""", selectors)
                     assert all(boxes), (entry, selectors)
                     baseline_key = (
-                        (covered, tab.evaluate("() => document.getElementById('verses').classList.contains('fallback')"))
+                        (covered, tab.evaluate("() => document.getElementById('verses').classList.contains('idle')"))
                         if entry == "neos_lyrics"
                         else covered
                     )
                     assert boxes == baselines.setdefault(baseline_key, boxes), (entry, covered, case, selectors)
                     if entry == "neos_lyrics":
                         lyrics_state = tab.evaluate("""() => ({
-                            fallback: document.getElementById('verses').classList.contains('fallback'),
+                            idle: document.getElementById('verses').classList.contains('idle'),
+                            muted: document.getElementById('verses').classList.contains('muted'),
                             headingHidden: document.getElementById('heading').hidden,
+                            thumbHasSrc: document.getElementById('thumb').hasAttribute('src'),
                             trackHidden: document.getElementById('track').hidden,
                             lyric: document.getElementById('lyric').textContent,
                         })""")
                         if case == "idle_no_media":
-                            assert lyrics_state["fallback"] and lyrics_state["headingHidden"] and lyrics_state["trackHidden"]
+                            assert lyrics_state["idle"] and lyrics_state["headingHidden"] and lyrics_state["trackHidden"]
+                            assert not lyrics_state["thumbHasSrc"]
                             assert lyrics_state["lyric"] == "暂无播放"
                         elif case == "sample_en":
-                            assert not lyrics_state["fallback"] and not lyrics_state["headingHidden"] and not lyrics_state["trackHidden"]
+                            assert not lyrics_state["idle"] and not lyrics_state["muted"]
+                            assert not lyrics_state["headingHidden"] and not lyrics_state["trackHidden"]
+                            assert lyrics_state["thumbHasSrc"] == covered
                         elif case in ("no_artist", "empty_title_with_media", "cjk_ja_titles"):
-                            assert lyrics_state["fallback"] and lyrics_state["headingHidden"] and not lyrics_state["trackHidden"]
+                            assert not lyrics_state["idle"] and lyrics_state["muted"]
+                            assert not lyrics_state["headingHidden"] and not lyrics_state["trackHidden"]
+                            assert lyrics_state["thumbHasSrc"] == covered
+                            assert lyrics_state["lyric"] == "无歌词，请欣赏"
                     if entry == "neos_hifi_player" and covered:
                         # Only the strip artwork changes. Metadata and spectrum must not move.
                         assert boxes == baselines[False], (entry, case, selectors)

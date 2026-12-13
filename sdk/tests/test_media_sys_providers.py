@@ -362,6 +362,49 @@ def test_lyrics_provider_config_validation_online_off_and_error_retry(monkeypatc
         "Blue Night",
         "Low Tide",
     ) == 20
+    # Unrelated titles (e.g. browser videos) must NEVER match a 0-score or weak-prefix candidate.
+    assert _pick_netease_song_id(
+        [
+            {"id": 1327413883, "name": "奔跑吧蜗牛", "artists": [{"name": "杨烁"}]},
+            {"id": 1903421918, "name": "奔跑吧兄弟", "artists": [{"name": "王浩"}]},
+            {"id": 1882077171, "name": "奔跑吧!", "artists": [{"name": "Mike 曾比特"}]},
+        ],
+        "奔跑吧！老牧师！",
+        "",
+    ) is None
+    # Known artist must match — reject same-title songs from unrelated artists.
+    assert _pick_netease_song_id(
+        [{"id": 30, "name": "Stay", "artists": [{"name": "Rihanna"}]}],
+        "Stay",
+        "Random Uploader",
+    ) is None
+    # Multi-artist strings prefer the original vocal track over piano/cover variants.
+    assert _pick_netease_song_id(
+        [
+            {"id": 41, "name": "千里之外 (钢琴版) [原唱: 周杰伦 feat. 费玉清]", "artists": [{"name": "贵族钢琴轻音乐"}]},
+            {"id": 42, "name": "千里之外", "artists": [{"name": "周杰伦"}, {"name": "费玉清"}]},
+        ],
+        "千里之外",
+        "周杰伦 / 费玉清",
+    ) == 42
+    # Bracketed edition suffix still matches the original studio track with matching artist.
+    assert _pick_netease_song_id(
+        [
+            {"id": 51, "name": "晴天 (钢琴曲)", "artists": [{"name": "周杰伦"}]},
+            {"id": 52, "name": "晴天", "artists": [{"name": "周杰伦"}]},
+        ],
+        "晴天 (Live)",
+        "周杰伦",
+    ) == 52
+    # Without artist metadata, require an exact non-instrumental title match.
+    assert _pick_netease_song_id(
+        [
+            {"id": 61, "name": "青花瓷 (钢琴版)", "artists": [{"name": "轻音乐"}]},
+            {"id": 62, "name": "青花瓷", "artists": [{"name": "周杰伦"}]},
+        ],
+        "青花瓷",
+        "",
+    ) == 62
 
     import json
 
@@ -380,18 +423,27 @@ def test_lyrics_provider_config_validation_online_off_and_error_retry(monkeypatc
         def read(self, _limit: int = -1) -> bytes:
             return self._data
 
+    lyric_payload: dict[str, Any] = {
+        "lrc": {"lyric": "[00:05.00]Hello"},
+        "tlyric": {"lyric": "[00:05.00]你好"},
+    }
+
     def fake_urlopen(req, timeout=5.0):
         url = req.full_url
         if "/api/search/get" in url:
             return _FakeResp({"result": {"songs": [{"id": 99, "name": "Tide", "artists": [{"name": "Band"}]}]}})
-        return _FakeResp({
-            "lrc": {"lyric": "[00:05.00]Hello"},
-            "tlyric": {"lyric": "[00:05.00]你好"},
-        })
+        return _FakeResp(lyric_payload)
 
     monkeypatch.setattr("neos75screen.live.lyrics_provider.urllib.request.urlopen", fake_urlopen)
     fetched = fetch_netease_lyrics("Tide", "Band")
     assert fetched == ("[00:05.00]Hello", "[00:05.00]你好")
+    # NetEase instrumental / nolyric placeholder must resolve to None (no lyrics).
+    lyric_payload.clear()
+    lyric_payload.update({"nolyric": True, "lrc": {"lyric": "[00:00.00]纯音乐，请欣赏"}})
+    assert fetch_netease_lyrics("Tide", "Band") is None
+    lyric_payload.clear()
+    lyric_payload.update({"lrc": {"lyric": "[99:00.00]纯音乐，请欣赏"}})
+    assert fetch_netease_lyrics("Tide", "Band") is None
 
 
 def test_lyrics_provider_lru_cache_eviction_at_64_tracks() -> None:

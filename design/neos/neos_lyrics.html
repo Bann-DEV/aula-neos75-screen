@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="neos75:title" content="随歌">
-<meta name="neos75:description" content="随当前播放进度同步显示双语歌词，无歌词时展示曲目与封面氛围。">
+<meta name="neos75:description" content="随当前播放进度同步显示双语歌词，无歌词时保留封面与曲目并提示请欣赏。">
 <meta name="neos75:category" content="music">
 <meta name="neos75:credits" content='[{"label":"灵感来源","text":"致谢社区用户 coolmanman"}]'>
 <meta name="neos75:options" content='[
@@ -19,21 +19,22 @@ strong { font-weight: 500; }
 #shade { position: absolute; inset: 0; background: linear-gradient(125deg,#0b112555,#090d1530 35%,#050812af); }
 img:not([src]) { display: none; }
 #thumb { position: absolute; left: 24px; top: 20px; width: 54px; height: 54px; border-radius: 7px; object-fit: cover; box-shadow: 0 3px 13px #0006; }
-#song { position: absolute; left: 92px; top: 20px; width: 275px; }
+#song { position: absolute; left: 92px; top: 20px; width: 275px; height: 54px; display: flex; flex-direction: column; justify-content: center; }
 #song strong { font-size: 20px; }
 #song small { color: #dee4ee; font-size: 15px; margin-top: 4px; }
+#song small:empty { display: none; }
 #thumb:not([src]) + #song { left: 25px; width: 342px; }
 #position { position: absolute; top: 38px; right: 25px; color: #e2ebf3; font-size: 16px; }
 #verses { position: absolute; top: 100px; left: 25px; width: 430px; text-align: center; }
 #verses.left { text-align: left; }
+#verses.idle { top: 82px; }
 #prev, #after { font-size: 19px; line-height: 39px; color: #d3e1f8b8; height: 39px; }
 #middle { height: 118px; display: flex; flex-direction: column; justify-content: center; gap: 9px; }
 #lyric { font-size: 29px; line-height: 37px; font-weight: 530; text-shadow: 0 2px 9px #0005;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+#verses.muted #lyric, #verses.idle #lyric { color: #e2ebf7d4; font-weight: 480; }
 #translation { font-size: 17px; color: #e3ebfd; }
 #track { top: 331px; left: 26px; width: 428px; background: #fff4; }
-#verses.fallback { top: 65px; }
-.fallback #middle { height: 157px; }
 </style></head>
 <body data-status="off" data-pill="off" data-live-options data-feeds="lyrics" data-max-fps="6">
 <img id="back" alt=""><div id="shade"></div>
@@ -74,25 +75,25 @@ window.render = () => {
     if (lines[i] && Number.isFinite(lines[i].t) && lines[i].t <= pos) { n = i; break; }
   }
   const current = n >= 0 ? lines[n] : null;
+  const intro = hasTrack && !current && lines.length > 0;
   const art = hasTrack ? (DATA.artwork || "") : "";
 
   widgetDOM.image($("back"), art);
-  widgetDOM.image($("thumb"), current ? art : "");
-  $("heading").hidden = !current;
-  $("verses").classList.toggle("left", !!current && DATA.options.align === "left");
-  $("verses").classList.toggle("fallback", !current);
+  widgetDOM.image($("thumb"), art);
+  $("heading").hidden = !hasTrack;
+  $("verses").classList.toggle("left", hasTrack && DATA.options.align === "left");
+  $("verses").classList.toggle("idle", !hasTrack);
+  $("verses").classList.toggle("muted", hasTrack && !current);
 
-  put("trackName", DATA.title || "");
-  put("artistName", DATA.artist || "");
+  put("trackName", hasTrack ? (DATA.title || "正在播放") : "");
+  put("artistName", hasTrack ? (DATA.artist || "") : "");
   put("position", hasTrack ? mmss(pos) : "");
   put("prev", current ? (lines[n - 1]?.text || "") : "");
-  put("lyric", current?.text || (hasTrack ? (DATA.title || "正在播放") : "暂无播放"));
-  const subText = current
-    ? (DATA.options.trans === "0" ? "" : (current.trans || ""))
-    : (hasTrack ? (DATA.artist || "") : "");
+  put("lyric", current ? current.text : (!hasTrack ? "暂无播放" : (intro ? "···" : "无歌词，请欣赏")));
+  const subText = current && DATA.options.trans !== "0" ? (current.trans || "") : "";
   put("translation", subText);
   $("translation").hidden = !subText;
-  put("after", current ? (lines[n + 1]?.text || "") : "");
+  put("after", current ? (lines[n + 1]?.text || "") : (intro ? (lines[0]?.text || "") : ""));
 
   $("track").hidden = !hasTrack || !dur;
   widgetDOM.style($("fill"), "width", (dur ? Math.min(1, pos / dur) * 100 : 0) + "%");
