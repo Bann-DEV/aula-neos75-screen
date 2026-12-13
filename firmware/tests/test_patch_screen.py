@@ -40,12 +40,19 @@ def _factory_boot_and_app() -> tuple[bytes, bytes, bytes]:
 
 
 @pytest.fixture(autouse=True)
-def offline_only(monkeypatch):
+def offline_only(monkeypatch, tmp_path):
     def reject(*args, **kwargs):
         pytest.fail('offline test attempted live USB access')
 
     for name in ('find_dfu_device', 'open_dfu_with_driver_help', 'probe_hid_screen', 'enter_dfu_via_hid'):
         monkeypatch.setattr(patch_screen, name, reject)
+    monkeypatch.setattr(patch_screen.dfu_ops, 'windows_dfu_problem', lambda: None)
+    # Independent fake keyboards must not share the desktop's lock or other xdist workers' markers.
+    monkeypatch.setattr(patch_screen.dfu_ops, 'default_data_dir', lambda: tmp_path / 'profile')
+    if sys.platform == 'win32':
+        acquire = patch_screen.dfu_ops.acquire_win_mutex
+        monkeypatch.setattr(patch_screen.dfu_ops, 'acquire_win_mutex',
+                            lambda name, timeout_ms: acquire(f'{name}-test-{os.getpid()}', timeout_ms))
 
 
 def test_trial_flag_row_is_tolerated_while_other_bootloader_changes_fail(tmp_path: Path):

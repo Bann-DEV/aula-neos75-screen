@@ -556,7 +556,7 @@ function renderTitleStatus() {
   const sim = !!(s && s.service.fake);
   const items = [];
   const kb = typeof KB !== "undefined" ? KB.state : null;
-  const link = kb ? LINK[kb.connection] : k.reported && !sim ? LINK[k.connection] : null;
+  const link = LINK[keyboardConnection()];
   const bat = kb && kb.battery ? kb.battery : k.reported && !sim ? { percent: k.battery, charging: k.charging } : null;
   if (link && !sim) items.push(el("span", "tb-pill linked", link));
   if (bat && !sim) {
@@ -571,6 +571,12 @@ function renderTitleStatus() {
     if (checked && !loadingKb && !sim) items.push(el("span", "tb-pill dim", "键盘未连接"));
   }
   $("#tb-status").replaceChildren(...items);
+}
+
+function keyboardConnection() {
+  const kb = typeof KB !== "undefined" ? KB.state : null;
+  const k = S.status?.keyboard;
+  return kb ? kb.connection : k?.reported ? k.connection : null;
 }
 
 function refreshMirror(version) {
@@ -2626,7 +2632,7 @@ function shortcutFrom(e) {
 const FW_STEP_LABELS_PATCH = [
   "准备更新",
   "连接屏幕",
-  "备份原厂固件",
+  "连接升级接口并备份原厂固件",
   "校验固件",
   "写入并验证",
   "重启并生效",
@@ -2634,7 +2640,7 @@ const FW_STEP_LABELS_PATCH = [
 const FW_STEP_LABELS_RESTORE = [
   "准备恢复",
   "连接屏幕",
-  "核验原厂固件",
+  "连接升级接口并核验原厂固件",
   "写回原厂固件",
   "重启并生效",
 ];
@@ -2756,13 +2762,24 @@ function renderFirmwareView() {
     emblemSvg = FW_EMBLEM_SVG.usb;
   } else if (running) {
     titleText = job.mode === "restore" ? "正在恢复出厂固件" : `正在更新至第 ${latestPatchVer} 版固件`;
-    descText = "请保持 USB 有线连接，期间屏幕会短暂熄灭并自动重启，请勿拔掉数据线。";
+    descText = job.step === 3
+      ? "切换到升级模式时屏幕可能变白，键盘仍能打字，请保持连接。"
+      : "请保持 USB 有线连接，期间屏幕会短暂熄灭并自动重启，请勿拔掉数据线。";
     emblemCls = "accent busy";
     emblemSvg = FW_EMBLEM_SVG.busy;
+  } else if (inDfu && probe.dfu_problem != null) {
+    const needsDriver = probe.dfu_problem === 28;
+    titleText = needsDriver ? "屏幕升级接口需要驱动" : "屏幕升级接口暂未就绪";
+    descText = needsDriver
+      ? "屏幕已进入升级模式，继续安装时会引导你为屏幕安装 WinUSB。"
+      : "Windows 已识别屏幕，请检查设备管理器中的设备状态后再试。";
+    emblemCls = "warn";
+    emblemSvg = FW_EMBLEM_SVG.warn;
+    ctaText = `安装第 ${latestPatchVer} 版`;
+    showCta = needsDriver;
   } else if (inDfu) {
-    titleText = "屏幕已就绪，等待写入";
-    descText = "检测到键盘屏幕已处于升级模式，可立即写入或恢复原厂固件。";
-    pillText = "升级模式";
+    titleText = "屏幕已进入升级模式";
+    descText = "可以继续安装或恢复原厂固件，写入前会先检查连接并备份。";
     emblemCls = "warn";
     emblemSvg = FW_EMBLEM_SVG.upgrade;
     ctaText = `安装第 ${latestPatchVer} 版`;
@@ -2809,6 +2826,17 @@ function renderFirmwareView() {
     emblemSvg = FW_EMBLEM_SVG.usb;
     ctaText = "安装固件";
     showCta = true;
+  } else if (probe?.dfu_error) {
+    titleText = "无法检查屏幕升级接口";
+    descText = probe.dfu_error;
+    emblemCls = "warn";
+    emblemSvg = FW_EMBLEM_SVG.warn;
+  } else if (job?.result?.code === "DFU_TIMEOUT") {
+    titleText = "屏幕升级接口未连接";
+    descText = "键盘和屏幕由不同的芯片控制，白屏期间仍可正常打字。";
+  } else if (keyboardConnection() === "wired") {
+    titleText = "暂未连接到键盘屏幕";
+    descText = "请退出 Aula Hub，等屏幕启动后再点「检查状态」。";
   }
 
   heroTitle.textContent = titleText;
@@ -2911,7 +2939,7 @@ function renderFirmwareView() {
       const pr = job.prompt, det = pr.details || {};
       const children = [];
       if (pr.kind === "zadig" && Array.isArray(det.steps)) {
-        children.push(el("h4", null, "首次更新需要安装 USB 驱动"), el("p", null, "仅首次需要，不影响打字，完成后自动继续。"));
+        children.push(el("h4", null, "请为屏幕升级接口安装 WinUSB"), el("p", null, "请勿更换键盘或其他设备的驱动。"));
         const ol = el("ol", "fw-zadig-steps");
         for (const s of det.steps) ol.append(el("li", null, s));
         children.push(ol);
@@ -3026,6 +3054,12 @@ function renderFirmwareView() {
         goScr.type = "button";
         goScr.onclick = () => showView("screen");
         btns.append(goScr);
+      }
+      if (job.result.code === "DFU_TIMEOUT" && probe?.platform === "win32") {
+        const help = el("button", "pill ghost", "查看白屏排查方法");
+        help.type = "button";
+        help.onclick = () => openFaq("zadig");
+        btns.append(help);
       }
       if (job.result.backup_dir) {
         const openBk = el("button", "pill ghost", "查看原厂备份");

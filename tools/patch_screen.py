@@ -66,7 +66,7 @@ OFFICIAL_CLOUD_STOCK_TARGET = 'cloud_20260906_2047'
 OFFICIAL_CLOUD_STOCK_URL = 'https://hubapi.aulacn.com/user/BIN/getFile/420'
 OFFICIAL_CLOUD_MAX_BYTES = 1024 * 1024
 BOOT_WAIT_S = 20
-DFU_WAIT_S = 15
+DFU_WAIT_S = 30 if sys.platform == 'win32' else 15
 DEFAULT_BACKUP_DIR = Path(os.environ.get('NEOS75_BACKUP') or Path.home() / 'Tools' / 'aula_neos75_backup')
 
 ARM_GCC_URL = (
@@ -107,6 +107,10 @@ class _LogCaptureStream(io.TextIOBase):
 
 class CancelledByUser(RuntimeError):
     """Raised when the user cooperatively cancels a flasher job before any erase has started."""
+
+
+class DfuConnectionTimeout(RuntimeError):
+    """The upgrade interface never became available, before backup or writing."""
 
 
 class UnknownStockFirmwareError(ValueError):
@@ -208,9 +212,10 @@ class GuiBridge:
             'info': {k: v for k, v in (info or {}).items() if k != 'path'},
         })
 
-    def error(self, message: str, backup_dir: Path | None = None) -> None:
+    def error(self, message: str, backup_dir: Path | None = None, *, code: str | None = None) -> None:
         self.emit({
             'type': 'error',
+            'code': code,
             'message': message,
             'backup_dir': str(backup_dir) if backup_dir else None,
         })
@@ -489,11 +494,12 @@ def run_probe_json(backup_dir: Path) -> int:
     prebuilt_ready = make_patch.prebuilt_ready()
     zadig_path = bundled_zadig_path()
     dfu_present = False
+    dfu_problem = None
     dfu_error = None
     if sys.platform in ('win32', 'darwin'):
         try:
-            _, dev = find_dfu_device()
-            dfu_present = dev is not None
+            _, dev, dfu_problem = probe_dfu()
+            dfu_present = dev is not None or dfu_problem is not None
         except Exception as exc:  # noqa: BLE001
             dfu_error = str(exc)
     try:
@@ -518,6 +524,7 @@ def run_probe_json(backup_dir: Path) -> int:
         'default_backup_dir': str(backup_dir),
         'backups': discover_backups(backup_dir),
         'dfu_present': dfu_present,
+        'dfu_problem': dfu_problem,
         'dfu_error': dfu_error,
         'aula_hub_running': _aula_hub_running(),
         'supported_targets': [
@@ -1562,105 +1569,118 @@ def find_dfu_device():  # noqa: ANN201
     return backend, devices[0]
 
 
-def open_dfu_with_driver_help(wait_s: float = DFU_WAIT_S):  # noqa: ANN201
-    """Wait for DFU device (5542:1000) and open a validated read-only `flash.Session`.
+def probe_dfu(*, log_errors: bool = True):
+    """Supplement initial discovery only. Validation and writing always require a real libusb device."""
+    backend, dev = find_dfu_device()
+    problem = None
+    if sys.platform == 'win32' and dev is None:
+        try:
+            problem = dfu_ops.windows_dfu_problem()
+        except OSError as exc:
+            # Optional diagnostics must not prevent normal HID discovery or libusb retries.
+            if log_errors:
+                print(f'  无法查询 Windows DFU 设备状态：{exc}', file=sys.stderr, flush=True)
+    return backend, dev, problem
 
-    Only missing-driver errors trigger the Zadig WinUSB prompt; busy/disconnected/descriptor errors
-    abort immediately and always close the claimed session handle cleanly.
+
+def _prompt_winusb(reason: str) -> None:
+    """Offer the same manual, device-specific driver instructions in the GUI and CLI."""
+    zadig = bundled_zadig_path()
+    message = 'Windows 已识别屏幕升级接口，但尚未绑定 WinUSB 驱动。'
+    if zadig:
+        message += '已内置离线 Zadig，无需联网下载。'
+    steps = [
+        '点击「打开内置驱动工具（Zadig）」' if zadig else '下载并运行 Zadig，在 Options 中勾选 List All Devices',
+        '只选择 USB ID 为 5542 1000 的 "UBEST DFU Screen Firmware Update"，找不到请取消',
+        '确认目标驱动为 WinUSB，点击 Install Driver 或 Replace Driver',
+        '安装成功后工具会自动关闭，应用将重新连接屏幕' if zadig else '安装成功后点击「已安装，继续」',
+    ]
+    print(f'  {message}（{reason}）', flush=True)
+    if _GUI is not None:
+        action = _GUI.prompt(
+            'zadig', '首次刷机：请为 DFU 设备安装 WinUSB 驱动', message,
+            details={'error': reason, 'usb_id': '5542 1000', 'device_name': 'UBEST DFU Screen Firmware Update',
+                     'bundled': zadig is not None, 'steps': steps},
+        )
+        cancelled = action != 'continue'
+    else:
+        print(f'  请运行 {zadig or "https://zadig.akeo.ie/"}，在 Options 中勾选 List All Devices。', flush=True)
+        for instruction in steps[1:3]:
+            print(f'  {instruction}', flush=True)
+        cancelled = input('  安装完成后按回车重试（输入 q 退出）：').strip().lower() == 'q'
+    if cancelled:
+        raise CancelledByUser('已取消驱动安装引导，未写入固件。请等待屏幕自动恢复。')
+
+
+def open_dfu_with_driver_help(wait_s: float = DFU_WAIT_S):  # noqa: ANN201
+    """Wait for a unique DFU screen and open a validated read-only session.
+
+    Only a confirmed missing driver triggers Zadig. Never substitute a PnP
+    device instance for libusb, including after the driver installation.
     """
     post_zadig_retries = 0
+    previous = None
     deadline = time.monotonic() + wait_s
+    print(f'  等待屏幕升级接口 DFU 5542:1000（最长 {wait_s:g} 秒）…', flush=True)
     while True:
-        backend, dev = None, None
-        while time.monotonic() < deadline:
-            _check_cancelled()
-            backend, dev = find_dfu_device()
-            if dev is not None:
-                break
-            time.sleep(0.4)
+        _check_cancelled()
+        backend, dev, problem = probe_dfu(log_errors=previous is None)
+        # Record transitions, including a short-lived DFU device, without logging device instance IDs.
+        state = (dev is not None, problem)
+        if state != previous:
+            status = 'libusb 已找到' if dev is not None else 'libusb 未找到'
+            if sys.platform == 'win32' and dev is None:
+                status += '，Windows 未确认设备' if problem is None else '，Windows 已识别'
+                if problem:
+                    status += f'（设备管理器代码 {problem}）'
+            print(f'  DFU 5542:1000 — {status}', flush=True)
+            previous = state
         if dev is None:
-            raise RuntimeError('未检测到 DFU 模式下的屏幕（VID 5542 / PID 1000）。请确认键盘通过有线 USB 直连电脑。')
-        try:
-            session = dfu_flash.Session(backend, dev, allow_config_prepare=sys.platform == 'darwin')
-        except (NotImplementedError, OSError) as exc:
-            kind, hint = dfu_ops.classify_dfu_open_error(exc, sys.platform)
-            if kind == 'disconnected' and time.monotonic() < deadline:
+            if problem == dfu_ops.CM_PROB_FAILED_INSTALL:
+                reason = f'Windows 设备管理器代码 {problem}，libusb 未列出 DFU 5542:1000'
+            elif time.monotonic() < deadline:
                 time.sleep(0.4)
                 continue
-            if kind != 'driver_missing':
-                raise RuntimeError(f'{hint}（{exc}）') from exc
-            if post_zadig_retries > 0:
-                post_zadig_retries -= 1
-                time.sleep(0.8)
-                _check_cancelled()
-                continue
-            has_bundled_zadig = bundled_zadig_path() is not None
-            if _GUI is not None:
-                prompt_msg = (
-                    '键盘屏幕已进入 DFU 刷机模式，但 Windows 尚未给该接口绑定 WinUSB 驱动'
-                    '（仅首次需要，不影响键盘正常打字，刷完退出 DFU 后会自动恢复；已内置离线 Zadig，无需联网下载）。'
-                    if has_bundled_zadig else
-                    '键盘屏幕已进入 DFU 刷机模式，但 Windows 尚未给该接口绑定 WinUSB 驱动'
-                    '（仅首次需要，不影响键盘正常打字，刷完退出 DFU 后会自动恢复）。'
+            elif problem is not None:
+                status = f'，设备管理器代码 {problem}' if problem else ''
+                raise DfuConnectionTimeout(
+                    f'Windows 已识别屏幕升级接口（5542:1000{status}），但刷写工具无法连接，未写入固件。'
+                    '请退出 Aula Hub 和其他刷写工具，检查设备管理器中的设备状态后重试。'
                 )
-                steps = (
-                    [
-                        '点击下方「打开内置驱动工具（Zadig）」（已预选 WinUSB 与显示全部设备，无需联网下载）',
-                        '在顶部下拉框选择 "UBEST DFU Screen Firmware Update"（USB ID: 5542 1000）',
-                        '点击下方 Replace Driver / Install Driver；安装成功后 Zadig 会自动关闭并自动继续刷写',
-                    ]
-                    if has_bundled_zadig else
-                    [
-                        '点击下方「打开 Zadig 官网」下载并运行 Zadig（免费开源小工具）',
-                        '在顶部菜单勾选 Options → List All Devices',
-                        '下拉列表选择 "UBEST DFU Screen Firmware Update"（USB ID: 5542 1000）',
-                        '右侧目标驱动选 WinUSB，点击 Replace Driver / Install Driver，完成后点下方「已安装，继续重试」',
-                    ]
-                )
-                action = _GUI.prompt(
-                    'zadig',
-                    '首次刷机：请为 DFU 设备安装 WinUSB 驱动',
-                    prompt_msg,
-                    details={
-                        'error': str(exc),
-                        'usb_id': '5542 1000',
-                        'device_name': 'UBEST DFU Screen Firmware Update',
-                        'bundled': has_bundled_zadig,
-                        'steps': steps,
-                    },
-                )
-                if action != 'continue':
-                    raise RuntimeError('用户取消（未绑定 WinUSB 驱动）') from exc
-                post_zadig_retries = 3
-                deadline = time.monotonic() + wait_s
-                continue
-            print(f'\n  检测到 DFU 设备，但暂时无法打开 USB 接口（通常是首次刷机未绑定 WinUSB 驱动）：{exc}', flush=True)
-            print('  请按以下步骤一次性安装 WinUSB 驱动（不影响键盘正常打字，屏幕退出 DFU 后会自动恢复 HID）：', flush=True)
-            if has_bundled_zadig:
-                print(f'    1. 运行内置 Zadig：{bundled_zadig_path()}（已预选显示全部设备与 WinUSB）', flush=True)
-                print('    2. 下拉列表选择 "UBEST DFU Screen Firmware Update"（USB ID: 5542 1000）', flush=True)
-                print('    3. 点击 Replace Driver / Install Driver', flush=True)
             else:
-                print('    1. 下载并打开 Zadig（https://zadig.akeo.ie/）', flush=True)
-                print('    2. 顶部菜单勾选 Options -> List All Devices', flush=True)
-                print('    3. 下拉列表选择 "UBEST DFU Screen Firmware Update"（USB ID: 5542 1000）', flush=True)
-                print('    4. 右侧目标驱动选 WinUSB，点击 Replace Driver / Install Driver', flush=True)
-            ans = input('  安装完成后按回车重试（输入 q 退出）：').strip().lower()
-            if ans == 'q':
-                raise RuntimeError('用户取消（未绑定 WinUSB 驱动）') from exc
-            post_zadig_retries = 3
-            deadline = time.monotonic() + wait_s
-            continue
-        try:
-            session.validate()
-            session.idle()
-            return backend, dev, session
-        except BaseException:
+                raise DfuConnectionTimeout(
+                    '等待屏幕升级接口（DFU 5542:1000）超时，未写入固件。'
+                    '请退出 Aula Hub，等屏幕恢复显示 20 秒后重试。'
+                )
+        else:
             try:
-                session.close()
-            except Exception:  # noqa: BLE001
-                pass
-            raise
+                session = dfu_flash.Session(backend, dev, allow_config_prepare=sys.platform == 'darwin')
+                break
+            except (NotImplementedError, OSError) as exc:
+                kind, hint = dfu_ops.classify_dfu_open_error(exc, sys.platform)
+                if kind == 'disconnected' and time.monotonic() < deadline:
+                    time.sleep(0.4)
+                    continue
+                if kind != 'driver_missing':
+                    raise RuntimeError(f'{hint}（{exc}）') from exc
+                reason = str(exc)
+        if post_zadig_retries > 0:
+            post_zadig_retries -= 1
+            time.sleep(0.8)
+            continue
+        _prompt_winusb(reason)
+        post_zadig_retries = 3
+        deadline = time.monotonic() + wait_s
+    try:
+        session.validate()
+        session.idle()
+        return backend, dev, session
+    except BaseException:
+        try:
+            session.close()
+        except Exception:  # noqa: BLE001
+            pass
+        raise
 
 
 def _write_session(backend, dev, plan):
@@ -2018,10 +2038,10 @@ def main(argv: list[str] | None = None) -> int:
                 wait_for_reboot_silence(time.monotonic() + remaining)
             _check_cancelled()
             step(2, total_steps, '探测键盘屏幕状态（HID / DFU）')
-            _, dfu_dev = find_dfu_device()
+            _, dfu_dev, dfu_problem = probe_dfu()
             hid_was_realtime = False
             hid_stock_info: dict | None = None
-            if dfu_dev is None:
+            if dfu_dev is None and dfu_problem is None:
                 try:
                     hid_info = probe_hid_screen()
                 except Exception as exc:  # noqa: BLE001
@@ -2049,12 +2069,13 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print('  检测到屏幕已处于 DFU 模式（5542:1000）。', flush=True)
 
-            step(3, total_steps, 'DFU 连接与全量只读备份')
+            step(3, total_steps, '正在等待系统识别屏幕升级接口…')
             backend, dev, ro_session = open_dfu_with_driver_help()
             run_ts = datetime.now().strftime('%Y%m%d_%H%M%S')
             # Keep transient per-run snapshots outside `args.backup` so fresh permanent backups publish via one atomic dir rename.
             run_dir = args.backup.parent / f'{args.backup.name}_runs' / run_ts
             try:
+                _emit_progress('backup', 100 * 3 / total_steps, '屏幕已连接，正在备份当前固件…')
                 dev_identity = _dfu_identity(dev)
                 dev_serial = dev_identity['serial']
                 bootloader, device_app, config = dump_flash_regions(ro_session, run_dir / 'pre')
@@ -2269,13 +2290,16 @@ def main(argv: list[str] | None = None) -> int:
             resume_service(svc_client, svc_was_running)
     except CancelledByUser as exc:
         if _GUI is not None:
-            _GUI.done('cancelled', str(exc), backup_dir=active_backup_dir)
+            _GUI.done('cancelled', str(exc), backup_dir=active_backup_dir if active_backup_dir.is_dir() else None)
             return 0
         print(f'\n{exc}')
         return 0
     except Exception as exc:  # noqa: BLE001
         if _GUI is not None:
-            _GUI.error(str(exc), backup_dir=active_backup_dir)
+            if isinstance(exc, DfuConnectionTimeout):
+                _GUI.error(str(exc), code='DFU_TIMEOUT')
+            else:
+                _GUI.error(str(exc), backup_dir=active_backup_dir)
             return 1
         raise
     finally:

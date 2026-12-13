@@ -1,5 +1,6 @@
 """Offline DFU tests. Every transport is a fake, including enumeration and open."""
 import array
+import ctypes
 import errno
 import io
 import json
@@ -286,6 +287,128 @@ def test_open_error_classification(code, kind):
     error = NotImplementedError()
     assert dfu_ops.classify_dfu_open_error(error, 'win32')[0] == 'driver_missing'
     assert dfu_ops.classify_dfu_open_error(error, 'darwin')[0] == 'other'
+
+
+def test_windows_dfu_problem_only_uses_present_exact_usb_devices(monkeypatch):
+    cm = Mock()
+    monkeypatch.setattr(ctypes, 'WinDLL', lambda name: cm, raising=False)
+    target = r'USB\VID_5542&PID_1000'
+    ids = [r'USB\VID_5542&PID_0001\SCREEN', r'HID\VID_5542&PID_1000\KB',
+           target + r'0\OTHER', target + r'&MI_00\INTERFACE']
+
+    def size(length, name, flags):
+        assert name == target and flags == 0x101  # enumerator + present, no phantom devices
+        length._obj.value = 512
+        return 0
+
+    def fill(name, buf, length, flags):
+        assert name == target and flags == 0x101
+        if cm.CM_Get_Device_ID_ListW.call_count == 1:
+            return 0x1A  # CR_BUFFER_SMALL during re-enumeration
+        data = '\0'.join(ids) + '\0\0'
+        buf[:len(data)] = data
+        return 0
+
+    def status(flags, problem, node, reserved):
+        flags._obj.value = 0x400
+        problem._obj.value = 28
+        return 0
+
+    cm.CM_Get_Device_ID_List_SizeW.side_effect = size
+    cm.CM_Get_Device_ID_ListW.side_effect = fill
+    cm.CM_Locate_DevNodeW.return_value = 0
+    cm.CM_Get_DevNode_Status.side_effect = status
+    assert dfu_ops.windows_dfu_problem() is None
+    cm.CM_Locate_DevNodeW.assert_not_called()
+    ids.append(target.lower() + r'\ABC')
+    assert dfu_ops.windows_dfu_problem() == 28
+    assert cm.CM_Locate_DevNodeW.call_args.args[1:] == (ids[-1], 0)
+    cm.CM_Locate_DevNodeW.return_value = 0x0D  # removed during enumeration
+    assert dfu_ops.windows_dfu_problem() is None
+    ids.append(target + r'\DEF')
+    with pytest.raises(ValueError, match='2 个 DFU'):
+        dfu_ops.windows_dfu_problem()
+
+
+def test_windows_driverless_dfu_resume_and_cancel(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sys, 'platform', 'win32')
+    monkeypatch.setattr(dfu_ops, 'FlashMutex', Mock())
+    monkeypatch.setattr(dfu_ops, 'windows_dfu_problem', lambda: 28)
+    monkeypatch.setattr(patch_screen, '_aula_hub_running', lambda: False)
+    monkeypatch.setattr(patch_screen, 'pause_service', lambda: (None, False))
+    monkeypatch.setattr(patch_screen, 'find_dfu_device', lambda: (None, None))
+    monkeypatch.setattr(patch_screen, 'probe_hid_screen', lambda: pytest.fail('already in DFU'))
+    monkeypatch.setattr(flash, 'Session', lambda *a, **kw: pytest.fail('no libusb device'))
+    patch_screen.run_probe_json(tmp_path)
+    info = json.loads(capsys.readouterr().out)
+    assert info['dfu_present'] and info['dfu_problem'] == 28
+
+    monkeypatch.setattr(sys, 'stdin', io.StringIO('{"id":"p1","action":"cancel"}\n'))
+    assert patch_screen.main(['--gui-json', '--restore', '--backup', str(tmp_path)]) == 0
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    prompt, = [e for e in events if e['type'] == 'prompt']
+    assert prompt['kind'] == 'zadig' and prompt['details']['usb_id'] == '5542 1000'
+    assert events[-1]['mode'] == 'cancelled'
+
+
+def test_windows_driver_install_waits_for_real_validated_dfu(monkeypatch):
+    usb, dev = USB(1), device()
+    gui = Mock()
+    gui.prompt.return_value = 'continue'
+    monkeypatch.setattr(patch_screen, '_GUI', gui)
+    monkeypatch.setattr(sys, 'platform', 'win32')
+    monkeypatch.setattr(patch_screen, 'time', SimpleNamespace(monotonic=lambda: 0, sleep=lambda s: None))
+    monkeypatch.setattr(patch_screen, 'find_dfu_device', Mock(side_effect=[(None, None)] * 4 + [(usb, dev)]))
+    monkeypatch.setattr(dfu_ops, 'windows_dfu_problem', Mock(side_effect=[28, 28, None, 0]))
+    backend, actual, session = patch_screen.open_dfu_with_driver_help()
+    gui.prompt.assert_called_once()
+    assert backend is usb and actual is dev and session.gate.descriptors_ok
+    session.close()
+    assert usb.calls[-1] == 'close' and 'erase' not in usb.calls
+
+
+def test_dfu_timeout_after_hid_entry_has_specific_gui_error(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sys, 'platform', 'win32')
+    monkeypatch.setattr(sys, 'stdin', io.StringIO())
+    monkeypatch.setattr(dfu_ops, 'FlashMutex', Mock())
+    monkeypatch.setattr(patch_screen, '_aula_hub_running', lambda: False)
+    monkeypatch.setattr(patch_screen, 'pause_service', lambda: (None, False))
+    monkeypatch.setattr(patch_screen, 'find_dfu_device', lambda: (None, None))
+    monkeypatch.setattr(patch_screen, 'probe_hid_screen', lambda: dict(
+        model='screen', build='stock', realtime=False, path='verified'))
+    enter = Mock()
+    monkeypatch.setattr(patch_screen, 'enter_dfu_via_hid', enter)
+    now = [0.]
+    monkeypatch.setattr(patch_screen, 'time', SimpleNamespace(
+        monotonic=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0] + seconds)))
+    monkeypatch.setattr(dfu_ops, 'windows_dfu_problem', lambda: 43 if 2 < now[0] < 4 else None)
+    monkeypatch.setattr(flash, 'Session', lambda *a, **kw: pytest.fail('no libusb device'))
+    assert patch_screen.main(['--gui-json', '--restore', '--backup', str(tmp_path)]) == 1
+    enter.assert_called_once_with(expected_path='verified')
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [e['step'] for e in events if e['type'] == 'step'] == [1, 2, 3]
+    assert not any(e['type'] == 'prompt' for e in events)
+    assert sum('代码 43' in e.get('text', '') for e in events) == 1
+    assert events[-1]['code'] == 'DFU_TIMEOUT' and events[-1]['backup_dir'] is None
+    assert now[0] >= patch_screen.DFU_WAIT_S
+
+
+@pytest.mark.parametrize(('platform', 'problem', 'message'), [
+    ('win32', None, '超时'), ('win32', 0, 'Windows 已识别'), ('win32', 43, '代码 43'),
+    ('win32', OSError('PnP unavailable'), '超时'), ('darwin', None, '超时'),
+])
+def test_dfu_timeout_never_guesses_driver_or_cable(monkeypatch, platform, problem, message):
+    monkeypatch.setattr(sys, 'platform', platform)
+    gui = Mock()
+    gui.prompt.side_effect = AssertionError('unexpected driver prompt')
+    monkeypatch.setattr(patch_screen, '_GUI', gui)
+    monkeypatch.setattr(patch_screen, 'find_dfu_device', lambda: (None, None))
+    pnp = Mock(side_effect=problem) if isinstance(problem, OSError) else Mock(return_value=problem)
+    monkeypatch.setattr(dfu_ops, 'windows_dfu_problem', pnp)
+    with pytest.raises(RuntimeError, match=message) as err:
+        patch_screen.open_dfu_with_driver_help(wait_s=0)
+    assert '未写入固件' in str(err.value) and '请确认键盘通过有线' not in str(err.value)
+    assert pnp.call_count == int(platform == 'win32')
 
 
 def test_safe_probe_missing_libusb(tmp_path, monkeypatch, capsys):

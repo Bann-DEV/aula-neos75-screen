@@ -828,6 +828,7 @@ def _smoke_flasher_clean_env(exe: Path, resources: Path, env: dict[str, str], sa
     tools_dir = resources / "flasher" / "tools"
     probe_code = (f"import sys; sys.path.insert(0, {str(tools_dir)!r}); import patch_screen; "
                   "patch_screen.find_dfu_device = lambda: (None, None); "
+                  "patch_screen.dfu_ops.windows_dfu_problem = lambda: None; "
                   "raise SystemExit(patch_screen.main(['--probe-json']))")
     out = subprocess.check_output([str(exe), "-B", "-c", probe_code], env=env, text=True)
     info = json.loads(out.strip())
@@ -864,6 +865,7 @@ def reject(*a, **kw):
     raise AssertionError("clean-env smoke test must never touch real USB/HID")
 
 patch_screen.find_dfu_device = lambda: (None, None)
+patch_screen.dfu_ops.windows_dfu_problem = lambda: None
 patch_screen.probe_hid_screen = lambda: None
 patch_screen.enter_dfu_via_hid = reject
 patch_screen.open_dfu_with_driver_help = reject

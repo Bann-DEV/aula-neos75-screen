@@ -170,6 +170,53 @@ def aula_hub_running():
     return False
 
 
+CM_PROB_FAILED_INSTALL = 28  # Device Manager: drivers are not installed
+
+
+def windows_dfu_problem() -> int | None:
+    """Read the present DFU devnode's problem code (0 = OK, None = absent).
+
+    A driverless device can be missing from libusb's list. Query only the
+    physical USB device, never a cached instance, HID collection or interface.
+    This is diagnostic information only, never a handle for flash.Session.
+    """
+    import ctypes
+    from ctypes import wintypes as w
+
+    cm = ctypes.WinDLL('cfgmgr32')
+    cm.CM_Get_Device_ID_List_SizeW.argtypes = [w.PULONG, w.LPCWSTR, w.ULONG]
+    cm.CM_Get_Device_ID_ListW.argtypes = [w.LPCWSTR, w.LPWSTR, w.ULONG, w.ULONG]
+    cm.CM_Locate_DevNodeW.argtypes = [w.PULONG, w.LPCWSTR, w.ULONG]
+    cm.CM_Get_DevNode_Status.argtypes = [w.PULONG, w.PULONG, w.ULONG, w.ULONG]
+    device_id = r'USB\VID_5542&PID_1000'
+    flags = 0x0001 | 0x0100  # CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT
+    size = w.ULONG()
+    for _ in range(3):
+        rc = cm.CM_Get_Device_ID_List_SizeW(ctypes.byref(size), device_id, flags)
+        if rc:
+            raise OSError(f'CM_Get_Device_ID_List_SizeW: CONFIGRET {rc:#x}')
+        buf = ctypes.create_unicode_buffer(size.value)
+        rc = cm.CM_Get_Device_ID_ListW(device_id, buf, size.value, flags)
+        if rc != 0x1A:  # CR_BUFFER_SMALL: PnP changed between size and list
+            break
+    if rc:
+        raise OSError(f'CM_Get_Device_ID_ListW: CONFIGRET {rc:#x}')
+    ids = [s for s in buf[:].split('\0') if s.upper().startswith(device_id + '\\')]
+    if not ids:
+        return None
+    if len(ids) != 1:
+        raise ValueError(f'检测到 {len(ids)} 个 DFU 屏幕设备，请只连接一把 Neos75 键盘')
+    node, status, problem = w.ULONG(), w.ULONG(), w.ULONG()
+    rc = cm.CM_Locate_DevNodeW(ctypes.byref(node), ids[0], 0)
+    if not rc:
+        rc = cm.CM_Get_DevNode_Status(ctypes.byref(status), ctypes.byref(problem), node.value, 0)
+    if rc == 0x0D:  # CR_NO_SUCH_DEVNODE: device disappeared during enumeration
+        return None
+    if rc:
+        raise OSError(f'查询 DFU 设备状态失败 (CONFIGRET {rc:#x})')
+    return problem.value if status.value & 0x0400 else 0  # DN_HAS_PROBLEM
+
+
 def classify_dfu_open_error(exc, platform=sys.platform):
     code = getattr(exc, 'errno', None)
     native = getattr(exc, 'backend_error_code', None)

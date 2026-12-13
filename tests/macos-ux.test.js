@@ -527,6 +527,36 @@ function renderer(platform) {
   return { run, context, kb: run("KB"), list, panel, hintBar };
 }
 
+test("firmware view separates a wired keyboard from a missing or driverless screen", () => {
+  const { context, run, kb } = renderer("win32");
+  const nodes = new Map();
+  const get = selector => {
+    if (!nodes.has(selector)) nodes.set(selector, new Element("div"));
+    return nodes.get(selector);
+  };
+  context.document.querySelector = get;
+  const state = run("S");
+  state.status = { service: {}, device: { state: "absent" } };
+  state.fwProbe = { platform: "win32", supported: true };
+  kb.state = { connection: "wired" };
+  run("renderFirmwareView()");
+  assert.doesNotMatch(get("#fw-hero-title").text, /数据线/);
+  assert.ok(get("#fw-btn-patch").classes.has("hidden"));
+  state.fwJob = { step: 3, logs: [], result: { type: "error", code: "DFU_TIMEOUT", message: "超时" } };
+  run("renderFirmwareView()");
+  assert.match(get("#fw-result").text, /白屏/);
+  assert.doesNotMatch(get("#fw-result").text, /查看原厂备份/);
+  state.fwProbe.dfu_present = true;
+  state.fwProbe.dfu_problem = 28;
+  run("renderFirmwareView()");
+  assert.match(get("#fw-state-desc").text, /WinUSB/);
+  assert.ok(!get("#fw-btn-patch").classes.has("hidden"));
+  state.fwProbe.dfu_problem = 43;
+  run("renderFirmwareView()");
+  assert.doesNotMatch(get("#fw-state-desc").text, /WinUSB/);
+  assert.ok(get("#fw-btn-patch").classes.has("hidden"));
+});
+
 test("drawer presets follow both switches and edit the service's normalized options", () => {
   const { context, run } = renderer("darwin");
   const nodes = new Map();

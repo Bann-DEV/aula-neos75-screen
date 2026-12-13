@@ -168,6 +168,7 @@ interface FlasherPrompt {
 
 interface FlasherEvent {
   type: "started" | "step" | "progress" | "prompt" | "log" | "done" | "error" | string;
+  code?: string | null;
   mode?: "patch" | "restore" | "already_latest" | "already_stock" | "cancelled" | string;
   step?: number;
   total?: number;
@@ -241,6 +242,8 @@ interface FirmwareProbe {
   default_backup_dir?: string;
   backups?: FirmwareBackupInfo[];
   dfu_present?: boolean;
+  /** Windows PnP problem code when the DFU device is visible only to Windows. */
+  dfu_problem?: number | null;
   dfu_error?: string | null;
   aula_hub_running?: boolean;
   supported_targets?: FirmwareTargetInfo[];
