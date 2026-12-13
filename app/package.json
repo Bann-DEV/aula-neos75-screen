@@ -1,7 +1,7 @@
 {
   "name": "neos75-screen-app",
   "productName": "Neos75 屏幕",
-  "version": "1.9.1-beta.1",
+  "version": "1.9.1",
   "private": true,
   "description": "狼蛛 AULA Neos75 机械键盘开源桌面控制软件（Aula Hub 替代）：480×360 实时屏幕显示与 VIA/Vial 键盘配置",
   "keywords": [
