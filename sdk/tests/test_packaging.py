@@ -540,3 +540,44 @@ def test_upload_pan_version_folders_and_root_organization(tmp_path, monkeypatch)
     assert sorted(pan.local_dist_candidates("1.8.0-beta.3").keys()) == [
         "Neos75Screen-1.8.0-beta.3-x64.dmg",
     ]
+
+
+def test_build_app_windows_ebusy_preload_and_io_retry(tmp_path, monkeypatch):
+    """Windows electron-builder preloads tools/win_fs_retry.cjs and Python I/O retries transient Win locks."""
+    monkeypatch.syspath_prepend(str(library.ROOT / "tools"))
+    import build_app as mod
+
+    monkeypatch.setattr(mod, "MAC", False)
+    monkeypatch.setattr(mod.sys, "platform", "win32")
+    monkeypatch.setattr(mod, "ROOT", library.ROOT)
+    monkeypatch.setattr(mod, "APP", tmp_path)
+    cli_js = tmp_path / "node_modules" / "electron-builder" / "cli.js"
+    cli_js.parent.mkdir(parents=True)
+    cli_js.write_text("// stub\n", encoding="utf-8")
+    monkeypatch.setattr(mod.shutil, "which", lambda name: "C:/node/node.exe" if name == "node" else None)
+
+    cmd = mod._electron_builder_cmd()
+    assert cmd == ["C:/node/node.exe", "-r", library.ROOT / "tools" / "win_fs_retry.cjs", cli_js]
+
+    monkeypatch.setattr(mod.time, "sleep", lambda _s: None)
+    calls = {"n": 0}
+
+    def flaky_move():
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise PermissionError(13, "sharing violation")
+        return "moved"
+
+    assert mod._retry_win_io(flaky_move, attempts=5, base_delay=0.01) == "moved"
+    assert calls["n"] == 3
+
+    # Non-lock OSError must fail immediately without retry
+    enoent_calls = {"n": 0}
+
+    def missing():
+        enoent_calls["n"] += 1
+        raise FileNotFoundError("no such file")
+
+    with pytest.raises(FileNotFoundError):
+        mod._retry_win_io(missing, attempts=5, base_delay=0.01)
+    assert enoent_calls["n"] == 1

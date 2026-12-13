@@ -36,7 +36,7 @@
   xattr -cr /Applications/Neos75Screen.app
   ```
 
-> **自动更新**：默认优先直连 GitHub，受阻时自动回退国内镜像 `keyboard.hotaron.top`；可在「应用设置 → 软件更新」切换更新源或测试版通道。
+> **自动更新**：默认优先直连 GitHub，受阻时自动回退国内镜像 `keyboard.hotaron.top`；可在「应用设置 → 更新与关于」切换更新源或测试版通道。
 
 ### 2. 插线即用（无需改固件）
 
@@ -84,12 +84,14 @@ irm https://raw.githubusercontent.com/Tsukumi233/aula-neos75-screen/main/tools/b
 | Page 7 | 磁带 `neos_cassette` | 色带和带轴随专辑封面变色 |
 | Page 8 | Hi-Fi 播放器 `neos_hifi_player` | 专辑封面与 24 段实时音频频谱 |
 | Page 9 | 正在播放 `neos_player` | 播放时半露的黑胶旋转，保留键盘状态栏 |
-| Page 10 | 沉浸封面 `neos_cover` | 居中展示大封套，背景跟随封面配色 |
+| Page 10 | 沉浸封面 `neos_cover` | 默认封面流展示当前与近期专辑封面，背景跟随封面配色 |
 | Page 11 | Hi-Fi 电平表 `neos_hifi_meters` | CPU / GPU 指针 VU 表与四路系统推子 |
 
 音乐页优先显示系统封面，找到更清晰的版本后自动替换。网易云音乐在 macOS 上匹配本机图片缓存，在 Windows 上从播放器日志读取专辑图片地址，通过 HTTPS 向网易云请求封面。匹配失败或离线时保留系统封面。
 
 页面库还提供 Hi-Fi 表盘（`neos_hifi_clock`）、数码管时钟（`neos_nixie`）、时钟（`neos_clock`）、系统监控（`neos_system`）和本地图片、动图与视频播放（`neos_media`）。
+
+也可以选用[专注计时、立体声电平、世界时钟和状态灯牌](design/neos/README.md)，或把「沉浸封面」切换为「大封套」与「黑胶唱盘」。这些选项不会改变默认轮播。
 
 渲染器仅发送发生变化的 16×16 区域块并配合 RAM 页缓存：小区域动效约 **47 FPS**，24 段频谱约 **13–17 FPS**，切页约 **5 ms**。
 
@@ -201,6 +203,14 @@ sdk/.venv/bin/python tools/build_app.py --prebuilt-dir /path/to/prebuilt
 | `docs/` | 协议、架构与硬件验收文档 |
 
 </details>
+
+---
+
+## 致谢与灵感来源
+
+- **设计师 MSH**：致谢 AULA Neos75 官方原版屏幕视觉设计（`neos_clock`、`neos_system`、`neos_player`、`neos_hifi_clock`、`neos_hifi_meters`、`neos_hifi_player`、`neos_nixie`、`neos_media`、`neos_photo` 等页面均在官方原版视觉素材之上延展绘制）。
+- **社区用户 coolmanman**：致谢扩展功能页（专注计时、立体声电平、世界时钟、状态灯牌、双向网速、任务与额度、逐时天气、日程、会议状态、键位速查、随歌、打字节奏）与「沉浸封面」封面流样式的创意灵感。
+- **开源作品原作者（MIT）**：[Tom Hazledine](https://codepen.io/tomhazledine/pen/RwxeVw)（CSS Cassette · 磁带）、[Paul Noble](https://codepen.io/paulnoble/pen/gbPGMZZ)（CSS Clock · Hi-Fi 表盘）、[J Lopes](https://codepen.io/offeringofpie/pen/ogveLjq)（Skeuomorphic boombox · Hi-Fi 电平表）、[K Rajtilak](https://github.com/rajtilak-2020/nixie-tube-clock)（nixie-tube-clock · 辉光管 / 数码管）、[Jordan Eldredge 等](https://github.com/captbaritone/webamp)（Webamp）。完整第三方素材与字体许可登记在 [`design/SOURCES.md`](design/SOURCES.md)。
 
 ---
 

@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="neos75:title" content="逐时天气">
+<meta name="neos75:description" content="显示当前城市实况温度与未来 6 小时温度变化曲线。">
+<meta name="neos75:category" content="clock">
+<meta name="neos75:credits" content='[{"label":"灵感来源","text":"致谢社区用户 coolmanman"}]'>
+<meta name="neos75:options" content='[
+  {"key":"city","type":"text","label":"城市（留空用默认设置）","default":""},
+  {"key":"unit","type":"select","label":"温标","quick":true,"default":"c","choices":[["c","摄氏"],["f","华氏"]]}
+]'>
+<link rel="stylesheet" href="neos.css">
+<style>
+body { --line: #35383d; --sub: #b3b8c1; font-variant-numeric: tabular-nums;
+  background: radial-gradient(ellipse at 79% 30%,#214674 0,#101e34 35%,#050910 72%,#020407); }
+* { box-sizing: border-box; }
+header { position: absolute; top: 16px; right: 24px; left: 127px; height: 32px;
+  text-align: right; font-size: 17px; line-height: 32px; color: #e5e7eb;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.line { display: block; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.empty { position: absolute; inset: 65px 24px 40px; text-align: center; display: grid; place-content: center;
+  font-size: 18px; line-height: 1.55; text-wrap: balance; color: var(--sub); }
+[hidden] { display: none !important; }
+svg { display: block; }
+#temp { position: absolute; top: 50px; left: 24px; width: 247px; line-height: 112px; font-size: 102px;
+  letter-spacing: -.05em; font-weight: 270; }
+#minor { position: absolute; top: 173px; left: 29px; width: 250px; font-size: 18px; color: #d3e2f1; }
+#symbol { position: absolute; top: 55px; right: 14px; }
+#symbol [hidden] { display: none; }
+#hourly { position: absolute; top: 219px; left: 0; }
+#chart { position: absolute; top: 211px; width: 100%; height: 130px; }
+.point { position: absolute; top: 0; width: 60px; margin-left: -30px; text-align: center; }
+.point b { position: absolute; width: 60px; left: 0; font-size: 17px; font-weight: 450; }
+.point time { position: absolute; width: 60px; left: 0; top: 104px; color: #acc0d8; font-size: 15px; }
+#stale { font-size: 14px; color: #ffca86; margin-right: 17px; }
+</style></head>
+<body data-status="off" data-live-options data-feeds="weather:{city}" data-max-fps="1">
+<header><span id="stale"></span><span id="city"></span></header>
+<div class="empty" id="empty" hidden></div>
+<main id="main">
+  <div id="temp"></div><div id="minor" class="line"></div>
+  <svg id="symbol" width="208" height="160" viewBox="0 0 208 160">
+    <defs>
+      <linearGradient id="sun" x2=".3" y2="1"><stop stop-color="#ffe9a6"/><stop offset="1" stop-color="#ffa339"/></linearGradient>
+      <linearGradient id="cloud" x2=".16" y2="1"><stop stop-color="#ffffff"/><stop offset=".6" stop-color="#dcecff"/>
+        <stop offset="1" stop-color="#85aada"/></linearGradient>
+      <radialGradient id="glow"><stop stop-color="#ffb441" stop-opacity=".68"/><stop offset="1" stop-color="#ffc340" stop-opacity="0"/></radialGradient>
+    </defs>
+    <g id="sunshine"><circle cx="127" cy="65" r="78" fill="url(#glow)"/>
+      <circle cx="127" cy="65" r="43" fill="url(#sun)"/></g>
+    <path id="clouds" d="M50 136a30 30 0 0 1-3-60 43 43 0 0 1 83 11 25 25 0 1 1 4 49Z" fill="url(#cloud)"
+      stroke="#fff" stroke-opacity=".5" stroke-width="2"/>
+    <path id="rain" d="M61 143l-6 11m36-11-6 11m36-11-6 11" stroke="#87ccff" stroke-width="5" stroke-linecap="round"/>
+  </svg>
+  <svg id="hourly" width="480" height="127">
+    <defs><linearGradient id="shade" x2="0" y2="1"><stop stop-color="#7fbaff" stop-opacity=".32"/>
+      <stop offset="1" stop-color="#498bda" stop-opacity="0"/></linearGradient></defs>
+    <path id="area" fill="url(#shade)"/><path id="curve" stroke="#a2caff" fill="none" stroke-width="2"/>
+    <g id="dots"></g>
+  </svg>
+  <div id="chart"></div>
+</main>
+<script src="../widgets/data.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const put = (id, text) => widgetDOM.text($(id), text);
+const sampleWeather = {
+  city: "香港", condition: "晴间多云", icon: "part", temp: 21, feels: 20, low: 17, high: 23, updated: "16:00",
+  hours: [21, 22, 21, 19, 18, 17].map((v, i) => ({ time: `${16 + i}:00`, temp: v })),
+};
+function showEmpty(message) {
+  $("empty").hidden = !message;
+  $("main").hidden = !!message;
+  put("empty", message);
+}
+window.render = () => {
+  const env = DATA.feeds?.weather;
+  const live = !!(DATA.feeds || DATA.frame);
+  const stale = env?.state === "stale";
+  const readyVal = widgetFeed("weather") ?? (stale && env?.value && typeof env.value === "object" ? env.value : null);
+  const data = readyVal || (!live && Q.get("sample") !== "0" ? sampleWeather : null);
+  const cityOpt = (DATA.options.city || "").trim();
+  put("city", data ? ([data.city, data.condition].filter(Boolean).join("　") || cityOpt || "天气") : (cityOpt || "天气"));
+  put("stale", stale && data ? ("缓存 " + (data.updated || "")).trim() : "");
+
+  if (env?.state === "unauthorized") {
+    showEmpty("未授权读取天气");
+    return;
+  }
+  if (env?.state === "disabled") {
+    showEmpty("逐时天气已在应用设置中关闭");
+    return;
+  }
+  if (!data) {
+    showEmpty(env?.state === "error" ? "天气暂时无法更新" : "在应用设置中填写默认城市，或在上方输入城市");
+    return;
+  }
+  showEmpty("");
+  const f = DATA.options.unit === "f";
+  const degree = c => Number.isFinite(Number(c)) ? Math.round(f ? Number(c) * 1.8 + 32 : Number(c)) + "°" : "—";
+  const tempText = degree(data.temp);
+  put("temp", tempText);
+  widgetDOM.style($("temp"), "font-size", tempText.length > 3 ? "84px" : "102px");
+  put("minor", `体感 ${degree(data.feels)} 　 ↑ ${degree(data.high)}  ↓ ${degree(data.low)}`);
+  const icon = data.icon || "part";
+  $("sunshine").toggleAttribute("hidden", !["sun", "part"].includes(icon));
+  $("clouds").toggleAttribute("hidden", icon === "sun");
+  $("rain").toggleAttribute("hidden", icon !== "rain");
+
+  const hours = Array.isArray(data.hours)
+    ? data.hours.filter(h => h && Number.isFinite(Number(h.temp))).slice(0, 6)
+    : [];
+  if (!hours.length) {
+    widgetDOM.attr($("curve"), "d", "");
+    widgetDOM.attr($("area"), "d", "");
+    widgetDOM.markup($("dots"), "");
+    widgetDOM.markup($("chart"), "");
+    return;
+  }
+  const temps = hours.map(h => Number(h.temp));
+  const lo = Math.min(...temps), span = Math.max(3, Math.max(...temps) - lo);
+  const stepX = hours.length > 1 ? 400 / (hours.length - 1) : 0;
+  const points = hours.map((h, i) => [
+    hours.length === 1 ? 240 : +(40 + i * stepX).toFixed(1),
+    +(78 - (Number(h.temp) - lo) * 43 / span).toFixed(1),
+  ]);
+  const d = points.length ? "M" + points.join("L") : "";
+  widgetDOM.attr($("curve"), "d", d);
+  widgetDOM.attr($("area"), "d", points.length > 1 ? `${d}V110H${points[0][0]}Z` : "");
+  widgetDOM.markup($("dots"), points.map(([x, y]) =>
+    `<circle cx="${x}" cy="${y}" r="4.5" fill="#eef6ff" stroke="#19324e" stroke-width="2"/>`).join(""));
+  widgetDOM.markup($("chart"), '<div class="point"><b></b><time></time></div>'.repeat(points.length));
+  points.forEach(([x, y], i) => {
+    const point = $("chart").children[i];
+    widgetDOM.style(point, "left", x + "px");
+    widgetDOM.style(point.firstChild, "top", Math.round(y - 24) + "px");
+    widgetDOM.text(point.firstChild, degree(hours[i].temp));
+    widgetDOM.text(point.lastChild, hours[i].time || "");
+  });
+};
+render();
+</script><script src="status.js"></script></body></html>

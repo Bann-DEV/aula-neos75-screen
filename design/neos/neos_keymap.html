@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="neos75:title" content="键位速查">
+<meta name="neos75:description" content="查看双旋钮映射、宏与高级键名称及层键位摘要。">
+<meta name="neos75:category" content="system">
+<meta name="neos75:credits" content='[{"label":"灵感来源","text":"致谢社区用户 coolmanman"}]'>
+<meta name="neos75:options" content='[
+  {"key":"tab","type":"select","label":"查看","quick":true,"default":"knobs","choices":[["knobs","旋钮"],["macros","宏与高级键"],["layer","层键位"]]},
+  {"key":"layer","type":"select","label":"查看层","default":"auto","choices":[["auto","自动（Fn 层）"],["0","层 0"],["1","层 1"],["2","层 2"]]}
+]'>
+<meta name="neos75:actions" content='[{"id":"next","label":"下一标签","triggers":["screen:primary","screen:next","screen:right"]},{"id":"prev","label":"上一标签","triggers":["screen:prev","screen:left"]}]'>
+<link rel="stylesheet" href="neos.css">
+<style>
+body { --line: #35383d; --sub: #b3b8c1; font-variant-numeric: tabular-nums; }
+* { box-sizing: border-box; }
+header { position: absolute; top: 16px; right: 24px; left: 127px; height: 32px;
+  text-align: right; font-size: 17px; line-height: 32px; color: #e5e7eb;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.empty { position: absolute; inset: 65px 30px 40px; text-align: center; display: grid; place-content: center;
+  font-size: 22px; color: var(--sub); }
+[hidden] { display: none !important; }
+.line { display: block; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+svg { display: block; }
+#knobs { position: absolute; inset: 74px 20px 0; display: grid; grid-template-columns: 1fr 1fr; text-align: center; }
+.dial { position: relative; width: 102px; height: 102px; margin: 6px auto 20px; border-radius: 50%;
+  background: conic-gradient(from -12deg,#dedfe3,#717379 16%,#e2e4e6 30%,#505257 53%,#f2f3f4 71%,#64686f 86%,#dedfe3);
+  box-shadow: inset 0 0 0 1px #fff5, inset 0 -5px 2px #0006, 0 0 0 4px black, 0 0 0 5px #636366; }
+.dial::after { content: ""; position: absolute; inset: 7px; border-radius: 50%; background:
+  repeating-radial-gradient(circle,#ffffff06 0 1px,#0002 1px 2px),
+  conic-gradient(from -35deg,#61646a,#25272c,#424549,#191a1e,#61646a); box-shadow: 0 0 0 1px #19191c; }
+.dial::before { content: ""; position: absolute; inset: -13px; border-radius: 50%;
+  background: repeating-conic-gradient(#d9dbdf 0 1.6deg,transparent 1.6deg 9deg);
+  mask: radial-gradient(circle,transparent 64%,black 65%); }
+.dial svg { position: absolute; inset: 31px; z-index: 1; }
+#knobs strong { font-size: 21px; font-weight: 500; }
+#knobs .klabel { display: block; text-align: left; min-width: 0; color: #a7acb4; }
+#knobs .bindings { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 8px 10px; margin: 16px 20px 0;
+  font-size: 16px; line-height: 22px; text-align: right; }
+#list { position: absolute; inset: 65px 25px auto; }
+.row { display: grid; grid-template-columns: 94px 1fr; align-items: center; border-top: 1px solid var(--line); height: 68px; font-size: 22px; }
+kbd { display: block; max-width: 84px; width: fit-content; min-width: 62px; line-height: 34px; padding: 0 8px;
+  color: #e2e6ef; font: 500 18px/34px MiSans,sans-serif; border-radius: 7px; text-align: center;
+  border: 1px solid #747880; background: linear-gradient(#44484d,#282b31); box-shadow: 0 4px #151619, 0 5px #525458; }
+</style></head>
+<body data-status="off" data-live-options data-knob-input data-feeds="keymap" data-max-fps="3">
+<header id="panel"></header><div id="empty" class="empty" hidden></div>
+<main id="main">
+  <div id="knobs">
+    <div>
+      <div class="dial"><svg width="40" height="40" viewBox="0 0 40 40" fill="none" stroke="#fff" stroke-width="2.6"
+        stroke-linecap="round"><rect x="4" y="7" width="32" height="25" rx="5"/><path d="M16 26h8"/></svg></div>
+      <strong>屏幕旋钮</strong>
+      <div class="bindings">
+        <span class="klabel">转动</span><div id="screenTurn" class="line"></div>
+        <span class="klabel">按下</span><div id="screenPress" class="line"></div>
+        <span class="klabel" id="screenHoldLbl" hidden>按住</span><div id="screenHold" class="line" hidden></div>
+      </div>
+    </div>
+    <div>
+      <div class="dial"><svg width="40" height="40" viewBox="0 0 40 40" fill="none" stroke="#fff" stroke-width="2.6"
+        stroke-linecap="round" stroke-linejoin="round"><path d="M5 15h7l9-8v26l-9-8H5Z M27 14q6 6 0 12M32 9q11 11 0 22"/></svg></div>
+      <strong>音量旋钮</strong>
+      <div class="bindings">
+        <span class="klabel">转动</span><div id="volumeTurn" class="line"></div>
+        <span class="klabel">按下</span><div id="volumePress" class="line"></div>
+        <span class="klabel" id="volumeHoldLbl" hidden>按住</span><div id="volumeHold" class="line" hidden></div>
+      </div>
+    </div>
+  </div>
+  <div id="list"></div>
+</main>
+<script src="../widgets/data.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const put = (id, text) => widgetDOM.text($(id), text);
+const sample = {
+  enabled: true, viaReady: true,
+  volumeTurn: "调节音量", volumePress: "静音", volumeHold: "",
+  screenTurn: "切换页面", screenPress: "切换样式", screenHold: "",
+  macros: [["M1", "区域截图"], ["M2", "启动终端"], ["M3", "窗口贴靠"], ["TD1", "轻按 Esc · 长按 左 Ctrl"]],
+  layerIndex: 1,
+  layers: {
+    "0": [["Fn", "按住切到第 1 层"], ["M1", "区域截图"]],
+    "1": [["F1", "静音"], ["F2", "音量 −"], ["F3", "音量 +"], ["F4", "播放/暂停"]],
+  },
+  layer: [["F1", "静音"], ["F2", "音量 −"], ["F3", "音量 +"], ["F4", "播放/暂停"]],
+};
+const tabs = ["knobs", "macros", "layer"];
+let lastOpt, tabIdx;
+function activeTab() {
+  const opt = DATA.options.tab || "knobs";
+  if (tabIdx === undefined || opt !== lastOpt) {
+    lastOpt = opt;
+    tabIdx = Math.max(0, tabs.indexOf(opt));
+  }
+  const frame = DATA.frame;
+  if (frame?.active) {
+    const actions = Array.isArray(frame.actions) ? frame.actions : [];
+    if (actions.length) {
+      for (const item of actions) {
+        const act = typeof item === "string" ? item : item?.action;
+        if (act === "prev") tabIdx = (tabIdx - 1 + tabs.length) % tabs.length;
+        else if (act === "next") tabIdx = (tabIdx + 1) % tabs.length;
+      }
+    } else {
+      for (const {gesture} of frame.inputs || []) {
+        const dir = gesture.endsWith("ccw") ? -1 : 1;
+        tabIdx = (tabIdx + dir + tabs.length) % tabs.length;
+      }
+    }
+  }
+  return tabs[tabIdx];
+}
+function showEmpty(message) {
+  $("empty").hidden = !message;
+  $("main").hidden = !!message;
+  put("empty", message);
+}
+window.render = () => {
+  const env = DATA.feeds?.keymap;
+  const live = !!(DATA.feeds || DATA.frame);
+  const info = env?.state === "ready" ? env.value : (!live && Q.get("sample") !== "0" ? sample : null);
+  const view = activeTab();
+  const layerOpt = DATA.options.layer || "auto";
+  const layerNum = layerOpt === "auto" ? info?.layerIndex : Number(layerOpt);
+  if (view === "knobs") {
+    put("panel", info?.enabled === false ? "原厂映射" : "电脑端映射");
+  } else if (view === "macros") {
+    put("panel", "宏与高级键");
+  } else {
+    put("panel", Number.isInteger(layerNum) ? `查看层 ${layerNum}` : "层键位");
+  }
+  if (env?.state === "unauthorized") {
+    showEmpty("未授权读取键位");
+    return;
+  }
+  if (!info) {
+    showEmpty("暂无键位快照");
+    return;
+  }
+  $("knobs").hidden = view !== "knobs";
+  $("list").hidden = view === "knobs";
+  if (view === "knobs") {
+    showEmpty("");
+    for (const id of ["volumeTurn", "volumePress", "screenTurn", "screenPress"]) {
+      put(id, info[id] || "—");
+    }
+    for (const key of ["volumeHold", "screenHold"]) {
+      const val = info[key] || "";
+      $(key + "Lbl").hidden = !val;
+      $(key).hidden = !val;
+      put(key, val);
+    }
+    return;
+  }
+  if (info.viaReady === false) {
+    showEmpty("打开「键盘」页同步键位");
+    return;
+  }
+  const sourceRows = view === "macros"
+    ? (info.macros || [])
+    : (layerOpt !== "auto" && info.layers ? (info.layers[String(layerNum)] || []) : (info.layer || []));
+  const rows = sourceRows.slice(0, 4);
+  if (!rows.length) {
+    showEmpty(view === "macros" ? "暂无宏或高级键" : "当前层暂无映射");
+    return;
+  }
+  showEmpty("");
+  widgetDOM.markup($("list"), '<div class="row"><kbd class="line"></kbd><span class="line"></span></div>'.repeat(rows.length));
+  rows.forEach(([key, label], i) => {
+    const row = $("list").children[i];
+    widgetDOM.text(row.firstChild, key);
+    widgetDOM.text(row.lastChild, label);
+  });
+};
+render();
+</script><script src="status.js"></script></body></html>

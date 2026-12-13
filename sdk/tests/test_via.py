@@ -23,6 +23,39 @@ def fake() -> FakeApi:
     return FakeApi()
 
 
+def test_swap_live_keys(tmp_path, fake):
+    control = KeyboardControl(tmp_path, opener=lambda: via.Keyboard(fake))
+    mute = dict(row=0, col=10, code=0xA8)
+    other = dict(row=2, col=3, code=1)
+    with pytest.raises(ValueError, match="变化"):
+        control.swap_keys(1, mute, dict(other, code=4))
+    with pytest.raises(ValueError, match="不能交换"):
+        control.swap_keys(1, mute, dict(row=0, col=13, code=0x7E22))
+    with pytest.raises(ValueError, match="无效"):
+        control.swap_keys(1, mute, dict(other, row=-1))
+    assert control.swap_keys(1, mute, other) == {"ok": True}
+    assert control.backup_path.exists()
+    assert fake.keymap[1][0][10] == 1 and fake.keymap[1][2][3] == 0xA8
+    assert fake.keymap[0][2][3] == 8
+    with pytest.raises(ValueError, match="变化"):
+        control.swap_keys(1, mute, other)  # replay must not swap back
+
+
+def test_swap_rolls_back_after_lost_response(tmp_path, fake, monkeypatch):
+    control = KeyboardControl(tmp_path, opener=lambda: via.Keyboard(fake))
+    write = fake.set_key
+
+    def lose_reply(layer, row, col, code):
+        write(layer, row, col, code)
+        if col == 11 and code == 0xA8:
+            raise OSError("lost response")
+
+    monkeypatch.setattr(fake, "set_key", lose_reply)
+    with pytest.raises(via.ViaError, match="已还原"):
+        control.swap_keys(1, dict(row=0, col=10, code=0xA8), dict(row=0, col=11, code=0xAA))
+    assert fake.keymap[1][0][10:12] == [0xA8, 0xAA]
+
+
 def test_guard_allows_only_known_calls(fake: FakeApi) -> None:
     api = via.Keyboard(fake).api
     for name in ("jump_to_bootloader", "reset_eeprom", "reset_macros", "set_macro_bytes", "fast_write_raw_matrix"):

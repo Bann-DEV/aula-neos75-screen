@@ -1,12 +1,14 @@
 """Where the service keeps its files, and its settings."""
 from __future__ import annotations
 
+import copy
 import json
 import os
 import sys
 import time
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
+from typing import Any
 
 from ..live import library
 
@@ -60,6 +62,8 @@ class Settings:
     interval: float = 1.0              # idle polling interval for pages without `data-fps`
     quality: int = 88                  # JPEG quality of the frames sent to the screen
     extra_dirs: list[str] = field(default_factory=list)   # more widget folders (shown in the library)
+    feed_grants: dict[str, list[str]] = field(default_factory=dict)  # explicit feed permissions for custom pages
+    capabilities: dict[str, dict[str, Any]] = field(default_factory=dict)  # per-capability provider configs
 
     @classmethod
     def load(cls, path: Path | None = None) -> Settings:
@@ -87,6 +91,19 @@ class Settings:
             elif isinstance(current, list):
                 if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
                     raise ValueError(f"{key} must be a list of strings")
+            elif key == "capabilities":
+                if (not isinstance(value, dict)
+                        or not all(isinstance(k, str) and isinstance(v, dict)
+                                   for k, v in value.items())):
+                    raise ValueError(f"{key} must map strings to objects")
+                value = {k: copy.deepcopy(v) for k, v in value.items()}
+            elif isinstance(current, dict):
+                if (not isinstance(value, dict)
+                        or not all(isinstance(k, str) and isinstance(v, list)
+                                   and all(isinstance(item, str) for item in v)
+                                   for k, v in value.items())):
+                    raise ValueError(f"{key} must map strings to lists of strings")
+                value = {k: list(v) for k, v in value.items()}
             setattr(self, key, value)
         if not 0.05 <= self.interval <= 60:
             raise ValueError("interval must be 0.05..60 seconds")

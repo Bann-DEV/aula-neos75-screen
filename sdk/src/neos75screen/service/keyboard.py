@@ -8,11 +8,14 @@ factory Fn+PrtSc screen reset): restoring them is allowed because they are the k
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
 import threading
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from .. import keycodes, via
@@ -24,6 +27,44 @@ KNOB_LABELS = {"cw": "音量旋钮顺时针", "ccw": "音量旋钮逆时针", "p
 DEFINITION = "AULA-Neos75_via_v3.json"
 
 
+@dataclass(frozen=True)
+class ScreenPresetSlot:
+    """One idle/redundant Fn-layer position filled by the reversible screen-control keymap preset."""
+
+    id: str
+    kind: str  # "key" | "encoder"
+    layer: int
+    keycode: int
+    action: str
+    combo: str
+    row: int | None = None
+    col: int | None = None
+    encoder: int | None = None
+    gesture: str | None = None  # "cw" | "ccw"
+    safe_originals: tuple[int, ...] = (0x0001, 0x0000)
+
+
+SCREEN_CONTROL_PRESET: tuple[ScreenPresetSlot, ...] = (
+    ScreenPresetSlot("fn_round", "key", 1, 0x6B, "screen:primary", "Fn + 圆键",
+                     row=5, col=9, safe_originals=(0x0001, 0x0000)),
+    ScreenPresetSlot("fn_scr_press", "key", 1, 0x6C, "screen:secondary", "Fn + 屏幕旋钮按下",
+                     row=5, col=8, safe_originals=(0x0001, 0x0000, 0x00A8)),
+    ScreenPresetSlot("fn_scr_ccw", "encoder", 1, 0x6D, "screen:prev", "Fn + 屏幕旋钮逆转",
+                     encoder=1, gesture="ccw", safe_originals=(0x0001, 0x0000, 0x7E10)),
+    ScreenPresetSlot("fn_scr_cw", "encoder", 1, 0x6E, "screen:next", "Fn + 屏幕旋钮顺转",
+                     encoder=1, gesture="cw", safe_originals=(0x0001, 0x0000, 0x7E0F)),
+    ScreenPresetSlot("fn_home", "key", 1, 0x6F, "screen:up", "Fn + Home",
+                     row=1, col=14, safe_originals=(0x0001, 0x0000)),
+    ScreenPresetSlot("fn_end", "key", 1, 0x70, "screen:down", "Fn + End",
+                     row=2, col=14, safe_originals=(0x0001, 0x0000)),
+    ScreenPresetSlot("fn_comma", "key", 1, 0x71, "screen:left", "Fn + ,",
+                     row=4, col=8, safe_originals=(0x0001, 0x0000)),
+    ScreenPresetSlot("fn_dot", "key", 1, 0x72, "screen:right", "Fn + .",
+                     row=4, col=9, safe_originals=(0x0001, 0x0000)),
+)
+_SCREEN_PRESET_BY_ID: dict[str, ScreenPresetSlot] = {slot.id: slot for slot in SCREEN_CONTROL_PRESET}
+
+
 def definition_paths() -> list[Path]:
     return [library.ROOT / "design" / "official" / DEFINITION]
 
@@ -31,9 +72,11 @@ def definition_paths() -> list[Path]:
 class KeyboardControl:
     _CATALOG: dict | None = None
 
-    def __init__(self, data_dir: Path, opener=None, log=None, simulated: bool = False) -> None:  # noqa: ANN001
+    def __init__(self, data_dir: Path, opener=None, log=None, simulated: bool = False,  # noqa: ANN001
+                 on_summary_change: Callable[[dict | None], None] | None = None) -> None:
         self.backup_path = data_dir / "keyboard_backup.json"
         self.knob_enhance_path = data_dir / "knob_via_tx.json"
+        self.screen_preset_path = data_dir / "screen_preset_tx.json"
         self.names_path = data_dir / "keyboard_names.json"     # our own labels for macros and advanced keys
         self.definition = via.load_definition(*definition_paths())
         self._layout_cache: list[dict] | None | bool = False
@@ -42,6 +85,62 @@ class KeyboardControl:
         self._lock = threading.RLock()
         self.last_error: str | None = None
         self.simulated = simulated          # --fake: a simulated keyboard, never the user's
+        self._via_cache: dict | None = None
+        self._on_summary_change = on_summary_change
+
+    def set_on_summary_change(self, callback: Callable[[dict | None], None] | None) -> None:
+        with self._lock:
+            self._on_summary_change = callback
+
+    def cached_summary_input(self) -> dict | None:
+        """Read-only copy of the last observed VIA state (macro bodies omitted). Never touches HID."""
+        with self._lock:
+            return copy.deepcopy(self._via_cache) if self._via_cache is not None else None
+
+    def _emit_summary(self) -> None:
+        with self._lock:
+            cb = self._on_summary_change
+            snap = copy.deepcopy(self._via_cache) if self._via_cache is not None else None
+        if cb is not None:
+            cb(snap)
+
+    def _cache_from_state(self, data: dict) -> None:
+        macros = data.get("macros")
+        macro_counts = [len(m) for m in macros] if isinstance(macros, list) else []
+        with self._lock:
+            self._via_cache = {
+                "keymap": copy.deepcopy(data.get("keymap") or []),
+                "encoders": copy.deepcopy(data.get("encoders") or []),
+                "macro_counts": macro_counts,
+                "tap_dances": copy.deepcopy(data.get("tap_dances") or []),
+                "labels": copy.deepcopy(data.get("labels") or self.labels()),
+            }
+
+    def _mutate_via_cache(self, fn: Callable[[dict], None]) -> None:
+        with self._lock:
+            if self._via_cache is None:
+                return
+            fn(self._via_cache)
+        self._emit_summary()
+
+    @staticmethod
+    def _cache_set_key(cache: dict, layer: int, row: int, col: int, code: int) -> None:
+        km = cache["keymap"]
+        if 0 <= layer < len(km) and 0 <= row < len(km[layer]) and 0 <= col < len(km[layer][row]):
+            km[layer][row][col] = code
+        encs = cache["encoders"]
+        for enc_idx, coords in via.KNOB_PRESS.items():
+            if coords == (row, col) and 0 <= layer < len(encs) and 0 <= enc_idx < len(encs[layer]):
+                encs[layer][enc_idx]["press"] = code
+
+    @staticmethod
+    def _cache_set_encoder(cache: dict, layer: int, encoder: int, gesture: str, code: int) -> None:
+        encs = cache["encoders"]
+        if 0 <= layer < len(encs) and 0 <= encoder < len(encs[layer]):
+            encs[layer][encoder][gesture] = code
+        if gesture == "press":
+            row, col = via.KNOB_PRESS[encoder]
+            KeyboardControl._cache_set_key(cache, layer, row, col, code)
 
     def _with(self, fn):  # noqa: ANN001, ANN202
         with self._lock:
@@ -77,6 +176,9 @@ class KeyboardControl:
         data["backup"], data["backup_time"] = backup_info[0] if backup_info else (self.backup_path.exists(), None)
         data["labels"] = self.labels()
         data["simulated"] = self.simulated
+        data["screen_preset"] = self._screen_preset_from_state(data)
+        self._cache_from_state(data)
+        self._emit_summary()
         return data
 
     @staticmethod
@@ -115,6 +217,7 @@ class KeyboardControl:
             data[kind].pop(str(index), None)
         self.names_path.parent.mkdir(parents=True, exist_ok=True)
         self.names_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        self._mutate_via_cache(lambda c: c.__setitem__("labels", copy.deepcopy(data)))
         return data
 
     def layout(self) -> list[dict] | None:
@@ -146,8 +249,60 @@ class KeyboardControl:
     def set_key(self, layer: int, row: int, col: int, keycode: int) -> dict:
         self._backup_first()
         value = self._with(lambda kb: kb.set_keycode(layer, row, col, keycode))
+        self._mutate_via_cache(lambda c: self._cache_set_key(c, layer, row, col, value))
         self._log(f"keyboard: layer {layer} key {row},{col} = {keycodes.describe(value)['label']}")
         return keycodes.describe(value)
+
+    def swap_keys(self, layer: int, first: dict, second: dict) -> dict:
+        """Exchange two previewed bindings on one handle, never trusting client keycodes."""
+        slots = []
+        for item in (first, second):
+            if not all(type(item.get(k)) is int for k in ("row", "col", "code")):
+                raise ValueError("键位信息不完整")
+            slots.append((item["row"], item["col"], item["code"]))
+        if slots[0][:2] == slots[1][:2] or slots[0][2] == slots[1][2]:
+            raise ValueError("请选择两个功能不同的键位")
+
+        def swap(kb: via.Keyboard) -> dict:
+            if not 0 <= layer < kb.layer_count():
+                raise ValueError("键盘层无效")
+            tx = self._knob_tx()
+            for row, col, expected in slots:
+                if not (0 <= row < kb.rows and 0 <= col < kb.cols):
+                    raise ValueError("键位无效")
+                if keycodes.forbidden(expected):
+                    raise ValueError("不能交换复位或引导键")
+                if tx and tx["layer"] == layer and any(s["sentinel"] == expected for s in tx["slots"]):
+                    raise ValueError("请先还原旋钮增强模式")
+                if kb.keycode(layer, row, col) != expected:
+                    raise ValueError("键位已变化，请刷新后重试")
+
+            attempted = []
+            try:
+                for (row, col, original), (_, _, new) in zip(slots, reversed(slots)):
+                    attempted.append((row, col, original, new))
+                    if kb.set_keycode(layer, row, col, new) != new:
+                        raise via.ViaError("写入后校验失败")
+            except Exception as exc:
+                restored = True
+                for row, col, original, new in reversed(attempted):
+                    try:
+                        current = kb.keycode(layer, row, col)
+                        if current == new:
+                            current = kb.set_keycode(layer, row, col, original)
+                        if current != original:
+                            restored = False
+                    except Exception:
+                        restored = False
+                note = "已还原原键位" if restored else "未能确认还原，请重新连接并检查两个键位"
+                raise via.ViaError(f"交换失败，{note}") from exc
+            return {"ok": True}
+
+        self._backup_first()
+        res = self._with(swap)
+        (r0, c0, code0), (r1, c1, code1) = slots
+        self._mutate_via_cache(lambda c: (self._cache_set_key(c, layer, r0, c0, code1), self._cache_set_key(c, layer, r1, c1, code0)))
+        return res
 
     def set_knob(self, layer: int, encoder: int, gesture: str, keycode: int) -> dict:
         """gesture: cw, ccw (the encoder) or press (its matrix key)."""
@@ -160,9 +315,26 @@ class KeyboardControl:
         else:
             raise ValueError("gesture is cw, ccw or press")
         self._log(f"keyboard: layer {layer} knob {encoder} {gesture} = {keycodes.describe(value)['label']}")
+        self._mutate_via_cache(lambda c: self._cache_set_encoder(c, layer, encoder, gesture, value))
         return keycodes.describe(value)
 
     # --- reversible volume-knob bindings ---
+
+    @staticmethod
+    def _save_tx_file(path: Path, tx: dict | None) -> None:
+        if not tx or not tx.get("slots"):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        with tmp.open("w", encoding="utf-8") as fh:
+            json.dump(tx, fh, indent=2, ensure_ascii=False)
+            fh.flush()
+            os.fsync(fh.fileno())
+        tmp.replace(path)
 
     def _knob_tx(self) -> dict | None:
         try:
@@ -171,15 +343,7 @@ class KeyboardControl:
             return None
 
     def _save_knob_tx(self, tx: dict) -> None:
-        if not tx["slots"]:
-            self.knob_enhance_path.unlink(missing_ok=True)
-            return
-        tmp = self.knob_enhance_path.with_suffix(".tmp")
-        with tmp.open("w", encoding="utf-8") as f:
-            json.dump(tx, f, indent=2, ensure_ascii=False)
-            f.flush()
-            os.fsync(f.fileno())
-        tmp.replace(self.knob_enhance_path)
+        self._save_tx_file(self.knob_enhance_path, tx)
 
     @staticmethod
     def _knob_read(kb, layer: int, slot: str) -> int:
@@ -327,6 +491,7 @@ class KeyboardControl:
                     self._knob_write(kb, layer, slot, target)
                 tx.update(status="active", slots=selected)
                 self._save_knob_tx(tx)
+                self._sync_cached_encoder(layer, [(slot, target) for slot, _, target in changes])
             except Exception:
                 # Include the failed write: it may have reached EEPROM before the read-back failed.
                 unresolved = set()
@@ -349,6 +514,12 @@ class KeyboardControl:
             self._backup_first()
             return self._with(enable)
 
+    def _sync_cached_encoder(self, layer: int, updates: list[tuple[str, int]]) -> None:
+        if self._via_cache is None or not updates:
+            return
+        for slot, code in updates:
+            self._cache_set_encoder(self._via_cache, layer, 0, slot, code)
+
     def _restore_slot(self, kb, layer: int, slot: str, original: int, sentinel: int,
                       force: bool = False, previous_sentinel: int | None = None) -> bool:
         current = self._knob_read(kb, layer, slot)
@@ -366,16 +537,19 @@ class KeyboardControl:
         tx["status"] = "pending"
         self._save_knob_tx(tx)
         remaining, conflicts, errors = [], [], []
+        restored_slots: list[tuple[str, int]] = []
         layer = tx["layer"]
         for row in tx["slots"]:
             slot, original = row["slot"], row["original"]
             try:
                 if self._restore_slot(kb, layer, slot, original, row["sentinel"], force, row.get("previous_sentinel")):
+                    restored_slots.append((slot, original))
                     continue
                 conflicts.append(slot)
             except Exception as exc:  # continue restoring independent slots; retain unknown outcomes for a retry
                 errors.append(f"{slot}: {exc}")
             remaining.append(row)
+        self._sync_cached_encoder(layer, restored_slots)
         tx.update(slots=remaining, status="pending" if errors else "conflict")
         self._save_knob_tx(tx)
         if errors:
@@ -390,6 +564,291 @@ class KeyboardControl:
             if not tx:
                 return {**self._knob_status(None), "conflicts": []}
             return self._with(lambda kb: self._restore_knob_slots(kb, tx, force))
+
+    # --- reversible Fn-layer screen-control keymap preset ---
+
+    def _preset_tx(self) -> dict | None:
+        try:
+            data = json.loads(self.screen_preset_path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else None
+        except (OSError, ValueError):
+            return None
+
+    def _save_preset_tx(self, tx: dict | None) -> None:
+        self._save_tx_file(self.screen_preset_path, tx)
+
+    @staticmethod
+    def _preset_read(kb: via.Keyboard, slot: ScreenPresetSlot) -> int:
+        if slot.kind == "key":
+            assert slot.row is not None and slot.col is not None
+            return kb.keycode(slot.layer, slot.row, slot.col)
+        assert slot.encoder is not None and slot.gesture in ("cw", "ccw")
+        return kb.encoder(slot.layer, slot.encoder, slot.gesture == "cw")
+
+    @staticmethod
+    def _preset_write(kb: via.Keyboard, slot: ScreenPresetSlot, code: int) -> None:
+        if slot.kind == "key":
+            assert slot.row is not None and slot.col is not None
+            actual = kb.set_keycode(slot.layer, slot.row, slot.col, code)
+        else:
+            assert slot.encoder is not None and slot.gesture in ("cw", "ccw")
+            actual = kb.set_encoder(slot.layer, slot.encoder, slot.gesture == "cw", code)
+        if actual != code:
+            raise via.ViaError(f"{slot.combo} 校验失败，期望 {code:#06x}，读到 {actual:#06x}")
+
+    @staticmethod
+    def _preset_current_from_maps(slot: ScreenPresetSlot, keymap: list, encoders: list) -> int | None:
+        if slot.kind == "key":
+            if slot.row is not None and slot.col is not None and 0 <= slot.layer < len(keymap) and 0 <= slot.row < len(keymap[slot.layer]) and 0 <= slot.col < len(keymap[slot.layer][slot.row]):
+                return int(keymap[slot.layer][slot.row][slot.col])
+            return None
+        if slot.encoder is not None and slot.gesture in ("cw", "ccw") and 0 <= slot.layer < len(encoders) and 0 <= slot.encoder < len(encoders[slot.layer]):
+            return int(encoders[slot.layer][slot.encoder][slot.gesture])
+        return None
+
+    def _sync_cached_preset(self, updates: list[tuple[ScreenPresetSlot, int]]) -> None:
+        if self._via_cache is None or not updates:
+            return
+        for slot, code in updates:
+            if slot.kind == "key":
+                assert slot.row is not None and slot.col is not None
+                self._cache_set_key(self._via_cache, slot.layer, slot.row, slot.col, code)
+            else:
+                assert slot.encoder is not None and slot.gesture in ("cw", "ccw")
+                self._cache_set_encoder(self._via_cache, slot.layer, slot.encoder, slot.gesture, code)
+
+    def _build_preset_status(self, current_map: dict[str, int | None], tx: dict | None) -> dict:
+        tx_rows = {row["id"]: row for row in (tx or {}).get("slots", []) if isinstance(row, dict) and "id" in row}
+        slots = []
+        applied_count = available_count = custom_count = 0
+        for slot in SCREEN_CONTROL_PRESET:
+            cur = current_map.get(slot.id)
+            rec = tx_rows.get(slot.id)
+            if cur is None:
+                state = "unknown"
+            elif cur == slot.keycode:
+                state = "applied"
+                applied_count += 1
+            elif cur in slot.safe_originals:
+                state = "available"
+                available_count += 1
+            else:
+                state = "custom"
+                custom_count += 1
+            item: dict = {
+                "id": slot.id,
+                "kind": slot.kind,
+                "layer": slot.layer,
+                "combo": slot.combo,
+                "action": slot.action,
+                "keycode": slot.keycode,
+                "target_desc": keycodes.describe(slot.keycode),
+                "state": state,
+            }
+            if slot.kind == "key":
+                item["row"], item["col"] = slot.row, slot.col
+            else:
+                item["encoder"], item["gesture"] = slot.encoder, slot.gesture
+            if cur is not None:
+                item["current"] = cur
+                item["current_desc"] = keycodes.describe(cur)
+            if rec is not None and isinstance(rec.get("original"), int):
+                item["original"] = rec["original"]
+                item["original_desc"] = keycodes.describe(rec["original"])
+            slots.append(item)
+        if applied_count > 0 and available_count == 0:
+            status = "active"
+        elif applied_count > 0:
+            status = "partial"
+        else:
+            status = "inactive"
+        return {
+            "status": status,
+            "active": status == "active",
+            "can_restore": bool(tx_rows),
+            "applied_count": applied_count,
+            "available_count": available_count,
+            "custom_count": custom_count,
+            "created_at": (tx or {}).get("created_at"),
+            "slots": slots,
+            "simulated": self.simulated,
+        }
+
+    def _screen_preset_from_state(self, data: dict) -> dict:
+        keymap = data.get("keymap") or []
+        encoders = data.get("encoders") or []
+        current_map = {
+            slot.id: self._preset_current_from_maps(slot, keymap, encoders)
+            for slot in SCREEN_CONTROL_PRESET
+        }
+        return self._build_preset_status(current_map, self._preset_tx())
+
+    def screen_preset_status(self, *, live: bool = True) -> dict:
+        with self._lock:
+            tx = self._preset_tx()
+            if not live:
+                snap = self._via_cache or {}
+                current_map = {
+                    slot.id: self._preset_current_from_maps(slot, snap.get("keymap") or [], snap.get("encoders") or [])
+                    for slot in SCREEN_CONTROL_PRESET
+                }
+                return self._build_preset_status(current_map, tx)
+
+            def read(kb: via.Keyboard) -> dict:
+                if kb.layer_count() < 2:
+                    raise ValueError("键盘不支持 Fn 层")
+                current_map = {slot.id: self._preset_read(kb, slot) for slot in SCREEN_CONTROL_PRESET}
+                return self._build_preset_status(current_map, tx)
+
+            return self._with(read)
+
+    def apply_screen_preset(self, *, force: bool = False) -> dict:
+        if type(force) is not bool:
+            raise ValueError("force 应为布尔值")
+
+        def apply(kb: via.Keyboard) -> tuple[dict, list[tuple[ScreenPresetSlot, int]]]:
+            if kb.layer_count() < 2:
+                raise ValueError("键盘不支持 Fn 层")
+            previous = self._preset_tx()
+            rows = {row["id"]: dict(row) for row in (previous or {}).get("slots", [])
+                    if isinstance(row, dict) and row.get("id") in _SCREEN_PRESET_BY_ID}
+            current_map: dict[str, int | None] = {}
+            planned: list[tuple[ScreenPresetSlot, int, int]] = []
+            skipped: list[str] = []
+            for slot in SCREEN_CONTROL_PRESET:
+                cur = self._preset_read(kb, slot)
+                current_map[slot.id] = cur
+                if cur == slot.keycode:
+                    continue
+                if keycodes.forbidden(cur):
+                    skipped.append(slot.id)
+                    continue
+                if cur in slot.safe_originals or force:
+                    planned.append((slot, cur, slot.keycode))
+                else:
+                    skipped.append(slot.id)
+
+            if not planned:
+                return {**self._build_preset_status(current_map, previous), "applied": [], "skipped": skipped}, []
+
+            created = (previous or {}).get("created_at") or time.strftime("%Y-%m-%d %H:%M:%S")
+            next_rows = dict(rows)
+            for slot, original, target in planned:
+                if slot.id not in next_rows:
+                    next_rows[slot.id] = {"id": slot.id, "original": original, "keycode": target}
+                else:
+                    next_rows[slot.id]["keycode"] = target
+            tx = {"created_at": created, "status": "pending",
+                  "slots": [next_rows[s.id] for s in SCREEN_CONTROL_PRESET if s.id in next_rows]}
+            self._save_preset_tx(tx)
+
+            attempted: list[tuple[ScreenPresetSlot, int, int]] = []
+            try:
+                for slot, original, target in planned:
+                    attempted.append((slot, original, target))
+                    self._preset_write(kb, slot, target)
+                    current_map[slot.id] = target
+                tx["status"] = "active"
+                self._save_preset_tx(tx)
+            except Exception:
+                unresolved: set[str] = set()
+                for slot, original, target in reversed(attempted):
+                    try:
+                        now_code = self._preset_read(kb, slot)
+                        if now_code == original:
+                            continue
+                        if now_code == target:
+                            self._preset_write(kb, slot, original)
+                            continue
+                    except Exception:
+                        pass
+                    unresolved.add(slot.id)
+                if unresolved:
+                    keep = set(rows) | unresolved
+                    self._save_preset_tx({
+                        "created_at": created,
+                        "status": "pending",
+                        "slots": [next_rows[s.id] for s in SCREEN_CONTROL_PRESET if s.id in keep and s.id in next_rows],
+                    })
+                else:
+                    self._save_preset_tx(previous)
+                raise
+
+            updates = [(slot, target) for slot, _, target in planned]
+            status = self._build_preset_status(current_map, tx)
+            return {**status, "applied": [slot.id for slot, _, _ in planned], "skipped": skipped}, updates
+
+        with self._lock:
+            self._backup_first()
+            result, updates = self._with(apply)
+            self._sync_cached_preset(updates)
+            notify = self._via_cache is not None and bool(updates)
+        if notify:
+            self._emit_summary()
+        if updates:
+            self._log(f"keyboard: applied Fn screen control preset ({len(updates)} slots)")
+        return result
+
+    def restore_screen_preset(self, *, force: bool = False) -> dict:
+        if type(force) is not bool:
+            raise ValueError("force 应为布尔值")
+
+        def restore_slots(kb: via.Keyboard, tx: dict) -> tuple[dict, list[tuple[ScreenPresetSlot, int]]]:
+            if kb.layer_count() < 2:
+                raise ValueError("键盘不支持 Fn 层")
+            tx["status"] = "pending"
+            self._save_preset_tx(tx)
+            remaining, conflicts, errors = [], [], []
+            restored: list[str] = []
+            updates: list[tuple[ScreenPresetSlot, int]] = []
+            for row in tx.get("slots", []):
+                slot = _SCREEN_PRESET_BY_ID.get(row.get("id", ""))
+                if slot is None or not isinstance(row.get("original"), int):
+                    continue
+                original = row["original"]
+                written = row.get("keycode", slot.keycode)
+                try:
+                    cur = self._preset_read(kb, slot)
+                    if cur == original:
+                        restored.append(slot.id)
+                        continue
+                    if cur != written and not force:
+                        conflicts.append(slot.id)
+                        remaining.append(row)
+                        continue
+                    self._preset_write(kb, slot, original)
+                    restored.append(slot.id)
+                    updates.append((slot, original))
+                except Exception as exc:
+                    errors.append(f"{slot.combo}: {exc}")
+                    remaining.append(row)
+            if remaining:
+                self._save_preset_tx({
+                    "created_at": tx.get("created_at"),
+                    "status": "pending" if errors else "conflict",
+                    "slots": remaining,
+                })
+            else:
+                self._save_preset_tx(None)
+            if errors:
+                raise via.ViaError("还原未完成：" + "，".join(errors))
+            current_map = {slot.id: self._preset_read(kb, slot) for slot in SCREEN_CONTROL_PRESET}
+            status = self._build_preset_status(current_map, self._preset_tx())
+            return {**status, "restored": restored, "conflicts": conflicts}, updates
+
+        with self._lock:
+            tx = self._preset_tx()
+            if not tx or not tx.get("slots"):
+                status = self.screen_preset_status(live=True)
+                return {**status, "restored": [], "conflicts": []}
+            result, updates = self._with(lambda kb: restore_slots(kb, tx))
+            self._sync_cached_preset(updates)
+            notify = self._via_cache is not None and bool(updates)
+        if notify:
+            self._emit_summary()
+        if updates:
+            self._log(f"keyboard: restored Fn screen control preset ({len(updates)} slots)")
+        return result
 
     def set_lighting(self, changes: dict) -> dict:
         allowed = {k: changes[k] for k in ("brightness", "effect", "speed", "hue", "saturation") if k in changes}
@@ -411,6 +870,7 @@ class KeyboardControl:
             return {"macros": result, "macro_space": {"count": count, "size": size,
                                                        "used": len(via.encode_macros(result))}}
         out = self._with(write)
+        self._mutate_via_cache(lambda c: c.__setitem__("macro_counts", [len(m) for m in out["macros"]]))
         self._log(f"keyboard: macros written ({out['macro_space']['used']} of {out['macro_space']['size']} bytes)")
         return out
 
@@ -419,6 +879,14 @@ class KeyboardControl:
         args = {f: int(entry.get(f) or 0) for f in via.TD_FIELDS}
         args["term"] = int(entry.get("term", 200))
         td = self._with(lambda kb: kb.set_tap_dance(index, **args))
+
+        def _update_td(cache: dict) -> None:
+            tds = [item for item in cache["tap_dances"] if item.get("index") != td["index"]]
+            tds.append(copy.deepcopy(td))
+            tds.sort(key=lambda item: item.get("index", 0))
+            cache["tap_dances"] = tds
+
+        self._mutate_via_cache(_update_td)
         self._log(f"keyboard: advanced key {index + 1} written")
         names = {str(td[f]): keycodes.describe(td[f]) for f in via.TD_FIELDS}
         return {**td, "names": names}
@@ -457,6 +925,15 @@ class KeyboardControl:
                     changed += 1
             return changed
         changed = self._with(write)
+        self._save_preset_tx(None)
+        parsed_macros: list = []
+        if backup.get("macro_bytes") is not None:
+            try:
+                parsed_macros = via.parse_macros(bytes.fromhex(backup["macro_bytes"]), 16)
+            except ValueError:
+                parsed_macros = []
+        self._cache_from_state({**backup, "macros": parsed_macros})
+        self._emit_summary()
         self._log(f"keyboard: restored the backup ({changed} keys/knob slots changed)")
         return {"changed": changed}
 

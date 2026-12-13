@@ -8,7 +8,7 @@
 ```
 
 Every call except `GET /api/health` needs the token: header `X-Neos75-Token: <token>` or `?token=<token>`
-(for `<img>` and `EventSource`). The power and now-playing endpoints require the header. Requests with a `Host` other than `127.0.0.1`/`localhost` are refused.
+(for `<img>` and `EventSource`). The power, now-playing, capabilities, screen action, widget state, and widget feed endpoints require the header. Requests with a `Host` other than `127.0.0.1`/`localhost` are refused.
 JSON in and out (UTF-8). Errors: `{"error": "...", "status": 400}` with that HTTP status (400 bad input,
 401 token, 404 unknown route/widget/no frame, 409 needs the fake device or a running runner, 500).
 
@@ -24,12 +24,26 @@ The screen is opened only while the runner runs; `stop` releases it for other to
 | `GET /api/status` | | `{api, render_backend, service, device, keyboard, runner, providers, pages, settings, paths}` (below) |
 | `POST /api/media/now-playing` | `{title, artist, album, playing, pos, dur, rate?, artwork?, app, source}` | 上报当前曲目（可选 `artwork`: `data:image/...;base64,...` 封面），返回 `{ok}` |
 | `DELETE /api/media/now-playing` | | 清除外部曲目，立即恢复原生媒体源，返回 `{ok}` |
+| `GET /api/capabilities` | 需 `X-Neos75-Token` 请求头 | 列出所有已注册的内置数据源能力状态：`{v, capabilities: [{name, title, description, topic_prefix, enabled, opt_in, privacy_sensitive, in_cycle, state, active_keys, config, error, backend?, count?}], external_families: ["agent", "custom", "status"]}` |
+| `PUT /api/capabilities/{name}` | 需 `X-Neos75-Token` 请求头；局部配置 JSON | 更新并持久化单项数据源配置到 `settings.capabilities`（`weather`: `{enabled, city}`；`calendar`: `{enabled, source: "auto"\|"system"\|"ics", ics_url, ics_path}`；`audio`: `{enabled}`；`lyrics`: `{enabled, lyrics_dir, online}`；`media_history`: `{enabled, max_items, ttl_hours}` 默认 `max_items=8`、`ttl_hours=168`（`0` 为永久）；`typing`: `{enabled}` 默认 `false`；`timer`: `{enabled, work, break, long, rounds, auto_advance, link_status}`；`state`: `{enabled}`），返回更新后的能力状态。未知能力返回 404，无效配置返回 400 |
+| `POST /api/capabilities/{name}/refresh` | 需 `X-Neos75-Token` 请求头 | 立即触发对应数据源刷新并返回最新能力状态（未知能力返回 404） |
+| `POST /api/capabilities/{name}/clear` | 需 `X-Neos75-Token` 请求头 | 清空对应数据源的历史或持久缓存并返回最新能力状态（如 `media_history` 清除历史与磁盘文件；未知能力返回 404） |
+| `POST /api/capabilities/{name}/action` | 需 `X-Neos75-Token` 请求头；`{"action": str, "params"?: {...}}` | 调用有状态内置能力的标准动作（`FeedProvider.invoke()`），如 `timer` 支持 `toggle\|start\|pause\|reset\|skip\|inc\|dec\|configure`，`state` 支持 `set\|patch\|increment\|decrement\|toggle\|cycle\|start_countdown\|stop_countdown\|reset\|clear`（`params.namespace` 指定命名空间），返回执行结果与最新能力状态。未知能力返回 404，无效动作返回 400，对应页面未在旋钮循环中（离线状态）返回 409 |
+| `GET /api/widget/state` | 需 `X-Neos75-Token` 请求头 | 列出所有已持久化的状态命名空间：`{"namespaces": [...]}` |
+| `GET /api/widget/state/{ns}` | 需 `X-Neos75-Token` 请求头 | 读取持久状态命名空间 `state:{ns}`（`{namespace, exists, data, rules, updated_at}`；未初始化时 `exists` 为 `false`） |
+| `PUT /api/widget/state/{ns}` | 需 `X-Neos75-Token` 请求头；`{"data": {...}, "rules"?: {...}}`（上限 16 KiB，嵌套 ≤ 6 层） | 整体写入并原子持久化 `state:{ns}`（活跃命名空间上限 32），可选声明后台定时规则 `rules.daily_reset`（每日零点清零字段列表）与 `rules.countdown`（`{end_at, on_expire}` 到点自动触发），立即推送订阅页 |
+| `PATCH /api/widget/state/{ns}` | 需 `X-Neos75-Token` 请求头；局部对象 JSON（上限 16 KiB，嵌套 ≤ 6 层） | 浅合并更新 `state:{ns}.data`（并可选更新 `rules`），原子落盘并刷新订阅页 |
+| `DELETE /api/widget/state/{ns}` | 需 `X-Neos75-Token` 请求头 | 删除并清空 `state:{ns}` 的持久状态与规则，通知订阅页 |
+| `POST /api/screen/action` | 需 `X-Neos75-Token` 请求头；`{"action": str}` 或 `{"trigger": str}`（可选 `params`） | 向当前可见前台页面派发动作 ID 或屏幕控制槽位触发器（`screen:primary`～`screen:right`）：若页面声明 `data-control`（如 `timer`、`state:my_app`），直接路由到对应后台能力 `invoke()`；否则推入前台页面下一帧的 `DATA.frame.actions` |
+| `GET /api/widget/feeds` | 需 `X-Neos75-Token` 请求头 | 列出系统、内置能力与外部推送频道元数据（`{v, topics: {name: {channel, kind, v, rev, state, has_task?, has_quota?, updated_at, expires_at?}}}`），不含私密正文 |
+| `PUT /api/widget/feeds/{channel}` | 需 `X-Neos75-Token` 请求头；允许 `agent[:名称]`、`custom:<名称>`、`status[:名称]`，正文上限 16 KiB，嵌套上限 6 层 | 写入外部数据频道（活跃外部频道总上限 32）：① `agent[:名称]` 推送任务（`source`, `project`, `state`: `running\|waiting\|done\|error\|idle`, `title`, `progress`, `ttl`/`task_ttl`）与/或套餐用量（`windows`: `[{label, used, reset?}]`, `quota_ttl`），`replace: true` 整频道替换；② `custom:<名称>` 通用 JSON 推送，接受 `{"data": <JSON值>, "ttl"?: 5..86400, "state"?: "ready"\|"stale"}` 或直接传入 JSON 对象（可选 `ttl`，省略时常驻内存直至清除或重启）；③ `status[:名称]` 状态灯牌临时覆盖（`{"mode": "onair"\|"meeting"\|"focus"\|"away", "sub"?: str≤80, "ttl"?: 5..86400}`，默认 TTL 3600 秒）。系统保留主题返回 403，频控超限返回 429，超上限返回 409 |
+| `DELETE /api/widget/feeds/{channel}` | 需 `X-Neos75-Token` 请求头；`agent*` 可选 `?part=task\|quota` | 立即清除外部频道（或仅清除 `agent` 的任务 / 用量），递增 `rev` 并同步刷新订阅页与屏幕缓存 |
 | `GET /api/media/system` | | macOS 系统媒体信息（可选，读取所有播放器）：`{supported, available, installed, healthy, version, installed_at, checked_at, path}` |
 | `POST /api/media/system` | `{source?}` | 把内置适配器装到用户数据目录并自检，返回同一状态；缺少组件或系统拒绝时 409 |
 | `DELETE /api/media/system` | | 卸载系统媒体信息，媒体源回退 Apple Music / Spotify，返回同一状态 |
 | `POST /api/render/bridge` | `{url, token, capabilities?}` | 注册桌面离屏渲染器，返回 `{ok}` |
 | `DELETE /api/render/bridge` | | 注销离屏渲染器，切回 CDP，返回 `{ok}` |
-| `GET /api/widgets` | | library `[{name, title, description, group, options, variants, fps, adaptive, max_fps?, status_bar, quality, path, mtime}]` |
+| `GET /api/widgets` | | library `[{name, title, description, credits, group, category, category_label, options, variants, actions, control?, fps, adaptive, max_fps?, feeds?, status_bar, quality, path, mtime}]`（`category`: `music\|clock\|system\|focus\|media\|custom`；`credits`: `[{label?, text, url?}]`，来自 `<meta name="neos75:credits">` / `neos75:credit`，仅保留安全 `https://` 链接） |
 | `GET /api/pages` | | selection: `[{entry, name, options, label, position, title, known, variant_label}]` |
 | `PUT /api/pages` | `{pages: [entry, ...]}` | new selection (1..8 entries, validated, saved atomically) |
 | `POST /api/pages/add` | `{entry, position?}` | new selection (`position` 0-based, default end) |
@@ -41,15 +55,19 @@ The screen is opened only while the runner runs; `stop` releases it for other to
 | `POST /api/screen/page5` (alias `/api/screen/gif`) | `{path, fit?, quality?, max_frames?, speed?, max_fps?, start_s?, max_duration_s?}` | persistently save an image, animated image (GIF/WebP/APNG/TIFF), SVG or short video (MP4/WebM/MOV/...) onto stock Page 5 in external flash (`B0` static or `FC` 2–256 frame `UB` animation). Stops and resumes the live runner automatically; returns `{ok, mode, kind, frames, width, height, duration_ms, quality, bytes, space, clipped, extractor}` |
 | `POST /api/system/power` | `{"event":"suspend"}` 或 `{"event":"resume"}`，使用 `X-Neos75-Token` | `{ok, event, action}`，action 为 `stopped`、`started` 或 `ignored` |
 | `POST /api/runner/start` · `/stop` · `/restart` | | `{ok, runner}` |
-| `GET /api/settings` · `PUT /api/settings` | changes | `{run_on_start, interval, quality, extra_dirs}` |
+| `GET /api/settings` · `PUT /api/settings` | changes | `{run_on_start, interval, quality, extra_dirs, feed_grants, capabilities}` |
 | `GET /api/log` | | `[{time, message}]` (last 300) |
 | `GET /api/events` | | server-sent events, see below |
 | `GET /api/keyboard/via` | | the keyboard itself over VIA (not the screen): `connection` (wired / 2.4g), `protocol`, `layers`, `rows`, `cols`, `keymap[layer][row][col]`, `encoders[layer][encoder]` = `{cw, ccw, press}` (encoder 0 volume knob, 1 screen knob), `lighting`, `system` (item → value), `battery` `{percent, charging}`, `names` (code → label/name), `layout` (key rectangles with matrix positions, from the official definition; null without it), `macros` (16 action lists, see PUT below), `macro_space` `{count, size, used}`, `tap_dances` (`[{index, tap, hold, double_tap, tap_hold, term}]`), `labels` `{macros, tap_dances}` (index → name), `backup`, `backup_time`, `simulated` (the `--fake` keyboard). `macros`/`tap_dances` are null when the keyboard does not answer them. 409 when no keyboard is connected. The first read saves `keyboard_backup.json` |
 | `GET /api/keyboard/via/catalog` | | keycode groups for a picker, lighting effects, system items and options, knobs |
 | `PUT /api/keyboard/via/key` | `{layer, row, col, keycode}` | write a key into the keyboard (reboot/erase keycodes are refused, 400) |
+| `PUT /api/keyboard/via/swap` | `{layer, first, second}`，两个键位各为 `{row, col, code}` | 交换同层两个键位。先核对当前键码，逐键写入并回读，失败时尝试还原。成功返回 `{ok: true}` |
 | `GET /api/keyboard/via/knob-enhance` | 可选 `?live=1` | 默认仅读取本地事务。返回 `active`、`status`（inactive / pending / active / conflict）、`layer`、`include_press`、`created_at`、`via_keys`、`simulated` 和 `slots`。每项含 `slot`、`label`、`original`、`sentinel` 及其 `_desc`。实时查询另外返回 `current`、`current_desc`、`matches_sentinel`、`conflict` |
 | `POST /api/keyboard/via/knob-enhance/enable` | `{"layer":0,"include_press":false}`（均可省略） | 真机启用需要 macOS 和 Neos75Helper。先备份并检查所有层的矩阵和编码器，从 F13 至 F20 依次选择未被其他位置占用的键码，分配给指定层的音量旋钮顺、逆时针及可选按压。可用键不足时返回占用位置。逐槽回读，失败即尝试回滚。重复启用会核对现值，同层切换按压选项只改按压槽。换层前需还原 |
 | `POST /api/keyboard/via/knob-enhance/restore` | `{"force":false}`（默认） | 核对设备序列号，缺少序列号时参考其余键位指纹及增强槽位现值。设备不匹配时保留事务。恢复保存的原值，返回状态及 `conflicts` 槽名列表。保留手动修改和对应事务记录，`force:true` 才覆盖冲突。全部还原后清除事务。断电或回读失败留下的 pending 事务可重试还原 |
+| `GET /api/keyboard/via/screen-preset` | | 查询可逆 Fn 层屏幕控制预设状态（8 个空闲/重复 Fn 组合 → `F16`–`F23`：`Fn+圆键`、`Fn+屏幕旋钮按/逆/顺`、`Fn+Home/End/,/.`），返回 `status`（`inactive`/`partial`/`active`）、`applied_count`、`available_count`、`custom_count`、`can_restore` 与 `slots` |
+| `POST /api/keyboard/via/screen-preset/apply` | `{"force":false}`（默认） | 先自动备份，再把 8 个屏幕控制槽位（`F16`–`F23`）写入空闲的 Fn 层组合；默认跳过已被用户手动自定义的槽位（`skipped`），写入前记录原值到 `screen_preset_tx.json` 以便一键还原 |
+| `POST /api/keyboard/via/screen-preset/restore` | `{"force":false}`（默认） | 安全还原由屏幕控制预设写入的 Fn 层键位；保留之后被用户手动修改过的槽位（`conflicts`），`force:true` 时强制覆盖 |
 | `PUT /api/keyboard/via/knob` | `{layer, encoder, gesture: cw/ccw/press, keycode}` | write a knob turn or press into the keyboard |
 | `PUT /api/keyboard/via/lighting` | `{brightness?, effect?, speed?, hue?, saturation?}` | lighting, saved in the keyboard |
 | `PUT /api/keyboard/via/system` | `{item, value}` | a system setting (see catalog) |
@@ -100,6 +118,19 @@ Labels: index 0 is "Page 7" (the stock pages are 1-6).
 只有声明 `<body data-knob-input>` 且用户将手势映射为 `page_input`（交给当前页面）时，
 `DATA.frame.inputs` 才会收到对应的 `{knob, gesture}` 事件。页面不会自动改绑旋钮，请保留翻页手势。
 
+交互页面还可通过 `<meta name="neos75:actions" content='[...]'>` 声明可触发动作（接受 `[{"id", "label", "triggers"?: [...]}]` 列表，或简写字典 `{"primary": "开始 / 暂停", ...}`，每个页面最多 16 个动作、每动作最多 8 个触发器）：
+- 桌面端实时预览下方会自动渲染对应的紧凑动作按钮，点击调用 `POST /api/screen/action`。
+- 8 个预留的「屏幕控制」动作槽位（`screen:primary` / `secondary` / `prev` / `next` / `up` / `down` / `left` / `right`，对应 VIA 键码 `F16`–`F23` / `0x6B`–`0x72` 与电脑端旋钮动作 `screen_primary`–`screen_right`）由用户在「按键映射」或「旋钮」中自由绑定（亦可在「按键映射」一键填充空闲的 `Fn` 层预设组合）；服务仅在当前可见前台页面声明了对应槽位时按设备过滤拦截 `F16`–`F23`，绝不借用或拦截普通打字键与媒体键。
+- 若页面同时声明 `<body data-control="timer">` 或 `<body data-control="state:<ns>">`，匹配到的动作会直接由服务端路由至对应有状态后台能力（`FeedProvider.invoke()`），在旋钮循环内切页或重启不丢状态、后台定时自动唤醒；未声明 `data-control` 时，动作事件以 `[{action, trigger, ...}]` 推入前台页面下一帧的 `DATA.frame.actions`。
+- **旋钮循环作用域与离线隔离**：页面仅在位于当前旋钮循环（`pages.json`，Page 7–14）中时处于在线状态；一旦从旋钮循环移出，服务会立即销毁其离屏渲染标签页并终止所有关联的后台能力与定时任务（包括终止 `timer` 计时会话并释放联动状态灯牌、取消 `state:<ns>` 的 `countdown` 后台规则与定时唤醒、停止 `media_history` 录歌与 `weather`/`calendar`/`audio`/`lyrics`/`typing` 后台采集并清理隐私缓存），离线能力调用控制动作返回 409；待页面再次加入旋钮循环时才重新启用。
+
+页面可通过 `<body data-feeds="...">` 按需订阅系统、内置能力与外部推送主题：支持 `traffic`、`keymap`、`audio`、`lyrics`、`media_history`、`typing`、`calendar`、`weather` / `weather:{city}`、`timer`、`state:<名称>` / `state:{channel}`、`status` / `status:{channel}`、`agent` / `agent:{channel}`、`custom:<名称>` / `custom:{channel}`（`state:foo` / `custom:foo` 分别对应别名 `DATA.feeds["state:foo"]` / `DATA.feeds["custom:foo"]`，带选项占位符的主题映射到前缀别名）。
+每个主题在 `DATA.feeds[alias]` 中以 `{v, rev, state, value, updated_at?, expires_at?}` 下发（`state` 可为 `ready` / `stale` / `empty` / `disabled` / `permission_required` / `error` / `unauthorized`，`widgetFeed(alias)` 读取 `ready` 值；其中 `media_history` 的 `value` 为 `{items: [{key, title, artist, album, app, artwork_id, artwork, artwork_color, played_at}, ...]}`，按最近播放倒序排列；`timer` 的 `value` 为 `{state, stage_index, phase, phase_label, round, rounds, total_ms, remaining_ms, end_at_ms, work, break, long, auto_advance, completed_rounds}`；`state:<ns>` 的 `value` 为 `{data, rules}`）。
+服务端按标签页追踪 `rev`，仅在版本变化、清空、过期或频道切换时增量下发，并在 `data.js` 内按主题合并（`null` 表示删除，`feeds_reset: true` 表示整表重置）。
+未声明 `data-feeds` 的旧页面完全不接收 `feeds` 字段。权限按解析后的真实文件路径判断：内置页面自动授权全部内置主题；
+自定义页面默认可订阅 `traffic`、`weather` / `weather:*`、`timer`、`state:*`、`status` / `status:*`、`custom:*`；如需订阅敏感主题（`keymap`、`calendar`、`audio`、`lyrics`、`media_history`、`typing`、`agent*`）需在 `settings.feed_grants` 中按 `custom:<页名>` 或绝对路径显式授权。
+变更配置、开关、清空或撤回授权会立即推送最新状态并使页面缓存与预览缓存失效；隐私敏感主题（如 `calendar`、`media_history`、`typing`）的实时数据绝不写入磁盘预览缓存。
+
 外部播放器或浏览器扩展应在切歌、暂停、拖动进度时上报，并在活跃期间至少每 15 秒内刷新一次。
 `title`、`artist` 至少提供一个，其余字段可省略。`pos` 和 `dur` 为非负秒数，时长未知时使用 0；`rate` 为可选播放倍速（默认 1）。
 `playing` 为布尔值，默认暂停。播放时服务按单调时钟与倍速推进进度。上报仅保存在内存里，
@@ -139,6 +170,7 @@ knob is on a stock page (nothing is sent then).
 | `visibility` | `visible`, `reason`: our slot shown / the knob left for a stock page |
 | `knob` | `direction` (1, -1, 0 = press), `knob`, `taken` (the firmware took the turn over: no page moved) |
 | `knob_action` | `knob`, `gesture` (cw, ccw, press, hold_cw, hold_ccw), `action`: a mapped knob action ran |
+| `screen_action` | `action`, `trigger`, `control`: 前台交互页通过屏幕控制键、旋钮手势或 `POST /api/screen/action` 触发了动作 |
 | `knobs` | `config`: the knob actions changed; VIA enable/restore also includes `via_enhanced` |
 | `keyboard` | as `status.keyboard` |
 | `frame` | `frame_version` after each successful screen update. Fetch the latest `/api/screen.jpg` once if several events arrive during a fetch. |
@@ -146,6 +178,8 @@ knob is on a stock page (nothing is sent then).
 | `selection` | `pages` (also when the selection file was edited by someone else) |
 | `runner`, `device` | `state`, `error`, `error_code` (`STOCK_FIRMWARE`, `DEVICE_ABSENT`, `DEVICE_LOST`, `SCREEN_BOOTING`, `BROWSER_MISSING`, `BROWSER_FAILED`, `SCREEN_TIMEOUT`, `SCREEN_PROTOCOL`, `PAGE_CONFIG`, `UNKNOWN`) (+ `info` for device) |
 | `settings` | `settings` |
+| `capability` | `name`, `capability`：内置数据源能力配置变更或清空时推送最新状态对象 |
+| `feed` | `channel`, `rev`, `state`：非高频数据频道变更、过期或清除（仅元数据，不含任务内容） |
 | `media_upload` | `state` (`preparing`/`uploading`/`done`/`error`), `percent`, `sent?`, `total?`, `message`, `result?`, `error?` |
 | `log` | `message` |
 

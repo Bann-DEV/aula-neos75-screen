@@ -204,7 +204,13 @@ async function startRenderBridge({ BrowserWindow, nativeImage, createServer = ht
     const wc = page.win.webContents;
     switch (req.method + " " + (match[2] || "")) {
       case "DELETE ":
-        page.win.destroy();
+        pages.delete(match[1]);
+        for (const stream of page.streams) stream.end();
+        page.streams.clear();
+        try {
+          if (!wc.isDestroyed?.() && wc.debugger?.isAttached?.()) wc.debugger.detach();
+        } catch { /* already detached */ }
+        if (!page.win.isDestroyed?.()) page.win.destroy();
         return { ok: true };
       case "POST goto":
         await navigate(wc, body);

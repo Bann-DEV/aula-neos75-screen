@@ -46,9 +46,36 @@ time { position: absolute; top: 314px; font-size: 14px; line-height: 20px; color
 #pos { left: 20px; }
 #dur { right: 20px; }
 .playing time, .playing #dot { visibility: hidden; }
-</style></head><body class="music" data-status="off" data-fps="12" data-quality="84" data-live-options>
+
+/* Side sleeves come from the media_history feed (or local history offline).
+   Empty slots stay abstract jacket designs, never guesses at the queue. */
+#wings { display: none; }
+.flow.has-art #wings { display: block; }
+.flow.has-art #art-frame { left: 138px; top: 44px; width: 204px; height: 204px; border-radius: 5px;
+  transform: perspective(640px) translateX(var(--slide,0px)) rotateY(var(--tilt,0deg));
+  -webkit-box-reflect: below 4px linear-gradient(transparent 87%,#0004); }
+.wing { position: absolute; width: 170px; height: 170px; top: 61px; left: 12px; border-radius: 4px;
+  box-shadow: 0 8px 20px #0009; overflow: hidden;
+  transform: perspective(600px) rotateY(-52deg);
+  background: repeating-radial-gradient(circle at 80% 65%,#f7b477 0 3px,#a33820 4px 11px); }
+.wing::after { content: ""; position: absolute; inset: 0; border-radius: inherit;
+  background: linear-gradient(100deg,#ffffff24,transparent 33%,#0005);
+  box-shadow: inset 0 0 0 2px #ffffff35, inset 5px 0 3px #0005; }
+.wing img { height: 100%; width: 100%; object-fit: cover; }
+.wing img:not([src]) { display: none; }
+.wing:nth-child(2) { left: 298px; transform: perspective(600px) rotateY(52deg);
+  background: radial-gradient(circle at 53% 31%,#e2bb89 18%,transparent 18.5%),
+    repeating-linear-gradient(45deg,#155154 0 10px,#559e94 11px 14px); }
+.wing:nth-child(n+3) { left: -46px; transform: perspective(600px) rotateY(-59deg) scale(.85); filter: brightness(.68);
+  background: repeating-radial-gradient(ellipse at 40% 0%,#8a93c5 0 4px,#4e477c 5px 19px); }
+.wing:nth-child(4) { left: 356px; transform: perspective(600px) rotateY(59deg) scale(.85);
+  background: repeating-linear-gradient(120deg,#d4b784 0 17px,#573e46 18px 29px); }
+.wing:nth-child(-n+2) { z-index: 1; filter: brightness(.82) saturate(.82); }
+.flow #art-frame { z-index: 2; }
+</style></head><body class="music" data-status="off" data-fps="12" data-quality="84" data-feeds="media_history" data-live-options>
 <img id="backdrop" alt="">
 <div class="shade"></div>
+<div id="wings"></div>
 <div class="sleeve" id="art-frame">
   <div class="platter"><div class="vinyl"></div></div>
   <img id="artImg" alt="">
@@ -82,13 +109,107 @@ time { position: absolute; top: 314px; font-size: 14px; line-height: 20px; color
 <script>
 const miniSpec = document.getElementById("mini-spec");
 let miniBars;
+const wings = document.getElementById("wings");
+let lastTrackKey = "", offlinePrev = null, offlineRecent = [], flip = 0;
+function normTrackKey(src) {
+  return [src?.app, src?.title, src?.artist, src?.album]
+    .map(v => String(v ?? "").trim().toLowerCase())
+    .join("|");
+}
+function feedWings(currentKey) {
+  const items = widgetFeed("media_history")?.items;
+  if (!Array.isArray(items) || !items.length) return [];
+  const currentArtId = String(DATA.artwork_id || "");
+  const currentArt = String(DATA.artwork || "");
+  const out = [];
+  const seenKeys = new Set();
+  const seenIds = new Set();
+  for (const item of items) {
+    if (!item || typeof item !== "object") continue;
+    const src = typeof item.artwork === "string" ? item.artwork.trim() : "";
+    if (!src) continue;
+    const itemKey = typeof item.key === "string" && item.key.trim()
+      ? item.key.trim().toLowerCase()
+      : normTrackKey(item);
+    const itemId = String(item.artwork_id || "");
+    if (currentKey !== "|||" && itemKey === currentKey) continue;
+    if (currentArtId && itemId && itemId === currentArtId) continue;
+    if (!currentArtId && currentArt && src === currentArt) continue;
+    if (itemKey !== "|||" && seenKeys.has(itemKey)) continue;
+    if (itemId && seenIds.has(itemId)) continue;
+    if (itemKey !== "|||") seenKeys.add(itemKey);
+    if (itemId) seenIds.add(itemId);
+    out.push(src);
+    if (out.length >= 4) break;
+  }
+  return out;
+}
+function currentStyle() {
+  const s = DATA.options.style;
+  return s === "stage" || s === "platter" ? s : "coverflow";
+}
+function showFlow(art) {
+  const flow = currentStyle() === "coverflow";
+  document.body.classList.toggle("flow", flow);
+  const center = document.getElementById("art-frame");
+  if (!flow || !DATA.has_media) {
+    if (wings.childElementCount) wings.replaceChildren();
+    lastTrackKey = "";
+    if (!DATA.has_media) {
+      offlinePrev = null;
+      offlineRecent = [];
+    }
+    flip = 0;
+    widgetDOM.style(center, "--slide", "0px");
+    widgetDOM.style(center, "--tilt", "0deg");
+    return;
+  }
+  if (!wings.childElementCount) {
+    for (let i = 0; i < 4; i++) {
+      const el = wings.appendChild(document.createElement("div"));
+      el.className = "wing";
+      el.appendChild(new Image());
+    }
+  }
+  const frame = DATA.frame;
+  const trackKey = normTrackKey(DATA);
+  const trackIdentity = trackKey !== "|||" ? trackKey : String(DATA.artwork_id || "");
+  const liveProtocol = Boolean(DATA.feeds && typeof DATA.feeds === "object");
+  if (liveProtocol) {
+    if (art && frame?.active && DATA.artwork_id) {
+      if (lastTrackKey && lastTrackKey !== trackIdentity) {
+        flip = frame.dt_ms > 0 ? 280 : 0;
+      }
+      lastTrackKey = trackIdentity;
+    }
+    const srcs = feedWings(trackKey);
+    Array.from(wings.children, (el, i) => widgetDOM.image(el.firstChild, srcs[i]));
+  } else {
+    if (art && frame?.active && DATA.artwork_id && offlinePrev?.id !== DATA.artwork_id) {
+      // The same track can receive a sharper cover a few frames later.
+      if (offlinePrev && offlinePrev.trackKey !== trackKey) {
+        offlineRecent.unshift(offlinePrev);
+        flip = frame.dt_ms > 0 ? 280 : 0;
+      }
+      offlinePrev = {trackKey, id: DATA.artwork_id, src: DATA.artwork};
+      offlineRecent = offlineRecent.filter(item => item.id !== offlinePrev.id && item.trackKey !== trackKey).slice(0, 4);
+    }
+    Array.from(wings.children, (el, i) => widgetDOM.image(el.firstChild, offlineRecent[i]?.src));
+  }
+  if (!art || !frame?.active || !frame.dt_ms) flip = 0;
+  const amount = (flip / 280) ** 3;
+  widgetDOM.style(center, "--slide", Math.round(52 * amount) + "px");
+  widgetDOM.style(center, "--tilt", Math.round(40 * amount) + "deg");
+  if (flip) flip = Math.max(0, flip - frame.dt_ms);
+}
 window.render = () => {
-  const platter = DATA.options.style === "platter";
+  const platter = currentStyle() === "platter";
   const art = music.cover(artImg);
   const playing = DATA.has_media && DATA.playing;
   document.body.classList.toggle("turntable", platter);
   document.body.classList.toggle("playing", playing);
   widgetDOM.image(backdrop, art ? DATA.artwork : "");
+  showFlow(art);
 
   music.spin(artImg, platter && art);
   widgetDOM.text(state, !DATA.has_media ? "Idle" : playing ? "" : "Paused");

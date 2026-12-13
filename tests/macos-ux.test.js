@@ -615,6 +615,132 @@ test("empty option values match defaults in combo presets, including an empty bo
   assert.equal(context.activeVariantIndex({ mode: "dark" }, widget), -1);
 });
 
+test("screen preview renders active page declared options inline and coalesces live updates", async () => {
+  const html = read("app/renderer/index.html");
+  assert.doesNotMatch(html, /id="screen-variants"/);
+  assert.match(html, /<form\b[^>]*id="screen-options"/);
+
+  const { context, run } = renderer("win32");
+  const nodes = new Map();
+  const get = selector => {
+    if (!nodes.has(selector)) nodes.set(selector, new Element("div"));
+    return nodes.get(selector);
+  };
+  context.document.querySelector = get;
+  context.URLSearchParams = URLSearchParams;
+  context.setTimeout = setTimeout;
+  context.clearTimeout = clearTimeout;
+
+  const calls = [];
+  const pending = [];
+  context.api = (method, route, body) => new Promise(resolve => {
+    calls.push([method, route, JSON.parse(JSON.stringify(body))]);
+    pending.push(resolve);
+  });
+  context.setPagesFrom = async promise => {
+    const pages = await promise;
+    if (!pages) return false;
+    run("S").pages = pages;
+    run("renderScreenOptions()");
+    return true;
+  };
+
+  const state = run("S");
+  state.widgets = [
+    {
+      name: "neos_vu",
+      options: [
+        { key: "style", type: "select", label: "背光", default: "warm", choices: [["warm", "暖象牙"], ["blue", "冰蓝"], ["vfd", "青瓷"]] },
+        { key: "spec", type: "bool", label: "显示频谱", on: "", off: "0", default: true },
+        { key: "damping", type: "select", label: "指针阻尼", default: "medium", choices: [["fast", "灵敏"], ["medium", "标准"], ["slow", "平缓"]] },
+      ],
+    },
+    {
+      name: "neos_pomodoro",
+      options: [
+        { key: "work", type: "number", label: "专注分钟数", default: "25" },
+        { key: "break", type: "number", label: "短休分钟数", default: "5" },
+        { key: "note", type: "text", label: "附言", default: "" },
+      ],
+    },
+    { name: "neos_clock", options: [] },
+  ];
+  state.pages = [
+    { name: "neos_vu", entry: "neos_vu", options: {} },
+    { name: "neos_pomodoro", entry: "neos_pomodoro", options: {} },
+    { name: "neos_clock", entry: "neos_clock", options: {} },
+  ];
+  state.status = { runner: { state: "running", visible: true, page_index: 0 } };
+
+  run("renderScreenOptions()");
+  const host = get("#screen-options");
+  assert.ok(!host.classList.contains("hidden"));
+  const buttons = () => host.querySelectorAll("button");
+  const inputs = () => host.querySelectorAll("input");
+  assert.deepEqual(buttons().map(b => b.text), ["暖象牙", "冰蓝", "青瓷", "灵敏", "标准", "平缓"]);
+  assert.equal(inputs().length, 1);
+  assert.equal(inputs()[0].id, "screen-opt-spec");
+  assert.equal(inputs()[0].role, "switch");
+  assert.equal(inputs()[0].checked, true);
+
+  // Rapid back-to-back changes coalesce into a second serialized request with both options.
+  buttons()[1].onclick(); // style=blue
+  inputs()[0].checked = false;
+  inputs()[0].onchange(); // spec=0 while first request is still in flight
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0], ["POST", "/api/pages/replace", { index: 0, entry: "neos_vu?style=blue" }]);
+
+  pending.shift()([{ name: "neos_vu", entry: "neos_vu?style=blue", options: { style: "blue" } }, state.pages[1], state.pages[2]]);
+  await new Promise(r => setImmediate(r));
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1], ["POST", "/api/pages/replace", { index: 0, entry: "neos_vu?style=blue&spec=0" }]);
+  pending.shift()([{ name: "neos_vu", entry: "neos_vu?style=blue&spec=0", options: { style: "blue", spec: "0" } }, state.pages[1], state.pages[2]]);
+  await new Promise(r => setImmediate(r));
+
+  // External update (e.g. from drawer or knob action) syncs existing controls in-place without rebuilding DOM.
+  const firstBtnRef = buttons()[0];
+  state.pages[0] = { name: "neos_vu", entry: "neos_vu?style=vfd&damping=fast", options: { style: "vfd", damping: "fast" } };
+  run("renderScreenOptions()");
+  assert.equal(buttons()[0], firstBtnRef);
+  assert.deepEqual(buttons().filter(b => b.classList.contains("active")).map(b => b.text), ["青瓷", "灵敏"]);
+  assert.equal(inputs()[0].checked, true);
+
+  // Paired number inputs sit in 2-column grid, keep focused text undisturbed across status ticks, and respect IME composition.
+  state.status.runner.page_index = 1;
+  run("renderScreenOptions()");
+  const rows = host.children;
+  assert.ok(rows[0].classList.contains("opt-num-pair"));
+  assert.ok(rows[1].classList.contains("opt-num-pair"));
+  const noteInput = inputs()[2];
+  context.document.activeElement = noteInput;
+  noteInput.value = "开会";
+  noteInput.oninput();
+  let prevented = false;
+  noteInput.onkeydown({ key: "Enter", isComposing: true, preventDefault() { prevented = true; } });
+  assert.equal(prevented, false);
+  assert.equal(calls.length, 2); // still waiting on debounce, IME Enter ignored
+  run("renderScreenOptions()");
+  assert.equal(noteInput.value, "开会"); // periodic tick did not clobber focused input
+  noteInput.onkeydown({ key: "Enter", isComposing: false, preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls[2], ["POST", "/api/pages/replace", { index: 1, entry: "neos_pomodoro?note=%E5%BC%80%E4%BC%9A" }]);
+  pending.shift()([state.pages[0], { name: "neos_pomodoro", entry: "neos_pomodoro?note=%E5%BC%80%E4%BC%9A", options: { note: "开会" } }, state.pages[2]]);
+  await new Promise(r => setImmediate(r));
+  context.document.activeElement = null;
+
+  // Pages with no options or hidden/stock pages hide the panel cleanly.
+  state.status.runner.page_index = 2;
+  run("renderScreenOptions()");
+  assert.ok(host.classList.contains("hidden"));
+  assert.equal(host.children.length, 0);
+
+  state.status.runner.page_index = 0;
+  state.status.runner.visible = false;
+  run("renderScreenOptions()");
+  assert.ok(host.classList.contains("hidden"));
+});
+
 test("shortcut recorder distinguishes Command from Windows, including modified Escape", () => {
   for (const [platform, mod] of [["darwin", "cmd"], ["win32", "win"]]) {
     const { run } = renderer(platform);
@@ -808,6 +934,217 @@ test("setup probes HID only with clear ownership records in both data directorie
     }
   }
   assert.match(run(), /DIRECT/);
+});
+
+test("screen preview action bar renders declared widget actions, dispatches POST /api/screen/action, and hides cleanly", async () => {
+  const { context, run } = renderer("win32");
+  const nodes = new Map();
+  const get = selector => {
+    if (!nodes.has(selector)) nodes.set(selector, new Element("div"));
+    return nodes.get(selector);
+  };
+  context.document.querySelector = get;
+
+  const calls = [];
+  context.api = async (method, route, body) => {
+    calls.push([method, route, body === undefined ? undefined : JSON.parse(JSON.stringify(body))]);
+    return { ok: true, dispatched: true };
+  };
+  context.toast = () => {};
+
+  const state = run("S");
+  state.widgets = [
+    {
+      name: "neos_pomodoro",
+      actions: [
+        { id: "toggle", label: "开始 / 暂停", triggers: ["screen:primary", "knob:screen_press"] },
+        { id: "reset", label: "重置", triggers: ["screen:secondary"] },
+        { id: "dec", label: "− 时长", triggers: ["screen:prev"] },
+        { id: "inc", label: "+ 时长", triggers: ["screen:next"] },
+        { id: "skip", label: "下一阶段", triggers: ["screen:up"] },
+      ],
+      options: [],
+    },
+    { name: "neos_clock", actions: [], options: [] },
+  ];
+  state.pages = [
+    { name: "neos_pomodoro", entry: "neos_pomodoro", options: {} },
+    { name: "neos_clock", entry: "neos_clock", options: {} },
+  ];
+  state.status = { runner: { state: "running", visible: true, page_index: 0 } };
+
+  run("renderScreenActions()");
+  const host = get("#screen-actions");
+  assert.equal(host.classList.contains("hidden"), false);
+  const buttons = () => host.querySelectorAll("button");
+  assert.deepEqual(buttons().map(b => b.text), ["开始 / 暂停", "重置", "− 时长", "+ 时长", "下一阶段"]);
+  assert.ok(buttons()[0].classList.contains("screen-action-main"));
+  assert.equal(buttons()[1].classList.contains("screen-action-main"), false);
+
+  // Repeated ticks must not rebuild DOM or thrash focus.
+  const firstRef = buttons()[0];
+  run("renderScreenActions()");
+  assert.equal(buttons()[0], firstRef);
+
+  // Clicking action buttons dispatches POST /api/screen/action with the action id.
+  buttons()[0].onclick();
+  buttons()[3].onclick();
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(calls, [
+    ["POST", "/api/screen/action", { action: "toggle" }],
+    ["POST", "/api/screen/action", { action: "inc" }],
+  ]);
+
+  // Switching to a page without actions hides and empties the bar.
+  state.status.runner.page_index = 1;
+  run("renderScreenActions()");
+  assert.equal(host.classList.contains("hidden"), true);
+  assert.equal(host.children.length, 0);
+
+  // Returning to an interactive page restores buttons; stock/hidden or stopped runner hides again.
+  state.status.runner.page_index = 0;
+  run("renderScreenActions()");
+  assert.equal(host.classList.contains("hidden"), false);
+  assert.equal(buttons().length, 5);
+
+  state.status.runner.visible = false;
+  run("renderScreenActions()");
+  assert.equal(host.classList.contains("hidden"), true);
+  assert.equal(host.children.length, 0);
+
+  state.status.runner.visible = true;
+  state.status.runner.state = "stopped";
+  run("renderScreenActions()");
+  assert.equal(host.classList.contains("hidden"), true);
+  assert.equal(host.children.length, 0);
+});
+
+test("keyboard picker and knob editor render 屏幕控制 keycodes and 屏幕 actions with friendly labels", () => {
+  const { run, kb } = renderer("win32");
+  const screenKeys = [
+    { code: 0x6b, label: "屏确认", name: "屏幕确认（F16）" },
+    { code: 0x6c, label: "屏返回", name: "屏幕返回（F17）" },
+    { code: 0x6d, label: "屏−", name: "屏幕上一项（F18）" },
+    { code: 0x6e, label: "屏+", name: "屏幕下一项（F19）" },
+    { code: 0x6f, label: "屏↑", name: "屏幕 ↑（F20）" },
+    { code: 0x70, label: "屏↓", name: "屏幕 ↓（F21）" },
+    { code: 0x71, label: "屏←", name: "屏幕 ←（F22）" },
+    { code: 0x72, label: "屏→", name: "屏幕 →（F23）" },
+  ];
+  kb.state = {
+    layers: 1,
+    keymap: [Array.from({ length: 7 }, () => Array(15).fill(0))],
+    encoders: [[{ cw: 0xa9, ccw: 0xaa, press: 0xa8 }, { cw: 0x7e0f, ccw: 0x7e10, press: 0x6b }]],
+    names: {},
+  };
+  kb.state.keymap[0][5][8] = 0x6b;
+  kb.catalog = {
+    keycodes: [
+      { group: "常用", keys: [{ code: 0, label: "", name: "无" }] },
+      { group: "屏幕控制", keys: screenKeys },
+      { group: "功能键", keys: [{ code: 0x6b, label: "F16", name: "F16" }] },
+    ],
+  };
+  kb.codeMap = new Map();
+  for (const g of kb.catalog.keycodes) {
+    for (const k of g.keys) if (!kb.codeMap.has(k.code)) kb.codeMap.set(k.code, k);
+  }
+  kb.pickerGroup = "屏幕控制";
+
+  const picker = run('keyPicker({ current: 0x6b, title: "基础层", confirm: true, onPick() {} })');
+  const codeBtns = picker.querySelectorAll(".kb-code");
+  assert.deepEqual(codeBtns.map(b => b.text), screenKeys.map(k => k.name));
+  assert.equal(run("describe(0x6b).label"), "屏确认");
+  assert.equal(run("bindingName(0x6b)"), "屏幕确认（F16）");
+
+  const gestures = Object.fromEntries(["cw", "ccw", "press", "hold_cw", "hold_ccw"].map(k => [k, { action: "default" }]));
+  kb.knobs = {
+    config: { enabled: true, screen: { ...gestures, press: { action: "screen_primary" } }, volume: gestures },
+    catalog: {
+      knobs: [{ id: "screen", label: "屏幕旋钮" }],
+      gestures: [{ id: "press", label: "按下" }],
+      default: { "screen.press": "打开计算器" },
+      actions: [
+        { id: "default", label: "原厂功能", group: "基本", needs: null },
+        { id: "page_next", label: "屏幕下一页", group: "屏幕", needs: null },
+        { id: "screen_primary", label: "屏幕确认", group: "屏幕", needs: null },
+        { id: "screen_secondary", label: "屏幕返回", group: "屏幕", needs: null },
+      ],
+    },
+    status: { pc_input: true, capabilities: { platform: "win32", screen_turn: true, screen_press: true, post_shortcut: true } },
+  };
+  kb.target = { kind: "knob", knob: "screen", gesture: "press", tab: "pc" };
+  const tree = new Element("root");
+  tree.append(...run("renderKnobs()"));
+  assert.match(tree.text, /屏幕确认/);
+  assert.match(tree.text, /屏幕返回/);
+});
+
+test("screen preview action buttons wire native popover='hint' tooltips and update bindings in place", () => {
+  const { context, run, kb } = renderer("win32");
+  vm.runInContext(read("app/renderer/bindings.js"), context);
+  const nodes = new Map();
+  const get = selector => {
+    if (!nodes.has(selector)) nodes.set(selector, new Element("div"));
+    return nodes.get(selector);
+  };
+  context.document.querySelector = get;
+
+  // Simulate Electron 45 native interestfor support
+  function MockButton() {}
+  MockButton.prototype.interestForElement = null;
+  context.HTMLButtonElement = MockButton;
+
+  const state = run("S");
+  state.widgets = [{
+    name: "neos_pomodoro",
+    actions: [
+      { id: "toggle", label: "开始 / 暂停", triggers: ["screen:primary"] },
+      { id: "dec", label: "− 时长", triggers: ["screen:prev", "screen:left"] },
+    ],
+    options: [],
+  }];
+  state.pages = [{ name: "neos_pomodoro", entry: "neos_pomodoro", options: {} }];
+  state.status = { runner: { state: "running", visible: true, page_index: 0 } };
+
+  // Initially loading VIA state
+  kb.loading = Promise.resolve();
+  run("renderScreenActions()");
+  const host = get("#screen-actions");
+  const btns = host.querySelectorAll("button");
+  const tips = host.querySelectorAll(".screen-action-tip");
+  assert.equal(btns.length, 2);
+  assert.equal(tips.length, 2);
+  assert.equal(btns[0].interestfor, tips[0].id);
+  assert.equal(btns[0]["aria-describedby"], tips[0].id);
+  assert.equal(tips[0].popover, "hint");
+  assert.equal(tips[0].role, "tooltip");
+  assert.ok(!btns[0].title, "native interestfor must not set duplicate OS title tooltip");
+  assert.match(tips[0].text, /正在读取键盘键位/);
+
+  // Once VIA state loads with Fn preset, tooltips update in place without replacing button nodes
+  const firstBtnRef = btns[0];
+  kb.loading = null;
+  const map = Array.from({ length: 2 }, () => Array.from({ length: 7 }, () => Array(15).fill(1)));
+  map[0][5][7] = 0x5221;
+  map[1][5][9] = 0x6b;
+  map[1][4][8] = 0x71;
+  const encoders = [
+    [{ cw: 0xa9, ccw: 0xaa, press: 0xa8 }, { cw: 0x7e0f, ccw: 0x7e10, press: 0xb2 }],
+    [{ cw: 1, ccw: 1, press: 1 }, { cw: 0x6e, ccw: 0x6d, press: 0x6c }],
+  ];
+  kb.state = { keymap: map, encoders, tap_dances: [] };
+  run("renderScreenActions()");
+  assert.equal(host.querySelectorAll("button")[0], firstBtnRef, "button DOM node must stay stable during live binding refresh");
+  assert.deepEqual(tips[0].querySelectorAll("kbd").map(k => k.text), ["Fn", "圆键"]);
+  assert.deepEqual(tips[1].querySelectorAll("kbd").map(k => k.text), ["Fn", "屏幕旋钮逆转", "Fn", ","]);
+  assert.match(tips[1].text, /或/);
+
+  // Without native interestForElement, graceful title fallback is populated
+  delete MockButton.prototype.interestForElement;
+  run("renderScreenActions()");
+  assert.equal(firstBtnRef.title, "当前绑定键位：Fn + 圆键");
+  assert.equal(btns[1].title, "当前绑定键位：Fn + 屏幕旋钮逆转 或 Fn + ,");
 });
 
 test("macOS hide-from-Dock setting is mac-only, enabled by default, and syncs with closeToTray state", () => {

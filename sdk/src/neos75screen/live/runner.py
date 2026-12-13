@@ -47,7 +47,7 @@ from PIL import Image, ImageChops
 from .. import constants as c
 from ..errors import DeviceLost, FrameRejected, Neos75Error
 from ..imaging import encode_jpeg
-from . import cdp, library, media_source, render
+from . import cdp, feeds as feeds_mod, library, media_source, render
 from .pacing import DEFAULT_FPS, MIN_FPS, AdaptiveFPS, IdlePoll, page_rates
 from .regions import dirty_regions, live_regions
 from .providers import ExternalMedia, MediaProvider, SpectrumProvider, SystemProvider
@@ -84,6 +84,7 @@ class _Visit:
     """Each visit owns its last complete frame, independent of the sender's pending frame."""
     page: int
     track: tuple | None
+    feeds: tuple = ()
     shown: Image.Image | None = None
 
 
@@ -247,10 +248,24 @@ class _Sender(threading.Thread):
 class WidgetRunner:
     def __init__(self, pages: Sequence[library.Widget | Path] = (), screen=None, out_dir: Path | None = None,  # noqa: ANN001
                  interval: float = 1.0, quality: int = 88, log=print,  # noqa: ANN001
-                 config: Path | None = None, external_media: ExternalMedia | None = None) -> None:
+                 config: Path | None = None, external_media: ExternalMedia | None = None,
+                 feeds: feeds_mod.FeedHub | None = None,
+                 feed_policy: feeds_mod.FeedPolicy | None = None,
+                 on_subscriptions_changed: Callable[[set[str]], None] | None = None,
+                 on_media_change: Callable[[dict | None], None] | None = None,
+                 on_foreground_change: Callable[[library.Widget | None, bool], None] | None = None) -> None:
         if (screen is None) == (out_dir is None):
             raise ValueError("give either a screen or an out_dir")
         self.external_media = external_media
+        self.feeds = feeds
+        self.feed_policy = feed_policy or feeds_mod.FeedPolicy()
+        self.on_subscriptions_changed = on_subscriptions_changed
+        self.on_media_change = on_media_change
+        self.on_foreground_change = on_foreground_change
+        self._last_reported_subs: set[str] | None = None
+        self._last_reported_track: tuple | None = None
+        self._last_reported_fg: tuple[library.Widget | None, bool] | None = None
+        self._fg_lock = threading.Lock()
         self.media: MediaProvider | None = None
         self.spectrum: SpectrumProvider | None = None
         self.config = config
@@ -271,6 +286,7 @@ class WidgetRunner:
         self._hidden = False                          # the screen shows a stock page, not our slot
         self._input_lock = threading.Lock()
         self._inputs: list[dict[str, str]] = []
+        self._actions: list[dict] = []
         self._input_pages: set[library.Widget] = set()
         self._foreground: library.Widget | None = None
         self._tick_at = 0.0
@@ -291,6 +307,11 @@ class WidgetRunner:
         self._quality: dict[library.Widget, int] = {} # a page's own JPEG quality (`<body data-quality>`)
         self._live_options: set[library.Widget] = set()  # pages declaring `<body data-live-options>`
         self._tab_artwork_id: dict[object, str] = {}     # last artwork_id delivered to each live browser tab
+        self._feed_specs: dict[library.Widget, str] = {} # raw `<body data-feeds="...">` per loaded widget
+        self._feed_subs: dict[library.Widget, dict[str, tuple[str | None, bool]]] = {}
+        self._tab_feed_revs: dict[object, dict[str, tuple[str, int]]] = {}
+        self._tab_feeds_reset: set[object] = set()
+        self._feeds_dirty = threading.Event()
         self.regions = 0                               # region frames sent
         self.bytes = 0                                 # JPEG bytes sent
         self.late_frames = 0                           # frames that crossed a knob step (see _Sender)
@@ -301,6 +322,7 @@ class WidgetRunner:
         self._cache_writes: dict[int, _CacheWrite] = {}  # last upload per device slot, separate from JPEG reuse
         self._cache_due: dict[int, float] = {}          # changed or unconfirmed slots, earliest retry time
         self._cache_media: tuple | None = None
+        self._cache_feeds: dict[int, tuple] = {}       # page index -> non-streaming feed signature for cache invalidation
         self._visit: _Visit | None = None
         self._exit_frames: dict[int, Image.Image | bytes] = {}  # acknowledged canvas, then just its slot JPEG
         self._cache_gen: dict[int, int] = {}           # page index -> monotonic upload generation within epoch
@@ -356,12 +378,15 @@ class WidgetRunner:
             self._force.set()
         else:
             self._leave_page()
+            w = self.pages[self.index] if 0 <= self.index < len(self.pages) else None
+            self._notify_foreground_change(w, False)
         self._wake.set()
 
     def _leave_page(self) -> None:
         with self._input_lock:
             self._foreground = None
             self._inputs.clear()
+            self._actions.clear()
 
     def page_input(self, knob: str, gesture: str) -> bool:
         """Called by the knob worker only for a gesture explicitly mapped to the foreground page."""
@@ -376,15 +401,39 @@ class WidgetRunner:
                 self._wake.set()
             return True
 
+    def push_action(self, action_event: dict) -> bool:
+        """Queue a resolved page action event for delivery in `DATA.frame.actions` on the next frame."""
+        if not isinstance(action_event, dict):
+            return False
+        with self._input_lock:
+            pages, index = self.pages, self.index
+            if (
+                self._hidden
+                or self._target is not None
+                or self._step
+                or not 0 <= index < len(pages)
+                or not self._still_on(index)
+            ):
+                return False
+            self._actions.append(dict(action_event))
+            self._wake.set()
+            return True
+
     def _active_frame(self, widget: library.Widget, now: float) -> dict:
         """Only a live update advances page time or consumes input. Never catch up time off screen."""
         with self._input_lock:
-            fresh = self._foreground != widget or self._force.is_set()
+            same_widget = self._foreground == widget
+            fresh = not same_widget or self._force.is_set()
             dt = 0.0 if fresh else max(0.0, now - self._tick_at)
             events = [] if fresh else self._inputs
             self._inputs = []
+            actions = self._actions if same_widget else []
+            self._actions = []
             self._foreground, self._tick_at = widget, now
-        return {"active": True, "dt_ms": dt * 1000, "inputs": events}
+        frame: dict = {"active": True, "dt_ms": dt * 1000, "inputs": events}
+        if actions:
+            frame["actions"] = actions
+        return frame
 
     def retry_audio(self) -> bool:
         """Schedule a restart when the spectrum provider stopped on permission_denied."""
@@ -394,6 +443,130 @@ class WidgetRunner:
         self._retry_audio.set()
         self._wake.set()
         return True
+
+    def invalidate_feeds(self) -> None:
+        """Re-evaluate feed authorizations and force subscribed tabs and caches to refresh."""
+        self._feeds_dirty.set()
+        self._wake.set()
+
+    def wake_for_feed(self, topic: str) -> None:
+        """Wake the render loop when a subscribed feed topic changes or expires."""
+        for subs in list(self._feed_subs.values()):
+            if any(src == topic for src, _ in subs.values()):
+                self._wake.set()
+                return
+
+    def _resolve_widget_feeds(self, widget: library.Widget, raw_spec: str) -> None:
+        spec = raw_spec.strip()
+        if not spec:
+            self._feed_specs.pop(widget, None)
+            self._feed_subs.pop(widget, None)
+            return
+        self._feed_specs[widget] = spec
+        opts = dict(parse_qsl(widget.query, keep_blank_values=True))
+        parsed = feeds_mod.parse_feed_specs(spec, opts)
+        if not parsed:
+            self._feed_subs.pop(widget, None)
+            return
+        self._feed_subs[widget] = {
+            alias: (source_key, self.feed_policy.is_authorized(widget, source_key))
+            for alias, source_key in parsed.items()
+        }
+
+    def _authorized_source_keys(self) -> set[str]:
+        keys: set[str] = set()
+        for widget in self.pages:
+            subs = self._feed_subs.get(widget)
+            if not subs:
+                continue
+            for source_key, authorized in subs.values():
+                if authorized and source_key:
+                    keys.add(source_key)
+        return keys
+
+    def _notify_subscriptions_changed(self, *, force_empty: bool = False) -> None:
+        cb = self.on_subscriptions_changed
+        if cb is None:
+            return
+        current = set() if force_empty else self._authorized_source_keys()
+        if current == self._last_reported_subs:
+            return
+        self._last_reported_subs = set(current)
+        try:
+            cb(set(current))
+        except Exception as exc:  # noqa: BLE001 - provider errors must not crash the runner
+            self.log(f"subscriptions callback: {exc}")
+
+    def _notify_media_change(self, data: dict | None) -> None:
+        cb = self.on_media_change
+        if cb is None:
+            return
+        if data is None or not data.get("has_media"):
+            key: tuple = (False, "", "", "", "", "")
+            payload: dict | None = None
+        else:
+            title = str(data.get("title") or "")
+            artist = str(data.get("artist") or "")
+            album = str(data.get("album") or "")
+            app = str(data.get("app") or "")
+            artwork_id = str(data.get("artwork_id") or "")
+            artwork = str(data.get("artwork") or "")
+            artwork_color = str(data.get("artwork_color") or "")
+            key = (True, title, artist, album, app, artwork_id)
+            payload = {
+                "has_media": True,
+                "title": title,
+                "artist": artist,
+                "album": album,
+                "app": app,
+                "artwork_id": artwork_id,
+                "artwork": artwork,
+                "artwork_color": artwork_color,
+            }
+        if key == self._last_reported_track:
+            return
+        self._last_reported_track = key
+        try:
+            cb(payload)
+        except Exception as exc:  # noqa: BLE001 - provider errors must not crash the runner
+            self.log(f"media callback: {exc}")
+
+    def _notify_foreground_change(self, widget: library.Widget | None, active: bool) -> None:
+        cb = self.on_foreground_change
+        if cb is None:
+            return
+        state = (widget, bool(active))
+        with self._fg_lock:
+            if state == self._last_reported_fg:
+                return
+            self._last_reported_fg = state
+        try:
+            cb(widget, bool(active))
+        except Exception as exc:  # noqa: BLE001 - action router errors must not crash the runner
+            self.log(f"foreground callback: {exc}")
+
+    def _page_feed_key(self, widget: library.Widget, *, urgent_only: bool = False) -> tuple:
+        subs = self._feed_subs.get(widget)
+        if not subs or self.feeds is None:
+            return ()
+        parts: list[tuple] = []
+        for alias, (source_key, authorized) in sorted(subs.items()):
+            if urgent_only and source_key in ("traffic", "typing") and authorized:
+                continue
+            if not authorized or not source_key:
+                parts.append((alias, source_key or "", authorized, 0))
+            else:
+                env = self.feeds.get(source_key)
+                parts.append((alias, source_key, True, env["rev"]))
+        return tuple(parts)
+
+    def _feed_wait_cap(self, wait_s: float) -> float:
+        if self.feeds is None:
+            return wait_s
+        exp = self.feeds.next_expiry()
+        if exp is None:
+            return wait_s
+        return min(wait_s, max(0.05, exp - time.monotonic()))
 
     def _still_on(self, page: int | None) -> bool:
         """The screen still shows host page `page` (always true without host pages). Screen.page follows the
@@ -455,6 +628,7 @@ class WidgetRunner:
             self._cache_writes.clear()
             self._cache_due.clear()
             self._cache_media = None
+            self._cache_feeds.clear()
             self._visit = None
             self._exit_frames.clear()
             self._cache_gen.clear()
@@ -472,7 +646,11 @@ class WidgetRunner:
         media = MediaProvider()
         if self.external_media is not None:
             media.external = self.external_media
-        system, self.media = SystemProvider().start(), media.start()
+        if self.feeds is not None and hasattr(SystemProvider, "_step_network"):
+            system = SystemProvider(on_traffic=lambda payload: self.feeds.publish_system("traffic", payload)).start()
+        else:
+            system = SystemProvider().start()
+        self.media = media.start()
         spectrum: SpectrumProvider | None = None      # started only while a page that uses it is shown
         if self.screen is not None:
             self.screen.on_knob(self._on_knob)
@@ -509,15 +687,39 @@ class WidgetRunner:
                         browser.close()
                         tabs.clear()
                         self._tab_artwork_id.clear()
+                        self._tab_feed_revs.clear()
+                        self._tab_feeds_reset.clear()
                         browser = self._sync_tabs(None, tabs, sources, browser_args)
                         self._last_capture = None
                         self._force.set()
+                if self.feeds is not None:
+                    self.feeds.expire_due()
+                if self._feeds_dirty.is_set():
+                    self._feeds_dirty.clear()
+                    for i, w in enumerate(self.pages):
+                        had_subs = w in self._feed_subs
+                        if w in self._feed_specs:
+                            self._resolve_widget_feeds(w, self._feed_specs[w])
+                        if had_subs or w in self._feed_subs:
+                            if (tab := tabs.get(w)) is not None:
+                                self._tab_feed_revs.pop(tab, None)
+                                self._tab_feeds_reset.add(tab)
+                            self._reset_preview(i)
+                    self._notify_subscriptions_changed()
+                    self._last_capture = None
+                    self._last_frame = None
+                    self._force.set()
                 changed = self._config_changed()
                 if changed is not None:
                     if self._can_update_options_inplace(self.pages, changed, tabs, sources):
                         self._apply_inplace_option_updates(changed, tabs)
                     else:
                         current = self.pages[self.index]
+                        if current not in changed:
+                            self._leave_page()
+                            self._notify_foreground_change(None, False)
+                            self._last_capture = None
+                            self._last_frame = None
                         self.pages = changed
                         browser = self._sync_tabs(browser, tabs, sources, browser_args)
                         self._register()
@@ -526,6 +728,8 @@ class WidgetRunner:
                         self._target = None
                         self._force.set()
                 elif self._reload_edited_tabs(tabs, sources):
+                    with self._fg_lock:
+                        self._last_reported_fg = None
                     self._last_capture = None
                     self._last_frame = None
                     self._force.set()
@@ -540,6 +744,7 @@ class WidgetRunner:
                     self.log(f"widget -> {self.pages[self.index].name}")
                 widget = self.pages[self.index]
                 hidden = self._hidden and self.screen is not None
+                self._notify_foreground_change(widget, not hidden)
                 audio = widget in self._audio and not hidden
                 if self._retry_audio.is_set():
                     self._retry_audio.clear()
@@ -554,11 +759,12 @@ class WidgetRunner:
                 data = {"now": time.time() * 1000, **system.snapshot(), **media.snapshot(),
                         **(spectrum.snapshot() if spectrum is not None else {"spec": [], "lvl_l": 0, "lvl_r": 0}),
                         **self._keyboard_status(), "page_label": library.page_label(self.index)}
+                self._notify_media_change(data)
                 if hidden:
                     pacing = None
                     # Track changes while hidden, but the device cannot accept cache writes yet.
                     self._refresh_cache(tabs, data, 1.0, sources=sources)
-                    self._wake.wait(max(0.0, 1.0 - (time.monotonic() - started)))
+                    self._wake.wait(self._feed_wait_cap(max(0.0, 1.0 - (time.monotonic() - started))))
                     continue
                 if widget in sources:
                     pacing = None
@@ -589,7 +795,7 @@ class WidgetRunner:
                 page = tabs[widget]
                 render_at = time.perf_counter()
                 tick = self._active_frame(widget, render_at)
-                self._update_tab(page, {**data, "frame": tick})
+                self._update_tab(page, {**data, "frame": tick}, widget=widget)
                 capture_key, captured = _capture(page)
                 force = self._force.is_set()
                 self._force.clear()
@@ -615,7 +821,7 @@ class WidgetRunner:
                 if self._target is not None:
                     continue   # the knob moved while this was rendered: it shows the page it left
                 rate = self._fps.get(widget, DEFAULT_FPS if self.screen is not None else 1.0 / self.interval)
-                if tick["inputs"]:
+                if tick["inputs"] or tick.get("actions"):
                     self._motion_at = started
                 # A slow transfer may reduce sustained animation to one change per second.
                 # Only enter idle after a repeat, never while each capture still changes.
@@ -648,9 +854,12 @@ class WidgetRunner:
                              f"{b / dt / 1000:.1f} KB/s")
                     stats_at, stats = now, (self.frames, self.regions, self.bytes)
                 self._refresh_cache(tabs, data, period, sources=sources, animating=pacing is not None)
-                self._wake.wait(max(0.0, period - (time.monotonic() - started)))
+                self._wake.wait(self._feed_wait_cap(max(0.0, period - (time.monotonic() - started))))
         finally:
             self._leave_page()
+            self._notify_foreground_change(None, False)
+            self._notify_subscriptions_changed(force_empty=True)
+            self._notify_media_change(None)
             if browser is not None:
                 with contextlib.suppress(Exception):
                     browser.close()
@@ -672,8 +881,10 @@ class WidgetRunner:
         if not self.paged or not self.screen.capabilities.page_cache or not self.screen.cache_slot_bytes:
             return None
         track = _track_key(data) if data is not None else None  # native images don't depend on the song
-        if force or self._visit is None or self._visit.page != self.index or self._visit.track != track:
-            self._visit = _Visit(self.index, track)
+        feed_key = self._page_feed_key(self.pages[self.index], urgent_only=True) if data is not None else ()
+        if (force or self._visit is None or self._visit.page != self.index
+                or self._visit.track != track or self._visit.feeds != feed_key):
+            self._visit = _Visit(self.index, track, feed_key)
         return self._visit
 
     def _save_departure(self) -> None:
@@ -683,6 +894,8 @@ class WidgetRunner:
             return
         image = visit.shown
         if image is None or (visit.track is not None and visit.track != self._cache_media):
+            return
+        if visit.feeds != self._page_feed_key(self.pages[visit.page], urgent_only=True):
             return
         self._invalidate_preview(visit.page, time.monotonic())
         self._cache_jpeg.pop(visit.page, None)
@@ -726,6 +939,15 @@ class WidgetRunner:
                 for i, widget in enumerate(self.pages):
                     if widget not in sources:
                         self._invalidate_preview(i, now + CACHE_SETTLE_S)
+        for i, widget in enumerate(self.pages):
+            if widget in sources:
+                continue
+            feed_key = self._page_feed_key(widget, urgent_only=True)
+            prev_key = self._cache_feeds.get(i)
+            if prev_key != feed_key:
+                self._cache_feeds[i] = feed_key
+                if not self._warm and prev_key is not None:
+                    self._invalidate_preview(i, now + CACHE_SETTLE_S)
         for i, write in self._cache_writes.items():
             if write.confirmed is False:
                 # Retry an interrupted upload promptly once. A persistently failing
@@ -785,7 +1007,7 @@ class WidgetRunner:
         else:
             tab = tabs[widget]
             self._update_tab(tab, {**data, "page_label": library.page_label(i),
-                                   "frame": {"active": False, "dt_ms": 0, "inputs": []}})
+                                   "frame": {"active": False, "dt_ms": 0, "inputs": []}}, widget=widget)
             capture_key, img = _capture(tab)
         prev = self._cache_jpeg.get(i)
         if prev is not None and prev[0] == capture_key:
@@ -845,13 +1067,55 @@ class WidgetRunner:
             return None
         return st.st_mtime_ns, st.st_size
 
-    def _update_tab(self, page, data: dict) -> None:  # noqa: ANN001
-        """Deliver live data to `page`, omitting unchanged base64 artwork bytes on steady-state frames."""
+    def _build_feed_delta(self, page, widget: library.Widget) -> tuple[dict | None, bool]:  # noqa: ANN001
+        """Compute per-tab incremental feed updates; returns `(delta_or_None, reset_flag)`."""
+        subs = self._feed_subs.get(widget)
+        prev = self._tab_feed_revs.get(page)
+        reset = page in self._tab_feeds_reset
+        if not subs:
+            self._tab_feeds_reset.discard(page)
+            if prev:
+                self._tab_feed_revs.pop(page, None)
+                return {alias: None for alias in prev}, True
+            return None, False
+        if self.feeds is None:
+            return None, False
+        prev_map = {} if reset or prev is None else prev
+        delta: dict[str, dict | None] = {}
+        next_revs: dict[str, tuple[str, int]] = {}
+        for alias in prev_map:
+            if alias not in subs:
+                delta[alias] = None
+        for alias, (source_key, authorized) in subs.items():
+            if not source_key:
+                env = {"v": feeds_mod.FEED_VERSION, "rev": 0, "state": "empty", "value": None}
+                token = ("!empty", 0)
+            elif not authorized:
+                env = {"v": feeds_mod.FEED_VERSION, "rev": 0, "state": "unauthorized", "value": None}
+                token = (f"!unauth:{source_key}", 0)
+            else:
+                env = self.feeds.get(source_key)
+                token = (source_key, int(env["rev"]))
+            if prev_map.get(alias) != token:
+                delta[alias] = env
+            next_revs[alias] = token
+        self._tab_feed_revs[page] = next_revs
+        self._tab_feeds_reset.discard(page)
+        return (delta if (delta or reset) else None), reset
+
+    def _update_tab(self, page, data: dict, *, widget: library.Widget | None = None) -> None:  # noqa: ANN001
+        """Deliver live data to `page`, omitting unchanged artwork bytes and unchanged feed topics."""
         art_id = str(data.get("artwork_id") or "")
         if self._tab_artwork_id.get(page) == art_id:
             payload = {k: v for k, v in data.items() if k != "artwork"}
         else:
-            payload = data
+            payload = dict(data)
+        if widget is not None and "feeds" not in payload:
+            delta, reset = self._build_feed_delta(page, widget)
+            if delta is not None:
+                payload["feeds"] = delta
+                if reset:
+                    payload["feeds_reset"] = True
         render.update_widget(page, payload)
         self._tab_artwork_id[page] = art_id
 
@@ -893,6 +1157,13 @@ class WidgetRunner:
                 self._input_pages.add(new)
             if old in self._quality:
                 self._quality[new] = self._quality.pop(old)
+            old_spec = self._feed_specs.pop(old, None)
+            old_subs = self._feed_subs.pop(old, None)
+            if old_spec:
+                self._resolve_widget_feeds(new, old_spec)
+            if self._feed_subs.get(new) != old_subs:
+                self._tab_feed_revs.pop(page, None)
+                self._tab_feeds_reset.add(page)
             self._audio.discard(old)
             live = old in self._live_options
             if live:
@@ -911,18 +1182,25 @@ class WidgetRunner:
                     self._open(page, new)
                     self._read_page_attrs(page, new)
                     self._tab_artwork_id.pop(page, None)
+                    self._tab_feed_revs.pop(page, None)
+                    self._tab_feeds_reset.add(page)
             except Exception as exc:  # noqa: BLE001
                 self.log(f"option update {new.name}: {exc}")
                 self._open(page, new)
                 self._read_page_attrs(page, new)
                 self._tab_artwork_id.pop(page, None)
+                self._tab_feed_revs.pop(page, None)
+                self._tab_feeds_reset.add(page)
             self._reset_preview(i)
             if i == self.index:
+                with self._fg_lock:
+                    self._last_reported_fg = None
                 self._last_capture = None
                 self._last_frame = None
                 self._force.set()
             self.log(f"page options -> {library.page_label(i)} {new.name}")
         self.pages = new_pages
+        self._notify_subscriptions_changed()
 
     def _read_page_attrs(self, page, widget: library.Widget) -> None:  # noqa: ANN001
         fps = page.evaluate("() => Number(document.body.dataset.fps || '0')") or 0
@@ -953,6 +1231,8 @@ class WidgetRunner:
             self._quality[widget] = quality
         else:
             self._quality.pop(widget, None)
+        raw_feeds = page.evaluate("() => document.body.dataset.feeds || ''")
+        self._resolve_widget_feeds(widget, raw_feeds if isinstance(raw_feeds, str) else "")
 
     def _clear_media_encode_cache(self) -> None:
         with self._media_encode_lock:
@@ -991,12 +1271,16 @@ class WidgetRunner:
                 self._open(tabs[widget], widget)
                 self._read_page_attrs(tabs[widget], widget)
                 self._tab_artwork_id.pop(tabs[widget], None)
+                self._tab_feed_revs.pop(tabs[widget], None)
+                self._tab_feeds_reset.add(tabs[widget])
             except Exception as exc:  # noqa: BLE001 - keep running if the file was half-written
                 self.log(f"reload {widget.name}: {exc}")
                 continue
             self._reset_preview(i)
             self.log(f"reloaded edited page: {widget.name}")
             reloaded = True
+        if reloaded:
+            self._notify_subscriptions_changed()
         return reloaded
 
     def _sync_tabs(self, browser: render.Browser | None, tabs: dict,
@@ -1013,11 +1297,18 @@ class WidgetRunner:
         for path in [p for p in tabs if p not in wanted]:
             closed_tab = tabs.pop(path)
             self._tab_artwork_id.pop(closed_tab, None)
+            self._tab_feed_revs.pop(closed_tab, None)
+            self._tab_feeds_reset.discard(closed_tab)
             closed_tab.close()
             self._file_stamps.pop(path, None)
+            self._fps.pop(path, None)
             self._max_fps.pop(path, None)
+            self._audio.discard(path)
+            self._quality.pop(path, None)
             self._input_pages.discard(path)
             self._live_options.discard(path)
+            self._feed_specs.pop(path, None)
+            self._feed_subs.pop(path, None)
         need_browser: list[library.Widget] = []
         for path in self.pages:
             if path in sources:
@@ -1030,11 +1321,18 @@ class WidgetRunner:
                     if path in tabs:
                         closed_tab = tabs.pop(path)
                         self._tab_artwork_id.pop(closed_tab, None)
+                        self._tab_feed_revs.pop(closed_tab, None)
+                        self._tab_feeds_reset.discard(closed_tab)
                         closed_tab.close()
                         self._file_stamps.pop(path, None)
+                        self._fps.pop(path, None)
                         self._max_fps.pop(path, None)
+                        self._audio.discard(path)
+                        self._quality.pop(path, None)
                         self._input_pages.discard(path)
                         self._live_options.discard(path)
+                        self._feed_specs.pop(path, None)
+                        self._feed_subs.pop(path, None)
                     self.log(f"RAM media cache: {path.name} ({len(sources[path]._base_frames)} frame(s))")
                     continue
                 except Exception as exc:  # noqa: BLE001 - fall back to HTML page error view
@@ -1059,6 +1357,7 @@ class WidgetRunner:
             browser = None
         if sources_changed:
             self._clear_media_encode_cache()
+        self._notify_subscriptions_changed()
         return browser
 
     def _open(self, page, widget: library.Widget) -> None:  # noqa: ANN001

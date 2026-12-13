@@ -43,7 +43,10 @@ dependencies = [
     "pillow>=10.1",
     "qmk-via-api>=0.10.1",   # the keyboard's VIA protocol (via.py), GPL-3.0
     "pykle-serial>=0.1.1",   # keyboard layout (KLE) of the VIA definition, MIT
-    "websocket-client>=1.6", # DevTools connection of the widget browser (live/cdp.py), Apache-2.0
+    "websocket-client>=1.6",      # DevTools connection of the widget browser (live/cdp.py), Apache-2.0
+    "icalendar>=6",               # RFC 5545 .ics calendar parser (live/calendar_provider.py), BSD-2-Clause
+    "recurring-ical-events>=3.3", # RRULE / EXDATE / RECURRENCE-ID expansion, LGPL-3.0-or-later
+    "tzdata>=2024.1",             # IANA timezone database for ZoneInfo on Windows, Apache-2.0
 ]
 
 [project.optional-dependencies]
@@ -52,6 +55,7 @@ sysmon = ["psutil>=5.9"]
 gpu = ["nvidia-ml-py>=12"]
 widgets = [
     "psutil>=5.9",
+    "pycaw>=20251023; sys_platform == 'win32'", # Windows Core Audio volume & mic mute (live/audio_endpoint.py), MIT
     "winrt-Windows.Media.Control>=2; sys_platform == 'win32'",
     "winrt-Windows.Storage.Streams>=2; sys_platform == 'win32'",
 ]

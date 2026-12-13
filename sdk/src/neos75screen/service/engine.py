@@ -9,6 +9,7 @@ usually just booted, so it is opened APPEAR_WAIT_S later, after the stock boot a
 from __future__ import annotations
 
 import collections
+import copy
 import io
 import json
 import os
@@ -16,17 +17,19 @@ import queue
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qsl
 
-from .. import knobmap
-from ..live import library, render
-from ..live import runner as runner_module
+from .. import knobmap, knobpress
+from ..live import actions as actions_mod, capabilities as capabilities_mod, feeds as feeds_mod, library, render
+from ..live import runner as runner_module, state_provider, timer_provider
 from ..live.platform_mac import helper_path
 from ..live.providers import ExternalMedia
 from ..live.runner import WidgetRunner
 from . import API_VERSION, catalog
-from .paths import Settings, data_dir, pages_file, remaining_reboot_silence
+from .paths import Settings, cache_dir, data_dir, pages_file, remaining_reboot_silence
 
 RETRY_S = 3.0
 APPEAR_WAIT_S = 20.0  # a re-enumerated MCU may still be in its stock boot animation
@@ -233,11 +236,26 @@ class Engine:
         self._want_run = False
         self._interrupt = threading.Event()   # set by stop(): ends the waits between connection attempts
         self._thread: threading.Thread | None = None
-        self.external_media = ExternalMedia()
         self._runner: ServiceRunner | None = None
         self._screen = None
         self._fake_device = None
         self._fake_module = None
+        self.external_media = ExternalMedia()
+        self.feeds = feeds_mod.FeedHub(on_change=self._on_feed_change)
+        self.feed_policy = feeds_mod.FeedPolicy(self.settings.feed_grants)
+        self.action_router = actions_mod.ActionRouter(
+            on_control=self._dispatch_control_action,
+            on_page_action=self._dispatch_page_action,
+            on_change=self._on_action_router_change,
+        )
+        self.capabilities = capabilities_mod.ProviderManager(
+            self.feeds, cache_root=cache_dir(), log=self.log, cycle_scoped=True
+        )
+        self._register_builtin_providers()
+        self.capabilities.configure_all(self.settings.capabilities)
+        self._sync_cycle_topics()
+        if self.previewer is not None and hasattr(self.previewer, "set_sensitive_topics"):
+            self.previewer.set_sensitive_topics(self.capabilities.privacy_sensitive_topics())
         self.runner_state = "stopped"      # stopped | starting | running | waiting | stopping | error
         self.runner_error: str | None = None
         self.runner_error_code: str | None = None
@@ -269,13 +287,68 @@ class Engine:
         # The knobs' own actions (knobmap): next to the selection file, independent of the runner (the volume
         # knob and the presses work without the screen; screen-knob turns need the screen in use).
         self.knobs_path = self.config.parent / "knobs.json"
-        self.knobs = knobmap.KnobMapper(knobmap.load(self.knobs_path), set_takeover=self._set_knob_takeover,
-                                        listen_keyboard=not (self.fake and sys.platform == "darwin"),
-                                        via_keys=self.kb.knob_enhance_status()["via_keys"],
-                                        step_page=self._step_page, cycle_style=self._cycle_current_style,
-                                        page_input=self._page_input,
-                                        on_action=self._on_knob_action, log=self.log)
+        self.knobs = knobmap.KnobMapper(
+            knobmap.load(self.knobs_path),
+            set_takeover=self._set_knob_takeover,
+            listen_keyboard=not (self.fake and sys.platform == "darwin"),
+            via_keys=self.kb.knob_enhance_status()["via_keys"],
+            step_page=self._step_page,
+            cycle_style=self._cycle_current_style,
+            page_input=self._page_input,
+            screen_trigger=self._on_screen_trigger,
+            trigger_resolver=self.action_router.active_vk_triggers,
+            on_trigger=self._on_screen_trigger,
+            on_action=self._on_knob_action,
+            log=self.log,
+        )
         self.knobs.start()
+        self._bind_key_pulse_hook(True)
+        self.kb.set_on_summary_change(lambda _snap: self._refresh_keymap_feed())
+        self._refresh_keymap_feed()
+
+    def _register_builtin_providers(self) -> None:
+        from ..live import (
+            audio_endpoint,
+            calendar_provider,
+            lyrics_provider,
+            media_history_provider,
+            typing_provider,
+            weather_provider,
+        )
+
+        root = self.capabilities.cache_root
+        providers: tuple[capabilities_mod.FeedProvider, ...] = (
+            weather_provider.WeatherProvider(self.feeds, cache_root=root, log=self.log),
+            calendar_provider.CalendarProvider(self.feeds, cache_root=root, log=self.log),
+            audio_endpoint.AudioEndpointProvider(self.feeds, cache_root=root, log=self.log),
+            lyrics_provider.LyricsProvider(self.feeds, cache_root=root, log=self.log),
+            media_history_provider.MediaHistoryProvider(self.feeds, cache_root=root, log=self.log),
+            typing_provider.TypingProvider(self.feeds, cache_root=root, log=self.log),
+            state_provider.StateStoreProvider(self.feeds, cache_root=root, log=self.log, cycle_scoped=True),
+            timer_provider.TimerProvider(
+                self.feeds, cache_root=root, log=self.log, on_status_link=self._on_timer_status_link, cycle_scoped=True
+            ),
+        )
+        for provider in providers:
+            try:
+                self.capabilities.register(provider)
+            except Exception as exc:  # noqa: BLE001 - one broken provider must not break the service
+                self.log(f"capability {provider.name} init failed: {exc!r}")
+
+    def _bind_key_pulse_hook(self, attach: bool) -> None:
+        cb = self.capabilities.on_key_pulse if attach else None
+        if hasattr(self.knobs, "set_key_pulse_callback"):
+            try:
+                self.knobs.set_key_pulse_callback(cb)
+            except Exception as exc:  # noqa: BLE001
+                self.log(f"knobs key pulse hook: {exc}")
+        if hasattr(knobpress, "set_key_pulse_callback"):
+            try:
+                current = knobpress.get_key_pulse_callback() if hasattr(knobpress, "get_key_pulse_callback") else None
+                if attach or current in (None, self.capabilities.on_key_pulse):
+                    knobpress.set_key_pulse_callback(cb)
+            except Exception as exc:  # noqa: BLE001
+                self.log(f"knobpress key pulse hook: {exc}")
 
     # --- logging / events ----------------------------------------------------------------------------
 
@@ -295,12 +368,55 @@ class Engine:
             self.log(f"selection file unreadable: {exc}")
             return list(library.DEFAULT_PAGES)
 
+    def _resolve_cycle_topics(self, entries: Sequence[str] | None = None) -> set[str]:
+        """Resolve all authorized feed/control topics declared by pages currently in the knob cycle."""
+        raw_entries = list(entries) if entries is not None else self.pages()
+        try:
+            widgets = library.resolve(raw_entries, self.settings.dirs)
+        except (ValueError, OSError):
+            return set()
+        topics: set[str] = set()
+        for widget in widgets:
+            info = catalog.describe(widget.stem, widget.path, self.settings.dirs)
+            opts = dict(parse_qsl(widget.query, keep_blank_values=True))
+            raw_feeds = " ".join(info.get("feeds") or ())
+            if raw_feeds:
+                for _alias, source_key in feeds_mod.parse_feed_specs(raw_feeds, opts).items():
+                    if source_key and self.feed_policy.is_authorized(widget, source_key):
+                        topics.add(source_key)
+            control = self._resolve_control_target(widget, info.get("control"))
+            if control and self.feed_policy.is_authorized(widget, control):
+                topics.add(control)
+        return topics
+
+    def _sync_cycle_topics(
+        self,
+        entries: Sequence[str] | None = None,
+        *,
+        publish_events: bool = True,
+    ) -> set[str]:
+        topics = self._resolve_cycle_topics(entries)
+        changed = self.capabilities.sync_cycle_topics(topics)
+        if publish_events and changed:
+            for name in changed:
+                prov = self.capabilities.get(name)
+                if prov is not None:
+                    self.bus.publish("capability", {"name": name, "capability": prov.status()})
+        return topics
+
+    def _on_runner_subscriptions_changed(self, active_keys: set[str]) -> None:
+        if active_keys:
+            # Refresh cycle topics from disk so hot-edited pages immediately reflect added/removed feeds.
+            self._sync_cycle_topics()
+        self.capabilities.sync_demand(active_keys)
+
     def set_pages(self, entries: list[str]) -> list[dict]:
         """Validate and save the selection (the runner follows the file within a second)."""
         if not isinstance(entries, list) or not all(isinstance(e, str) and e for e in entries):
             raise ValueError("pages must be a list of widget entries")
         library.save(self.config, entries, self.settings.dirs)
         self._selection_stamp = self._stamp()
+        self._sync_cycle_topics(entries)
         selection = catalog.selection(entries, self.settings.dirs)
         self.bus.publish("selection", {"pages": selection})
         runner = self._runner
@@ -327,10 +443,28 @@ class Engine:
     def update_settings(self, changes: dict) -> dict:
         if not isinstance(changes, dict):
             raise ValueError("settings must be an object")
+        if "capabilities" in changes:
+            validated_caps = self.capabilities.validate_configs(changes["capabilities"])
+            changes = {**changes, "capabilities": validated_caps}
         updated = Settings(**self.settings.to_dict()).update(changes)
         restart = any(getattr(updated, k) != getattr(self.settings, k) for k in ("interval", "quality", "extra_dirs"))
+        grants_changed = updated.feed_grants != self.settings.feed_grants
+        caps_changed = updated.capabilities != self.settings.capabilities
         self.settings = updated
         updated.save(self.settings_path)
+        if grants_changed:
+            self.feed_policy.set_grants(updated.feed_grants)
+        if caps_changed:
+            self.capabilities.configure_all(updated.capabilities)
+            if self.previewer is not None and hasattr(self.previewer, "set_sensitive_topics"):
+                self.previewer.set_sensitive_topics(self.capabilities.privacy_sensitive_topics())
+        if grants_changed or caps_changed or restart:
+            self._sync_cycle_topics()
+        if grants_changed or caps_changed:
+            if self._runner is not None:
+                self._runner.invalidate_feeds()
+            if self.previewer is not None:
+                self.previewer.invalidate()
         if self.previewer is not None:
             self.previewer.dirs = updated.dirs
         self.bus.publish("settings", {"settings": updated.to_dict()})
@@ -419,6 +553,8 @@ class Engine:
 
     def close(self) -> None:
         self.stop()
+        self._bind_key_pulse_hook(False)
+        self.capabilities.close()
         self.knobs.stop()
         self._closed.set()
         if self.previewer is not None:
@@ -512,7 +648,12 @@ class Engine:
                 pages = library.resolve(self.pages(), self.settings.dirs)
                 runner = ServiceRunner(pages, screen=screen, interval=self.settings.interval,
                                        quality=self.settings.quality, log=self.log, config=self.config,
-                                       dirs=self.settings.dirs, on_update=self._on_update, external_media=self.external_media)
+                                       dirs=self.settings.dirs, on_update=self._on_update,
+                                       external_media=self.external_media,
+                                       feeds=self.feeds, feed_policy=self.feed_policy,
+                                       on_subscriptions_changed=self._on_runner_subscriptions_changed,
+                                       on_media_change=self.capabilities.on_media_track,
+                                       on_foreground_change=self._on_foreground_change)
                 if not self.fake and screen.capabilities.knob and not runner.paged \
                         and not self.knobs.machine.capture().screen_press:
                     try:
@@ -572,6 +713,9 @@ class Engine:
             finally:
                 with self._lock:
                     self._runner = None
+                self._on_foreground_change(None, False)
+                self.capabilities.sync_demand(set())
+                self.capabilities.on_media_track(None)
                 self.visible, self.host_page = None, None
                 self._screen = None
                 self.run_started = None
@@ -619,6 +763,7 @@ class Engine:
     def set_knob_settings(self, config: dict) -> dict:
         saved = knobmap.save(self.knobs_path, config)
         self.knobs.configure(saved)
+        self._refresh_keymap_feed()
         self.bus.publish("knobs", {"config": saved})
         return self.knob_settings()
 
@@ -639,6 +784,7 @@ class Engine:
                 state = self.kb.knob_enhance_status()
                 if state != previous:
                     self.knobs.set_via_enhanced(state["via_keys"])
+                    self._refresh_keymap_feed()
                     self.bus.publish("knobs", {"config": self.knobs.config, "via_enhanced": state})
 
     def _set_knob_takeover(self, on: bool) -> None:
@@ -682,9 +828,159 @@ class Engine:
         self.set_pages(entries)
         self.log(f"style -> {library.page_label(idx)} {label}")
 
+    def _publish_screen_action(self, dispatched: Mapping[str, Any]) -> None:
+        self.bus.publish("screen_action", {
+            "action": dispatched["action"],
+            "trigger": dispatched.get("trigger"),
+            "control": dispatched.get("control"),
+        })
+
     def _page_input(self, knob: str, gesture: str) -> bool:
+        fg = self.action_router.foreground()
+        if fg["active"] and fg["control"]:
+            fallback = {
+                "press": "screen:primary", "cw": "screen:next", "hold_cw": "screen:next",
+                "ccw": "screen:prev", "hold_ccw": "screen:prev",
+            }.get(gesture)
+            if fallback is not None and (dispatched := self.action_router.dispatch(fallback, knob=knob, gesture=gesture)) is not None:
+                self._publish_screen_action(dispatched)
+                return True
         runner = self._runner
         return bool(self.visible and runner is not None and runner.page_input(knob, gesture))
+
+    @staticmethod
+    def _resolve_control_target(widget: library.Widget, raw_control: str | None) -> str | None:
+        if not isinstance(raw_control, str) or not raw_control.strip():
+            return None
+        token = raw_control.strip()
+        if "{" in token and "}" in token:
+            opts = dict(parse_qsl(widget.query, keep_blank_values=True))
+            resolved = feeds_mod.resolve_subscription_spec(token, opts)
+            if resolved is None:
+                return None
+            return resolved[1]
+        return token.lower()
+
+    def _on_foreground_change(self, widget: library.Widget | None, active: bool) -> None:
+        if widget is None or not active:
+            self.action_router.set_foreground([], control=None, active=False)
+            return
+        info = catalog.describe(widget.stem, widget.path, self.settings.dirs)
+        page_actions = info.get("actions") or []
+        control = self._resolve_control_target(widget, info.get("control"))
+        self.action_router.set_foreground(page_actions, control=control, active=True)
+        if control:
+            prov_name = control.split(":", 1)[0]
+            prov = self.capabilities.get(prov_name)
+            if prov is not None and prov.enabled:
+                effective_opts: dict[str, str] = {}
+                for opt in info.get("options") or ():
+                    if isinstance(opt, Mapping) and isinstance(opt.get("key"), str) and opt["key"]:
+                        effective_opts[opt["key"]] = catalog._option_default(dict(opt))
+                if widget.query:
+                    effective_opts.update(parse_qsl(widget.query, keep_blank_values=True))
+                if effective_opts:
+                    try:
+                        prov.apply_page_options(effective_opts)
+                        self.capabilities.sync_provider_config(prov_name)
+                    except Exception as exc:  # noqa: BLE001
+                        self.log(f"page options sync ({prov_name}): {exc!r}")
+
+    def _on_action_router_change(self) -> None:
+        knobs = getattr(self, "knobs", None)
+        if knobs is not None and hasattr(knobs, "sync_triggers"):
+            try:
+                knobs.sync_triggers()
+            except Exception as exc:  # noqa: BLE001
+                self.log(f"sync triggers: {exc!r}")
+
+    def _on_timer_status_link(self, payload: dict[str, Any] | None) -> None:
+        try:
+            if payload is None:
+                self.feeds.clear_external("status")
+            else:
+                self.feeds.push_external("status", payload)
+        except feeds_mod.FeedError as exc:
+            self.log(f"timer status link: {exc}")
+
+    def _on_screen_trigger(self, trigger_id: str) -> None:
+        try:
+            dispatched = self.action_router.dispatch(trigger_id)
+            if dispatched is not None:
+                self._publish_screen_action(dispatched)
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"screen trigger {trigger_id!r} failed: {exc!r}")
+
+    def _dispatch_control_action(self, control_target: str, action_id: str, meta: dict[str, Any]) -> dict[str, Any]:
+        target = (control_target or "").strip().lower()
+        params = dict(meta.get("params") or {})
+        if target.startswith("state:"):
+            params["namespace"] = target[len("state:"):]
+            return self.invoke_capability("state", action_id, params)
+        return self.invoke_capability(target, action_id, params)
+
+    def _dispatch_page_action(self, action_id: str, trigger: str | None, meta: dict[str, Any]) -> dict[str, Any]:
+        runner = self._runner
+        if runner is None:
+            return {"delivered": False}
+        event: dict[str, Any] = {"action": action_id}
+        if trigger is not None:
+            event["trigger"] = trigger
+        for key in ("knob", "gesture"):
+            if key in meta:
+                event[key] = meta[key]
+        if "params" in meta:
+            event["params"] = copy.deepcopy(meta["params"])
+        return {"delivered": runner.push_action(event)}
+
+    def trigger_screen_action(
+        self,
+        action_or_trigger: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if not isinstance(action_or_trigger, str) or not action_or_trigger.strip():
+            raise ValueError("action or trigger must be a non-empty string")
+        token = action_or_trigger.strip()
+        dispatched = self.action_router.dispatch(token, params=params)
+        if dispatched is None:
+            fg = self.action_router.foreground()
+            return {"ok": True, "dispatched": False, "action": token, "active": fg["active"], "control": fg["control"]}
+        self._publish_screen_action(dispatched)
+        return dispatched
+
+    def invoke_capability(
+        self,
+        name: str,
+        action: str,
+        params: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        result = self.capabilities.invoke(name, action, params)
+        self.bus.publish("capability", {"name": name, "capability": result["capability"]})
+        return result
+
+    def _state_provider(self, *, require_enabled: bool = False) -> state_provider.StateStoreProvider:
+        prov = self.capabilities.get("state")
+        if not isinstance(prov, state_provider.StateStoreProvider):
+            raise RuntimeError("状态存储能力未注册")
+        if require_enabled and not prov.enabled:
+            raise ValueError("能力 state 当前未启用")
+        return prov
+
+    def widget_state_list(self) -> list[str]:
+        return self._state_provider().list_namespaces()
+
+    def widget_state_get(self, namespace: str) -> dict[str, Any]:
+        return self._state_provider().get_state(namespace)
+
+    def widget_state_set(self, namespace: str, body: Mapping[str, Any]) -> dict[str, Any]:
+        return self._state_provider(require_enabled=True).set_state(namespace, body)
+
+    def widget_state_patch(self, namespace: str, body: Mapping[str, Any]) -> dict[str, Any]:
+        return self._state_provider(require_enabled=True).patch_state(namespace, body)
+
+    def widget_state_delete(self, namespace: str) -> dict[str, Any]:
+        return self._state_provider(require_enabled=True).delete_state(namespace)
 
     def _on_knob_action(self, info: dict) -> None:
         self.bus.publish("knob_action", info)
@@ -883,6 +1179,61 @@ class Engine:
         self.external_media.update(None)
         return {"ok": True}
 
+    # --- widget data feeds & capabilities ------------------------------------------------------------
+
+    def _on_feed_change(self, topic: str) -> None:
+        runner = getattr(self, "_runner", None)
+        if runner is not None:
+            runner.wake_for_feed(topic)
+        if topic != "traffic":
+            env = self.feeds.get(topic)
+            if topic == "typing" and env.get("state") == "ready":
+                return
+            # Metadata only: never copy task text or other private values into the SSE bus.
+            self.bus.publish("feed", {"channel": topic, "rev": env["rev"], "state": env["state"]})
+
+    def _refresh_keymap_feed(self) -> None:
+        summary = feeds_mod.build_keymap_summary(self.knobs.config, self.kb.cached_summary_input())
+        self.feeds.publish_system("keymap", summary)
+
+    def list_feeds(self) -> dict:
+        return self.feeds.describe()
+
+    def push_feed(self, channel: str, body: object) -> dict:
+        return self.feeds.push_external(channel, body)
+
+    def clear_feed(self, channel: str, part: str | None = None) -> dict:
+        return self.feeds.clear_external(channel, part=part)
+
+    def list_capabilities(self) -> list[dict[str, Any]]:
+        return self.capabilities.list_status()
+
+    def _publish_capability_change(self, name: str, status: dict[str, Any], *, sync_sensitive: bool = False) -> dict[str, Any]:
+        if self._runner is not None:
+            self._runner.invalidate_feeds()
+        if self.previewer is not None:
+            if sync_sensitive and hasattr(self.previewer, "set_sensitive_topics"):
+                self.previewer.set_sensitive_topics(self.capabilities.privacy_sensitive_topics())
+            self.previewer.invalidate()
+        self.bus.publish("capability", {"name": name, "capability": status})
+        return status
+
+    def update_capability(self, name: str, changes: Mapping[str, Any]) -> dict[str, Any]:
+        status = self.capabilities.update_config(name, changes)
+        with self._lock:
+            merged_caps = dict(self.settings.capabilities)
+            merged_caps[name] = self.capabilities.configs()[name]
+            updated = Settings(**self.settings.to_dict()).update({"capabilities": merged_caps})
+            self.settings = updated
+            updated.save(self.settings_path)
+        return self._publish_capability_change(name, status, sync_sensitive=True)
+
+    def refresh_capability(self, name: str) -> dict[str, Any]:
+        return self.capabilities.refresh(name)
+
+    def clear_capability(self, name: str) -> dict[str, Any]:
+        return self._publish_capability_change(name, self.capabilities.clear(name))
+
     # --- optional system-wide now playing (macOS, private MediaRemote framework) ---------------------
 
     def system_media_status(self) -> dict:
@@ -975,6 +1326,7 @@ class Engine:
         """Once a second: keyboard changes, selection file edited by someone else, and a frame-rate tick."""
         while not self._closed.wait(TICK_S):
             try:
+                self.feeds.expire_due()
                 keyboard = self._keyboard()
                 if keyboard != self.keyboard:
                     self.keyboard = keyboard
@@ -982,6 +1334,7 @@ class Engine:
                 stamp = self._stamp()
                 if stamp != self._selection_stamp:
                     self._selection_stamp = stamp
+                    self._sync_cycle_topics()
                     self.bus.publish("selection", {"pages": self.selection()})
                 runner = self._runner
                 tick = {"fps": runner.fps() if runner else 0.0, "frames": runner.frames if runner else 0,

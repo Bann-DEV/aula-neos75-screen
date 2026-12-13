@@ -131,19 +131,33 @@ func actionWorker() throws {
     }
 }
 
+private let screenActionSpecs: [String: (usage: UInt32, trigger: String)] = [
+    "primary": (0x6B, "screen:primary"),
+    "secondary": (0x6C, "screen:secondary"),
+    "prev": (0x6D, "screen:prev"),
+    "next": (0x6E, "screen:next"),
+    "up": (0x6F, "screen:up"),
+    "down": (0x70, "screen:down"),
+    "left": (0x71, "screen:left"),
+    "right": (0x72, "screen:right"),
+]
+
 private struct ListenOptions {
     var devices = [[kIOHIDVendorIDKey: 0x1ea7, kIOHIDProductIDKey: 0x4884],
                    [kIOHIDVendorIDKey: 0x6d66, kIOHIDProductIDKey: 0x8572]]
     var screenPress = false, volumeTurns = false, volumePress = false, suppressMedia = false
     var tapMS = 25
     var via = [UInt32: String]()
+    var screenActions = [UInt32: String]()
     var elements: [[String: UInt32]] {
         var consumer = [UInt32]()
         if screenPress { consumer.append(0x192) }
         if volumeTurns { consumer += [0xE9, 0xEA] }
         if volumePress { consumer.append(0xE2) }
+        var keyboard = Set(via.keys)
+        keyboard.formUnion(screenActions.keys)
         return consumer.map { [kIOHIDElementUsagePageKey: 12, kIOHIDElementUsageKey: $0] }
-             + via.keys.map { [kIOHIDElementUsagePageKey: 7, kIOHIDElementUsageKey: $0] }
+             + keyboard.sorted().map { [kIOHIDElementUsagePageKey: 7, kIOHIDElementUsageKey: $0] }
     }
 
     init(_ args: [String]) throws {
@@ -177,9 +191,18 @@ private struct ListenOptions {
                     via[0x68 + n - 13] = fields[0]
                 }
                 guard !via.isEmpty else { throw invalid }
+            case "--screen-actions":
+                guard let text = it.next() else { throw invalid }
+                for item in text.split(separator: ",") {
+                    let name = String(item)
+                    guard let spec = screenActionSpecs[name], screenActions[spec.usage] == nil else { throw invalid }
+                    screenActions[spec.usage] = spec.trigger
+                }
+                guard !screenActions.isEmpty else { throw invalid }
             default: throw invalid
             }
         }
+        for usage in via.keys { screenActions.removeValue(forKey: usage) }
         guard !elements.isEmpty else { throw TapError("请选择要监听的旋钮输入", "hid_error") }
     }
 }
@@ -207,9 +230,14 @@ private final class KnobListener {
 
     init(_ options: ListenOptions) {
         self.options = options
-        sentinelCodes = Dictionary(uniqueKeysWithValues: options.via.keys.map {
-            ($0, Int(keyCodes["f\($0 - 0x68 + 13)"]!))
-        })
+        var codes = [UInt32: Int]()
+        for usage in options.via.keys {
+            if let code = keyCodes["f\(usage - 0x68 + 13)"] { codes[usage] = Int(code) }
+        }
+        for usage in options.screenActions.keys where codes[usage] == nil {
+            if let code = keyCodes["f\(usage - 0x68 + 13)"] { codes[usage] = Int(code) }
+        }
+        sentinelCodes = codes
     }
 
     func input(_ value: IOHIDValue) throws {
@@ -218,6 +246,7 @@ private final class KnobListener {
         let keyboard = page == 7
         switch (page, usage) {
         case (7, _) where options.via[usage] != nil: break
+        case (7, _) where options.screenActions[usage] != nil: break
         case (12, 0x192) where options.screenPress: break
         case (12, 0xE2) where options.volumePress: break
         case (12, 0xE9...0xEA) where options.volumeTurns: break
@@ -234,6 +263,11 @@ private final class KnobListener {
         if let key = keyboard ? sentinelCodes[usage] : (options.suppressMedia ? media : nil) {
             edges.append(Edge(element: element, key: key, down: down, time: now, held: held))
             if edges.count > 64 { edges.removeFirst() }
+        }
+        if keyboard, options.via[usage] == nil, let trigger = options.screenActions[usage] {
+            guard down else { return }
+            try jsonLine(["type": "trigger", "trigger": trigger, "source": "hid"])
+            return
         }
         let knob: String, event: Int
         if keyboard {
@@ -335,23 +369,26 @@ func listenKnobs(_ args: [String]) throws {
     }
     defer { IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone)) }
     var source: CFRunLoopSource?
-    if options.suppressMedia || !options.via.isEmpty {
+    let needKeyTap = !state.sentinelCodes.isEmpty
+    if options.suppressMedia || needKeyTap {
         if options.suppressMedia && !CGPreflightPostEventAccess() {
             throw TapError("回放媒体键需要辅助功能权限", "permission_denied")
         }
         var mask: CGEventMask = options.suppressMedia ? 1 << systemDefined.rawValue : 0
-        if !options.via.isEmpty { mask |= 1 << CGEventType.keyDown.rawValue | 1 << CGEventType.keyUp.rawValue }
-        guard permissions["accessibility"] == true, let tap = CGEvent.tapCreate(tap: .cghidEventTap,
+        if needKeyTap { mask |= 1 << CGEventType.keyDown.rawValue | 1 << CGEventType.keyUp.rawValue }
+        if permissions["accessibility"] == true, let tap = CGEvent.tapCreate(tap: .cghidEventTap,
             place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: mask,
             callback: { _, type, event, context in
                 let state = Unmanaged<KnobListener>.fromOpaque(context!).takeUnretainedValue()
                 return state.consume(type, event) ? nil : Unmanaged.passUnretained(event)
-            }, userInfo: context)
-        else { throw TapError("事件拦截需要辅助功能权限", "permission_denied") }
-        state.tap = tap
-        source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-        CFRunLoopAddSource(loop, source, .defaultMode)
-        CGEvent.tapEnable(tap: tap, enable: true)
+            }, userInfo: context) {
+            state.tap = tap
+            source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+            CFRunLoopAddSource(loop, source, .defaultMode)
+            CGEvent.tapEnable(tap: tap, enable: true)
+        } else if options.suppressMedia || !options.via.isEmpty {
+            throw TapError("事件拦截需要辅助功能权限", "permission_denied")
+        }
     }
     defer {
         if let source { CFRunLoopRemoveSource(loop, source, .defaultMode) }

@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="neos75:title" content="日程">
+<meta name="neos75:description" content="读取系统日历或订阅日历，显示当月圆点与下一场日程倒计时。">
+<meta name="neos75:category" content="focus">
+<meta name="neos75:credits" content='[{"label":"灵感来源","text":"致谢社区用户 coolmanman"}]'>
+<meta name="neos75:options" content='[
+  {"key":"view","type":"select","label":"视图","quick":true,"default":"agenda","choices":[["agenda","下一场"],["month","月历"]]}
+]'>
+<link rel="stylesheet" href="neos.css">
+<style>
+body { --line: #35383d; --sub: #b3b8c1; --warm: #ffb861; font-variant-numeric: tabular-nums; }
+* { box-sizing: border-box; }
+header { position: absolute; top: 16px; right: 24px; left: 127px; height: 32px;
+  text-align: right; font-size: 17px; line-height: 32px; color: #e5e7eb;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.line { display: block; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+[hidden] { display: none !important; }
+#days { position: absolute; inset: 64px 22px auto; display: grid; grid-template-columns: repeat(7,1fr);
+  text-align: center; grid-template-rows: 23px; grid-auto-rows: 42px; }
+#days span { color: var(--sub); font-size: 15px; }
+#days b { position: relative; color: #d8dce1; font-size: 19px; font-weight: 400; line-height: 34px;
+  width: 34px; height: 34px; border-radius: 50%; margin: auto; }
+#days .today { color: white; font-weight: 620; background: #e64d30; }
+#days .other { color: #70747b; }
+#days .has::after { content: ""; position: absolute; width: 4px; height: 4px; background: #ff9176;
+  border-radius: 50%; bottom: -5px; left: 15px; }
+#days .today::after { display: none; }
+#next { position: absolute; inset: 151px 26px auto; border-top: 1px solid var(--line); }
+#at { font-size: 64px; line-height: 82px; font-weight: 300; letter-spacing: -.03em; }
+#countdown { position: absolute; right: 0; top: 27px; color: #c8cfd9; font-size: 23px; }
+#event { font-size: 26px; font-weight: 490; }
+#where { font-size: 18px; color: var(--sub); margin-top: 4px; }
+#later { position: absolute; left: 26px; right: 26px; bottom: 15px; color: #c6c9cf; font-size: 17px; }
+#later b { font-weight: 450; color: var(--warm); margin-right: 14px; }
+#message { position: absolute; left: 24px; right: 24px; top: 214px; text-align: center;
+  color: var(--sub); font-size: 18px; line-height: 1.55; text-wrap: balance; }
+</style></head>
+<body data-status="off" data-live-options data-knob-input data-feeds="calendar" data-max-fps="2">
+<header id="date"></header>
+<div id="days"></div>
+<div id="message" hidden></div>
+<main id="main">
+  <div id="next"><time id="at"></time><div id="countdown"></div><div class="line" id="event"></div>
+    <div class="line" id="where"></div></div>
+  <div class="line" id="later"><b id="laterTime"></b><span id="laterName"></span></div>
+</main>
+<script src="../widgets/data.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const put = (id, text) => widgetDOM.text($(id), text);
+const pad = n => String(n).padStart(2, "0");
+const clock = d => pad(d.getHours()) + ":" + pad(d.getMinutes());
+const dayKey = d => [d.getFullYear(), pad(d.getMonth() + 1), pad(d.getDate())].join("-");
+const defaultNow = new Date(2026, 11, 13, 15, 46).getTime();
+
+function sampleCalendar(now) {
+  const year = now.getFullYear(), m = now.getMonth(), today = now.getDate();
+  const maxDay = new Date(year, m + 1, 0).getDate();
+  const marks = new Set([3, 9, 11, today, 18, 22].map(d => Math.min(d, maxDay)));
+  const prefix = `${year}-${pad(m + 1)}-`;
+  return {
+    days: [...marks].sort((a, b) => a - b).map(d => prefix + pad(d)),
+    items: [
+      { start: now.getTime() + 14 * 60000, title: "冬季新品设计评审", place: "北岸会议室", minutes: 45 },
+      { start: now.getTime() + 104 * 60000, title: "项目进度同步" },
+    ],
+  };
+}
+
+const views = ["agenda", "month"];
+let lastOpt, viewIdx;
+function activeView() {
+  const opt = DATA.options.view || "agenda";
+  if (viewIdx === undefined || opt !== lastOpt) {
+    lastOpt = opt;
+    viewIdx = Math.max(0, views.indexOf(opt));
+  }
+  for (const {gesture} of DATA.frame?.active ? DATA.frame.inputs || [] : []) {
+    const dir = gesture.endsWith("ccw") ? -1 : 1;
+    viewIdx = (viewIdx + dir + views.length) % views.length;
+  }
+  return views[viewIdx];
+}
+
+window.render = () => {
+  const env = DATA.feeds?.calendar;
+  const live = !!(DATA.feeds || DATA.frame);
+  const stale = env?.state === "stale";
+  const nowMs = Number.isFinite(DATA.now) ? DATA.now : defaultNow;
+  const now = new Date(nowMs);
+  const feedVal = widgetFeed("calendar") ?? (stale && env?.value && typeof env.value === "object" ? env.value : null);
+  const data = feedVal || (!live && Q.get("sample") !== "0" ? sampleCalendar(now) : null);
+  const month = activeView() === "month";
+
+  const year = now.getFullYear(), m = now.getMonth(), today = dayKey(now);
+  const first = new Date(year, m, month ? 1 : now.getDate());
+  const start = first.getDate() - (first.getDay() + 6) % 7;
+  const count = month ? 42 : 7;
+  const daySet = new Set(Array.isArray(data?.days) ? data.days : []);
+
+  put("date", stale && data ? `${year} 年 ${m + 1} 月 · 缓存` : `${year} 年 ${m + 1} 月`);
+  widgetDOM.markup($("days"), Array.from("一二三四五六日", d => `<span>${d}</span>`).join("") +
+    Array.from({ length: count }, (_, i) => {
+      const date = new Date(year, m, start + i), key = dayKey(date);
+      const cls = key === today ? "today" : date.getMonth() === m ? "" : "other";
+      const dot = daySet.has(key) ? " has" : "";
+      return `<b class="${cls + dot}">${date.getDate()}</b>`;
+    }).join(""));
+
+  const items = Array.isArray(data?.items)
+    ? data.items.filter(item => item && Number.isFinite(item.start) && item.start >= nowMs - 5 * 60000)
+    : [];
+  const [next, later] = items;
+
+  $("main").hidden = month || !next;
+  let message = "";
+  if (!month && !next) {
+    if (env?.state === "permission_required") message = "请在系统设置中允许访问日历";
+    else if (env?.state === "unauthorized") message = "未授权读取日历";
+    else if (env?.state === "disabled") message = "日程日历已在应用设置中关闭";
+    else if (env?.state === "error") message = "日历暂时无法更新";
+    else if (env?.state === "empty" || !data) message = "未检测到系统日历，可在应用设置中配置订阅链接";
+    else message = "暂无后续日程";
+  }
+  $("message").hidden = !message;
+  put("message", message);
+  if (month || !next) return;
+
+  const date = new Date(next.start);
+  const min = Math.ceil((next.start - nowMs) / 60000);
+  put("at", clock(date));
+  put("event", next.title || "日程");
+  put("where", [next.place, next.minutes ? next.minutes + " 分钟" : ""].filter(Boolean).join("　"));
+  put("countdown", min <= 0 ? "现在开始" : min < 60 ? min + " 分钟后" :
+    dayKey(date) === today ? "今天" : `${date.getMonth() + 1} 月 ${date.getDate()} 日`);
+  widgetDOM.style($("countdown"), "color", min <= 15 ? "#ff896e" : "");
+  $("later").hidden = !later;
+  if (later) {
+    const after = new Date(later.start);
+    put("laterTime", (dayKey(after) === today ? "" : `${after.getMonth() + 1}/${after.getDate()} `) + clock(after));
+    put("laterName", later.title || "");
+  }
+};
+render();
+</script><script src="status.js"></script></body></html>

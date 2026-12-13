@@ -6,6 +6,7 @@
 const KB = {
   state: null, catalog: null, codeMap: null, knobs: null, view: null, layer: 0, target: null, busy: false, loading: null, error: null,
   pickerGroup: null, pickerQuery: "",
+  bindingQuery: "", bindingGroup: "全部", keyboardCollapsed: false,
   macroSel: 0, macroDraft: null, macroPick: null, recording: null,
   tdSel: 0, tdDraft: null, tdTarget: null,
 };
@@ -74,6 +75,7 @@ async function loadKeyboard(force = false) {
       KB.loading = null;
     }
     if (typeof renderTitleStatus === "function") renderTitleStatus();
+    if (typeof renderScreenActions === "function") renderScreenActions();
     return KB.state;
   })();
   return KB.loading;
@@ -81,7 +83,10 @@ async function loadKeyboard(force = false) {
 
 async function loadKnobs() {
   const d = await api("GET", "/api/knobs").catch(() => null);
-  if (d) KB.knobs = d;
+  if (d) {
+    KB.knobs = d;
+    if (typeof renderScreenActions === "function") renderScreenActions();
+  }
   return KB.knobs;
 }
 
@@ -141,13 +146,62 @@ function renderKb() {
   $("#views").scrollTop = scroll;
 }
 
+async function applyScreenPreset(restore = false) {
+  if (KB.busy || !KB.state) return;
+  const preset = KB.state.screen_preset;
+  if (!preset) return;
+  if (restore) {
+    if (!confirm("还原之前填入的 Fn 层屏幕控制预设？（手动改过的键位会被保留）")) return;
+  } else {
+    const avail = (preset.slots || []).filter(s => s.state === "available");
+    if (!avail.length) return;
+    const lines = avail.map(s => `• ${s.combo} → ${s.target_desc?.name || s.action}`);
+    if (!confirm(["将以下空闲 Fn 组合填入屏幕控制动作（不覆盖已自定义键位，可随时一键还原）：", "", ...lines].join("\n"))) return;
+  }
+  KB.busy = true;
+  renderKb();
+  try {
+    const res = await api("POST", `/api/keyboard/via/screen-preset/${restore ? "restore" : "apply"}`, {});
+    await loadKeyboard(true);
+    if (!restore && KB.state && KB.state.layers > 1) KB.layer = 1;
+    if (restore) {
+      const n = (res.restored || []).length;
+      const c = (res.conflicts || []).length;
+      toast(c ? `已还原 ${n} 个键位，保留 ${c} 个手动修改` : `已还原 ${n} 个 Fn 屏幕控制键位`);
+    } else {
+      const n = (res.applied || []).length;
+      const s = (res.skipped || []).length;
+      toast(s ? `已填入 ${n} 个空闲 Fn 键位（跳过 ${s} 个自定义键位）` : `已填入 ${n} 个 Fn 屏幕控制键位`);
+    }
+  } catch (e) {
+    toast(errMessage(e), true);
+  } finally {
+    KB.busy = false;
+    renderKb();
+  }
+}
+
 function kbTools(name) {
   const out = [];
   if (KB.state && (name === "keys" || name === "knobs")) out.push(layerBar());
   if (!KB.state) return out;
+  const preset = name === "keys" && KB.state.layers >= 2 ? KB.state.screen_preset : null;
+  if (preset && (preset.available_count > 0 || preset.can_restore)) {
+    const restore = preset.available_count === 0 && preset.can_restore;
+    const btn = el("button", "pill ghost", restore ? "还原 Fn 屏幕预设" : "填充 Fn 屏幕预设");
+    btn.type = "button";
+    btn.id = "kb-screen-preset-btn";
+    btn.disabled = KB.busy || KB.target?.kind === "swap";
+    btn.title = restore
+      ? "安全还原此前填入的 Fn 层屏幕控制预设（保留手动改动）"
+      : "把预留的屏幕控制槽位（F16–F23）填入空闲的 Fn 层组合，可随时还原";
+    btn.onclick = () => { void applyScreenPreset(restore); };
+    out.push(btn);
+  }
   const refresh = el("button", "pill ghost", "刷新");
   refresh.prepend(icon("M20 10a8 8 0 1 0-1 6M20 4v6h-6"));
   refresh.title = "重新读取键盘";
+  refresh.disabled = KB.busy;
   refresh.onclick = () => showKbView(name, true);
   out.push(refresh);
   return out;
@@ -159,11 +213,13 @@ function layerBar() {
   bar.setAttribute("aria-label", "键盘层");
   for (let l = 0; l < KB.state.layers; l++) {
     const b = el("button", `pill${l === KB.layer ? " active" : ""}`, LAYER_NAMES[l] || `第 ${l} 层`);
+    b.disabled = KB.target?.kind === "swap";
     b.setAttribute("aria-pressed", String(l === KB.layer));
     b.onclick = () => {
       if (KB.layer === l || KB.busy) return;
       KB.layer = l;
-      KB.target = null;
+      const t = KB.target;
+      KB.target = t?.kind === "key" ? { ...t, code: KB.state.keymap[l][t.row][t.col] } : null;
       renderKb();
       $(".view.active .kb-layers .active")?.focus({ preventScroll: true });
     };
@@ -365,14 +421,16 @@ function makeKeyBtn(k, code, extraCls, opts, displayLabel) {
                isSpecialCode(code) ? "special" : ""].filter(Boolean).join(" ");
   const btn = el("button", cls);
   btn.type = "button";
-  const lbl = displayLabel != null ? displayLabel : (d.label || "—");
+  const cap = physicalKey(k);
+  const lbl = opts.physical ? (k.encoder != null ? ["音量", "屏幕"][k.encoder] : cap)
+    : code === 0x5221 && cap === "Fn" ? "Fn" : displayLabel ?? (d.label || "—");
   btn.append(el("span", "k-lbl", lbl));
   const knobNote = k.encoder != null
     ? `（${k.encoder === 1 ? "屏幕" : "音量"}旋钮按下；转动在「旋钮」页设置）` : "";
-  btn.title = `${d.name || d.label || "无"}${knobNote}  [${k.row},${k.col}]`;
+  btn.title = `${cap} · ${bindingName(code)}${knobNote}`;
   btn.dataset.key = `${k.row}-${k.col}`;
   btn.dataset.binding = `${d.label} ${d.name} ${bindingName(code)}`;
-  btn.setAttribute("aria-label", bindingName(code) + knobNote);
+  btn.setAttribute("aria-label", btn.title);
   btn.setAttribute("aria-pressed", String(!!opts.selected(k)));
   btn.onclick = () => opts.onKey(k, code);
   return btn;
@@ -432,7 +490,7 @@ function board(opts) {
     const k = { row, col };
     const code = keymap[row]?.[col] ?? 0;
     const d = describe(code);
-    const glyph = MEDIA_GLYPHS[code] || d.label || "—";
+    const glyph = opts.physical ? ["«", "⏯", "»"][col === 9 ? 1 : row === 5 ? 0 : 2] : MEDIA_GLYPHS[code] || d.label || "—";
     const btn = makeKeyBtn(k, code, `neos-media ${cls}`, opts);
     btn.replaceChildren(el("span", "media-disc", glyph));
     mediaStrip.append(btn);
@@ -471,27 +529,33 @@ function board(opts) {
 
 function renderKeys() {
   const t = KB.target && KB.target.kind === "key" ? KB.target : null;
+  const swap = KB.target?.kind === "swap" ? KB.target : null;
   const stage = board({
     layer: KB.layer,
-    selected: k => t && t.row === k.row && t.col === k.col,
+    physical: !!swap,
+    selected: k => samePosition(t, k) || samePosition(swap?.first, k) || samePosition(swap?.second, k),
     onKey: (k, code) => {
       if (KB.busy) return;
+      if (swap) {
+        if (protectedBinding(code)) return toast("这个键位不能参与互换", true);
+        swap.second = samePosition(swap.first, k) ? null : { ...k, code };
+        renderKb();
+        return;
+      }
       KB.pickerQuery = "";
       KB.target = t && t.row === k.row && t.col === k.col ? null :
         { kind: "key", row: k.row, col: k.col, code, encoder: k.encoder };
       renderKb();
     },
   });
+  stage.id = "mapping-keyboard";
+  if (swap) return [stage, swapPanel(swap)];
   const parts = [stage];
   if (t) {
     const knob = t.encoder != null ? ` · ${t.encoder === 1 ? "屏幕" : "音量"}旋钮按下` : "";
     const picker = keyPicker({
-      title: LAYER_NAMES[KB.layer] + knob, current: t.code, confirm: true,
-      onClose: () => {
-        KB.target = null;
-        renderKb();
-        $(`.view.active [data-key="${t.row}-${t.col}"]`)?.focus({ preventScroll: true });
-      },
+      title: LAYER_NAMES[KB.layer] + (knob || " · " + physicalKey(t)), current: t.code, confirm: true,
+      onClose: () => returnToBindings(t),
       onPick: code => writeKey(t, code),
     });
     if (t.encoder != null) {
@@ -499,34 +563,11 @@ function renderKeys() {
       goKnob.onclick = () => showView("knobs");
       picker.querySelector(".kb-picker-head").insertBefore(goKnob, picker.querySelector(".pill.primary"));
     }
+    const related = positionBindings(t);
+    if (related.childElementCount) picker.querySelector(".kb-picker-head").after(related);
     parts.push(picker);
-  } else {
-    const legend = el("div", "kb-legend");
-    const find = el("input", "field key-find");
-    find.type = "search";
-    find.placeholder = "在当前层查找键位，如「静音」";
-    find.setAttribute("aria-label", "查找当前层已绑定的功能");
-    const result = el("span", "dim");
-    result.setAttribute("role", "status");
-    const keys = [...stage.querySelectorAll("[data-binding]")];
-    find.oninput = () => {
-      const q = find.value.trim().toLowerCase();
-      let count = 0;
-      for (const key of keys) {
-        const hit = !!q && key.dataset.binding.toLowerCase().includes(q);
-        key.classList.toggle("match", hit);
-        if (hit) count++;
-      }
-      result.textContent = q ? count ? `找到 ${count} 个键位` : "当前层没有匹配的键位" : "";
-    };
-    find.onkeydown = e => {
-      if (e.key === "Enter" && !e.isComposing) stage.querySelector(".match")?.click();
-    };
-    legend.append(find, result);
-    if (stage.querySelector(".special")) legend.append(el("span", "legend-special", "金色边框代表宏或高级键"));
-    if (stage.querySelector(".trns")) legend.append(el("span", null, "▽ 沿用下层"));
-    parts.push(legend);
   }
+  parts.push(bindingList(stage, t));
   return parts;
 }
 
@@ -539,8 +580,12 @@ async function writeKey(t, code) {
     KB.state.names[d.code] = d;
     KB.state.keymap[layer][t.row][t.col] = d.code;
     if (t.encoder != null) KB.state.encoders[layer][t.encoder].press = d.code;
+    if (typeof renderScreenActions === "function") renderScreenActions();
     toast(`已写进键盘：${nameOf(d.code)}`);
-    if (KB.target === t) KB.target = null;
+    if (KB.target === t) {
+      KB.busy = false;
+      return returnToBindings(t);
+    }
   } catch (e) { toast(errMessage(e), true); }
   KB.busy = false;
   renderKb();
@@ -905,6 +950,7 @@ async function writeKnobKey(t, enc, code) {
       const [r, c] = enc === 0 ? [6, 8] : [5, 8];
       KB.state.keymap[layer][r][c] = d.code;
     }
+    if (typeof renderScreenActions === "function") renderScreenActions();
     if (KB.knobs.config[t.knob][t.gesture].action !== "default")
       await saveKnobConfig(c => { c[t.knob][t.gesture] = { action: "default" }; }, false);
     toast(`已写进键盘：${nameOf(d.code)}`);
@@ -926,6 +972,7 @@ async function saveKnobConfig(change, announce = true) {
   change(config);
   const data = await act(() => api("PUT", "/api/knobs", { config }), announce ? "已保存" : null);
   if (data) KB.knobs = data;
+  if (typeof renderScreenActions === "function") renderScreenActions();
   renderKb();
 }
 
@@ -939,7 +986,11 @@ function kbFlashGesture(e) {
 }
 
 function kbKnobsChanged() {
-  if (KB.view === "knobs") loadKnobs().then(renderKb);
+  if (KB.view === "knobs" || S.view === "screen" || KB.knobs) {
+    loadKnobs().then(() => {
+      if (KB.view === "knobs") renderKb();
+    });
+  }
 }
 
 // --- macros --------------------------------------------------------------------------------------------
@@ -1244,6 +1295,7 @@ async function saveTapDance(n) {
     const { names, ...entry } = r;
     KB.state.tap_dances[n] = entry;
     KB.tdDraft[n] = structuredClone(entry);
+    if (typeof renderScreenActions === "function") renderScreenActions();
   }
   renderKb();
 }

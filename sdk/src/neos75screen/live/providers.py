@@ -10,6 +10,7 @@ import os
 import sys
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Iterable
 from contextlib import AbstractContextManager
 from typing import Protocol
@@ -41,17 +42,26 @@ class AudioCapture(Protocol):
 
 
 class SystemProvider:
-    """CPU, memory, system-disk usage, network throughput (psutil) and platform GPU/thermal sensors."""
+    """CPU, memory, system-disk usage, bidirectional network throughput (psutil) and platform GPU/thermal sensors."""
 
     DISK_EVERY_TICKS = 15
+    TRAFFIC_HISTORY = 60
 
-    def __init__(self, interval: float = 1.0, sensors: SystemSensors | None = None) -> None:
+    def __init__(self, interval: float = 1.0, sensors: SystemSensors | None = None,
+                 on_traffic: Callable[[dict], None] | None = None) -> None:
         import psutil
         self._psutil = psutil
         self._interval = interval
         self._sensors = sensors or (MacSystemSensors() if sys.platform == "darwin" else WindowsSystemSensors())
-        self._data = {"cpu": 0, "mem": 0, "disk": 0, "net": 0.0, "gpu": None, "temp": None,
+        self._on_traffic = on_traffic
+        self._data = {"cpu": 0, "mem": 0, "disk": 0, "net": 0.0, "net_up": 0.0, "gpu": None, "temp": None,
                       "gpu_temp_c": None, "soc_temp_c": None, "temp_source": None, "thermal_state": None}
+        self._traffic_lock = threading.Lock()
+        self._traffic_history: deque[list[float]] = deque(maxlen=self.TRAFFIC_HISTORY)
+        self._traffic_last: dict | None = None
+        self._last_net = None
+        self._last_net_mono: float | None = None
+        self._last_net_wall: float | None = None
         try:
             self._disk_root = psutil.disk_partitions()[0].mountpoint
         except Exception:  # noqa: BLE001
@@ -72,10 +82,82 @@ class SystemProvider:
     def snapshot(self) -> dict:
         return dict(self._data)
 
+    def traffic_snapshot(self) -> dict | None:
+        with self._traffic_lock:
+            if self._traffic_last is None:
+                return None
+            return {**self._traffic_last, "history": [list(row) for row in self._traffic_last["history"]]}
+
+    def _build_traffic(self, down_mb: float, up_mb: float) -> dict:
+        history = [list(row) for row in self._traffic_history]
+        return {
+            "down": round(down_mb, 2),
+            "up": round(up_mb, 2),
+            "unit": "MB/s",
+            "interval_s": self._interval,
+            "samples": len(history),
+            "peak_down": max((r[0] for r in history), default=0.0),
+            "peak_up": max((r[1] for r in history), default=0.0),
+            "history": history,
+        }
+
+    def _step_network(self, net, now_mono: float, now_wall: float) -> tuple[float, float, dict | None]:  # noqa: ANN001
+        """Compute bidirectional MB/s from one `net_io_counters()` sample without negative values or wake spikes."""
+        if net is None:
+            self._last_net = None
+            self._last_net_mono = None
+            self._last_net_wall = None
+            return 0.0, 0.0, None
+        if self._last_net is None or self._last_net_mono is None or self._last_net_wall is None:
+            self._last_net = net
+            self._last_net_mono = now_mono
+            self._last_net_wall = now_wall
+            return 0.0, 0.0, None
+
+        dt = now_mono - self._last_net_mono
+        wall_dt = now_wall - self._last_net_wall
+        if dt < 0.05:
+            return float(self._data["net"]), float(self._data["net_up"]), None
+
+        gap_limit = max(self._interval * 5.0, 10.0)
+        if dt > gap_limit or abs(wall_dt - dt) > gap_limit:
+            # Sleep/resume or long scheduler stall: re-baseline cleanly and discard pre-sleep history.
+            self._last_net, self._last_net_mono, self._last_net_wall = net, now_mono, now_wall
+            with self._traffic_lock:
+                self._traffic_history.clear()
+                payload = self._build_traffic(0.0, 0.0)
+                self._traffic_last = payload
+            return 0.0, 0.0, payload
+
+        d_recv = net.bytes_recv - self._last_net.bytes_recv
+        d_sent = net.bytes_sent - self._last_net.bytes_sent
+        self._last_net, self._last_net_mono, self._last_net_wall = net, now_mono, now_wall
+
+        if d_recv < 0 and d_sent < 0:
+            # Full interface counter reset: re-baseline without emitting a negative rate or spike.
+            with self._traffic_lock:
+                payload = self._build_traffic(0.0, 0.0)
+                self._traffic_last = payload
+            return 0.0, 0.0, payload
+
+        down_mb = max(0.0, d_recv / dt / 1e6) if d_recv >= 0 else 0.0
+        up_mb = max(0.0, d_sent / dt / 1e6) if d_sent >= 0 else 0.0
+        with self._traffic_lock:
+            self._traffic_history.append([round(down_mb, 2), round(up_mb, 2)])
+            payload = self._build_traffic(down_mb, up_mb)
+            self._traffic_last = payload
+        return round(down_mb, 1), round(up_mb, 1), payload
+
+    def _read_net_counters(self):  # noqa: ANN202
+        try:
+            return self._psutil.net_io_counters()
+        except Exception:  # noqa: BLE001
+            return None
+
     def _run(self) -> None:
         ps = self._psutil
         ps.cpu_percent(None)
-        last_net, last_t = ps.net_io_counters(), time.monotonic()
+        self._step_network(self._read_net_counters(), time.monotonic(), time.time())
         try:
             disk = round(ps.disk_usage(self._disk_root).percent)
         except OSError:
@@ -84,21 +166,20 @@ class SystemProvider:
         self._data.update(self._sensors.read())
         tick = 1
         while not self._stop.wait(self._interval):
-            now = time.monotonic()
-            net = ps.net_io_counters()
-            rate = (net.bytes_recv - last_net.bytes_recv) / max(1e-3, now - last_t) / 1e6
-            last_net, last_t = net, now
+            down, up, traffic = self._step_network(self._read_net_counters(), time.monotonic(), time.time())
             if tick % self.DISK_EVERY_TICKS == 0:
                 try:
                     disk = round(ps.disk_usage(self._disk_root).percent)
                 except OSError:
                     pass
             data = {"cpu": round(ps.cpu_percent(None)), "mem": round(ps.virtual_memory().percent),
-                    "disk": disk, "net": round(rate, 1)}
+                    "disk": disk, "net": down, "net_up": up}
             if tick % 2 == 0:
                 data.update(self._sensors.read())
             tick += 1
             self._data.update(data)
+            if traffic is not None and self._on_traffic is not None:
+                self._on_traffic(traffic)
 
 
 class MediaClock:

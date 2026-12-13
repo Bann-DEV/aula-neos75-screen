@@ -19,7 +19,7 @@ import queue
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import Future
 from pathlib import Path
 import struct
@@ -40,11 +40,43 @@ WAIT, REFRESH, WARM = 0, 1, 2  # queue priorities
 _THUMB_CACHE: OrderedDict[tuple[bytes, int], bytes] = OrderedDict()
 _THUMB_CACHE_MAX = 96
 _THUMB_LOCK = threading.Lock()
+PRIVACY_SENSITIVE_TOPICS = frozenset({"keymap", "calendar", "audio", "lyrics", "typing", "agent"})
+
+
+def sanitize_preview_data(data: dict | None, sensitive_topics: Iterable[str] = PRIVACY_SENSITIVE_TOPICS) -> dict | None:
+    """Strip privacy-sensitive live feeds so private data never leaks into disk-cached previews."""
+    if data is None or "feeds" not in data:
+        return data
+    raw_feeds = data.get("feeds")
+    if not isinstance(raw_feeds, Mapping):
+        cleaned = dict(data)
+        cleaned.pop("feeds", None)
+        return cleaned
+    sensitive = {str(t).strip().lower() for t in sensitive_topics if str(t).strip()}
+    kept: dict = {}
+    for key, value in raw_feeds.items():
+        if not isinstance(key, str):
+            continue
+        low = key.strip().lower()
+        base = low.split(":", 1)[0]
+        if low in sensitive or base in sensitive:
+            continue
+        kept[key] = value
+    cleaned = dict(data)
+    if kept:
+        cleaned["feeds"] = kept
+    else:
+        cleaned.pop("feeds", None)
+    return cleaned
 
 
 class Previewer:
-    def __init__(self, cache: Path | None = None, dirs: Sequence[Path] = (), log=print) -> None:  # noqa: ANN001
+    def __init__(self, cache: Path | None = None, dirs: Sequence[Path] = (), log=print,  # noqa: ANN001
+                 sensitive_topics: Iterable[str] | None = None) -> None:
         self.cache, self.dirs, self.log = cache, list(dirs), log
+        self._sensitive_topics: frozenset[str] = frozenset(
+            PRIVACY_SENSITIVE_TOPICS if sensitive_topics is None else sensitive_topics
+        ) | PRIVACY_SENSITIVE_TOPICS
         self._queue: queue.PriorityQueue = queue.PriorityQueue()
         self._seq = itertools.count()
         self._thread: threading.Thread | None = None
@@ -52,13 +84,23 @@ class Previewer:
         self._inflight: dict[str, Future] = {}
         self._prune()
 
+    def set_sensitive_topics(self, topics: Iterable[str]) -> None:
+        with self._lock:
+            self._sensitive_topics = PRIVACY_SENSITIVE_TOPICS | {str(t).strip().lower() for t in topics if str(t).strip()}
+
+    def _safe_data(self, data: dict | None) -> dict | None:
+        with self._lock:
+            sensitive = self._sensitive_topics
+        return sanitize_preview_data(data, sensitive)
+
     # --- public -------------------------------------------------------------------------------------
 
     def render(self, entry: str, label: str | None = "Page 7", data: dict | None = None,
                timeout: float = 60.0, fresh: bool = False) -> bytes:
         """PNG bytes of `entry`; raises ValueError for an unknown widget, RuntimeError if rendering failed."""
         widget = library.resolve([entry], self.dirs)[0]
-        key = self._key(widget, label, data)
+        safe_data = self._safe_data(data)
+        key = self._key(widget, label, safe_data)
         path = self.cache / f"{key}.png" if self.cache else None
         if path is not None and not fresh:
             try:
@@ -67,7 +109,7 @@ class Previewer:
                 png = None
             if png:
                 if age > REFRESH_S:
-                    self._submit(widget, label, data, key, REFRESH)   # the next request gets a current one
+                    self._submit(widget, label, safe_data, key, REFRESH)   # the next request gets a current one
                 return png
         # Native fast-path for local raster `neos_media` files: instant first-frame preview without Chrome.
         if (src_path := media_source.resolve_local_src(widget)) is not None:
@@ -85,22 +127,31 @@ class Previewer:
                     except OSError as exc:
                         self.log(f"preview cache: {exc}")
                 return png
-        return self._submit(widget, label, data, key, WAIT).result(timeout)
+        return self._submit(widget, label, safe_data, key, WAIT).result(timeout)
 
     def warm(self, items: Iterable[tuple[str, str | None]], data: dict | None = None) -> int:
         """Render (entry, label) pairs that have no cached render yet, after anything waited on.
         Returns how many were queued."""
+        safe_data = self._safe_data(data)
         queued = 0
         for entry, label in items:
             try:
                 widget = library.resolve([entry], self.dirs)[0]
             except ValueError:
                 continue
-            key = self._key(widget, label, data)
+            key = self._key(widget, label, safe_data)
             if self.cache is None or not (self.cache / f"{key}.png").is_file():
-                self._submit(widget, label, data, key, WARM)
+                self._submit(widget, label, safe_data, key, WARM)
                 queued += 1
         return queued
+
+    def invalidate(self) -> None:
+        """Drop on-disk cached previews (e.g. after feed authorization or shared assets change)."""
+        if self.cache is None or not self.cache.is_dir():
+            return
+        for f in self.cache.glob("*.png"):
+            with contextlib.suppress(OSError):
+                f.unlink()
 
     def close(self) -> None:
         if self._thread is not None:
@@ -154,6 +205,7 @@ class Previewer:
                 pass
 
     def _key(self, widget: library.Widget, label: str | None, data: dict | None) -> str:
+        safe_data = self._safe_data(data)
         stamps = [f"{p}:{p.stat().st_mtime_ns}" for p in [widget.path, *SHARED] if p.exists()]
         if widget.query:
             src = dict(parse_qsl(widget.query, keep_blank_values=True)).get("src", "").strip()
@@ -163,7 +215,7 @@ class Previewer:
                     stamps.append(f"src:{st.st_mtime_ns}:{st.st_size}")
                 except OSError:
                     pass
-        raw = "|".join([widget.name, str(widget.path), label or "", repr(sorted((data or {}).items())), *stamps])
+        raw = "|".join([widget.name, str(widget.path), label or "", repr(sorted((safe_data or {}).items())), *stamps])
         return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:20]
 
     def _ensure_thread(self) -> None:
@@ -223,7 +275,8 @@ class Previewer:
         try:
             webamp = widget.stem == "hifi_player"
             page.goto(widget.url, timeout=20 if webamp else 5, allow_pending=not webamp)
-            update = {"now": time.time() * 1000, **(data or {})}
+            safe_data = sanitize_preview_data(data)
+            update = {"now": time.time() * 1000, **(safe_data or {})}
             if label:
                 update["page_label"] = label
             render.update_widget(page, update)

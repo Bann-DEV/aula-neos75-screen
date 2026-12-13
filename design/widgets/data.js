@@ -23,13 +23,14 @@ function pageOptions(values) {
 const SAMPLE_ARTWORK = new URL("coastlines.jpg", document.currentScript.src).href;
 const _initialArt = Q.get("artwork") === "none" ? "" : (Q.get("artwork") || SAMPLE_ARTWORK);
 const DATA = {
-  frame: null,  // live page time and explicitly mapped knob gestures, valid for this update only
+  frame: null,  // live page time, knob gestures and page actions, valid for this update only
   time: Q.get("time") || "10:42:18",
   weekday: Q.get("weekday") || "Saturday", day: Q.get("day") || "07", month: Q.get("month") || "November",
   year: Q.get("year") || "2026",
   next: Q.get("next") || "Design review", nextAt: Q.get("nextAt") || "11:30 · in 48 min",
   cpu: +(Q.get("cpu") || 37), gpu: +(Q.get("gpu") || 52), mem: +(Q.get("mem") || 61),
-  temp_source: Q.get("temp_source") || "gpu", temp: +(Q.get("temp") || 58), disk: +(Q.get("disk") || 34), net: +(Q.get("net") || 12.4),
+  temp_source: Q.get("temp_source") || "gpu", temp: +(Q.get("temp") || 58), disk: +(Q.get("disk") || 34),
+  net: +(Q.get("net") || 12.4), net_up: +(Q.get("net_up") || 3.2),
   title: Q.get("title") || "Aerial Cartography", artist: Q.get("artist") || "Low Tide Orchestra",
   album: Q.get("album") || "Coastlines", pos: +(Q.get("pos") || 134), dur: +(Q.get("dur") || 338),
   playing: true, has_media: true,
@@ -127,9 +128,30 @@ window.neos75SetOptions = async opts => {
   if (window.render) await window.render();
   await _flushPendingImages();
 };
+function widgetFeed(name) {
+  const row = DATA.feeds && DATA.feeds[name];
+  if (!row || typeof row !== "object") return null;
+  return row.state === "ready" ? (row.value ?? null) : null;
+}
 window.neos75Update = async d => {
+  const hasFeeds = !!d && Object.hasOwn(d, "feeds");
+  const prevFeeds = DATA.feeds && typeof DATA.feeds === "object" && !Array.isArray(DATA.feeds) ? DATA.feeds : null;
   Object.assign(DATA, d);
-  DATA.frame = d.frame ?? null;
+  if (hasFeeds) {
+    const incoming = d.feeds;
+    if (incoming === null) {
+      DATA.feeds = {};
+    } else if (incoming && typeof incoming === "object" && !Array.isArray(incoming)) {
+      const merged = d.feeds_reset || !prevFeeds ? {} : { ...prevFeeds };
+      for (const [topic, entry] of Object.entries(incoming)) {
+        if (entry === null) delete merged[topic];
+        else merged[topic] = entry;
+      }
+      DATA.feeds = merged;
+    }
+  }
+  delete DATA.feeds_reset;
+  DATA.frame = d?.frame ?? null;
   if (!DATA.has_media) {
     Object.assign(DATA, {playing: false, artist: "", title: "", album: "", app: "", pos: 0, dur: 0,
                          artwork: "", artwork_id: "", artwork_color: ""});

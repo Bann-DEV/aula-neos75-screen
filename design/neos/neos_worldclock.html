@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="neos75:title" content="世界时钟">
+<meta name="neos75:description" content="并排对照两地或四地的当地时间与昼夜。">
+<meta name="neos75:category" content="clock">
+<meta name="neos75:credits" content='[{"label":"灵感来源","text":"致谢社区用户 coolmanman"}]'>
+<meta name="neos75:options" content='[
+  {"key":"zones","type":"text","label":"时区（逗号分隔，可写 城市=时区）","default":"Asia/Hong_Kong,Asia/Tokyo,Europe/London,America/Los_Angeles"},
+  {"key":"layout","type":"select","label":"布局","quick":true,"default":"grid4","choices":[["grid4","四城"],["dual","双城"]]},
+  {"key":"h12","type":"bool","label":"12 小时制","on":"1","off":"","default":false}
+]'>
+<link rel="stylesheet" href="neos.css">
+<style>
+body { font-variant-numeric: tabular-nums; }
+#local { position: absolute; top: 19px; right: 24px; color: #babec4; font-size: 16px; line-height: 26px; }
+#cities { position: absolute; inset: 60px 24px 16px; display: grid; grid-auto-rows: 1fr; }
+.city { display: grid; grid-template-columns: 40px 118px 125px 1fr; align-items: center; border-top: 1px solid #323337; }
+svg { width: 27px; height: 27px; color: #ffc564; }
+.night svg { color: #aabfff; }
+.night .sun, .city:not(.night) .moon, .bad svg, .bad .ribbon { visibility: hidden; }
+.name { font-size: 20px; line-height: 27px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: 8px; }
+.delta { font-size: 14px; height: 20px; color: #a8acb4; }
+time { text-align: right; font-weight: 320; font-size: 43px; letter-spacing: -.02em; line-height: 1.1; }
+.half { display: block; text-align: right; font-size: 13px; letter-spacing: .05em; color: #bbc0c7; }
+.ribbon { position: relative; display: flex; align-items: center; gap: 3px; height: 24px; }
+.ribbon i { width: 2px; height: 8px; background: #4a5163; border-radius: 1px; }
+.ribbon i:nth-child(n+7):nth-child(-n+18) { height: 13px; background: #a18d6f; }
+.ribbon i:nth-child(6n+1) { height: 19px; }
+.ribbon b { position: absolute; width: 4px; height: 26px; border-radius: 2px; background: #ffc564;
+  box-shadow: 0 0 0 2px black; }
+.night .ribbon b { background: #aabfff; }
+.dual .city { position: relative; grid-template-columns: 42px 162px 1fr; padding-bottom: 27px; }
+.dual .name { font-size: 25px; line-height: 36px; }
+.dual .delta { font-size: 16px; }
+.dual time { font-size: 71px; }
+.dual .ribbon { position: absolute; bottom: 10px; left: 0; right: 0; justify-content: space-between; }
+.dual .ribbon i { width: 12px; height: 4px; }
+.dual .ribbon b { height: 18px; }
+</style></head>
+<body data-status="off" data-live-options data-max-fps="2">
+<div id="local"></div>
+<main id="cities"></main>
+<template id="row">
+  <div class="city">
+    <svg viewBox="0 0 28 28" fill="currentColor">
+      <g class="sun"><circle cx="14" cy="14" r="7"/>
+        <path d="M14 1v2m0 22v2M1 14h2m22 0h2M5 5l1.5 1.5m15 15L23 23M5 23l1.5-1.5m15-15L23 5"
+          fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></g>
+      <path class="moon" d="M12 2A12 12 0 1 0 26 16A10 10 0 0 1 12 2M21 2l1.6 4.4L27 8l-4.4 1.6L21 14l-1.6-4.4L15 8l4.4-1.6Z"/>
+    </svg>
+    <div><div class="name"></div><div class="delta"></div></div>
+    <div class="ribbon"></div>
+    <div><time style="display:block"></time><span class="half"></span></div>
+  </div>
+</template>
+<script src="../widgets/data.js"></script>
+<script>
+const names = {
+  Hong_Kong: "香港", Tokyo: "东京", London: "伦敦", Los_Angeles: "洛杉矶", New_York: "纽约",
+  Shanghai: "上海", Taipei: "台北", Singapore: "新加坡", Seoul: "首尔", Sydney: "悉尼", Paris: "巴黎",
+  Berlin: "柏林", Dubai: "迪拜", Kolkata: "加尔各答", Chicago: "芝加哥", Toronto: "多伦多",
+};
+const defaults = "Asia/Hong_Kong,Asia/Tokyo,Europe/London,America/Los_Angeles";
+const pad = n => String(n).padStart(2, "0");
+const list = document.getElementById("cities");
+let last, rows;
+
+function city(entry) {
+  const split = entry.indexOf("=");
+  const zone = entry.slice(split + 1).trim();
+  const id = zone.split("/").pop();
+  const label = split < 0 ? "" : entry.slice(0, split).trim();
+  const node = document.getElementById("row").content.firstElementChild.cloneNode(true);
+  node.querySelector(".name").textContent = label || names[id] || id.replaceAll("_", " ") || "未设置";
+  node.querySelector(".ribbon").innerHTML = "<i></i>".repeat(24) + "<b></b>";
+  list.appendChild(node);
+  try {
+    const fmt = new Intl.DateTimeFormat("en-GB", {timeZone: zone, hourCycle: "h23", year: "numeric",
+      month: "numeric", day: "numeric", hour: "numeric", minute: "numeric"});
+    return {node, fmt};
+  } catch {
+    node.classList.add("bad");
+    node.querySelector(".delta").textContent = "时区无效";
+    node.querySelector("time").textContent = "—";
+    return {};
+  }
+}
+
+window.render = () => {
+  const now = new Date(DATA.now ?? Date.now());
+  const zones = DATA.options.zones?.trim() || defaults;
+  const dual = DATA.options.layout === "dual";
+  const h12 = DATA.options.h12 === "1";
+  const key = [zones, dual, h12, Math.floor(now.getTime() / 60000)].join();
+  if (last === key) return;
+  const setup = zones + ":" + dual;
+  if (list.dataset.setup !== setup) {
+    list.replaceChildren();
+    const items = zones.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+    const selected = (items.length ? items : defaults.split(",")).slice(0, dual ? 2 : 4);
+    list.classList.toggle("dual", selected.length <= 2);
+    rows = selected.map(city);
+    list.dataset.setup = setup;
+  }
+  last = key;
+  const h = now.getHours(), m = now.getMinutes();
+  const base = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  widgetDOM.text(document.getElementById("local"), `${now.getMonth() + 1}月${now.getDate()}日　本地 ${pad(h)}:${pad(m)}`);
+  for (const {node, fmt} of rows) {
+    if (!fmt) continue;
+    const {year, month, day, hour, minute} = Object.fromEntries(fmt.formatToParts(now).map(p => [p.type, +p.value]));
+    const days = (Date.UTC(year, month - 1, day) - base) / 86400000;
+    const diff = days * 1440 + (hour - h) * 60 + minute - m;
+    const sign = diff < 0 ? "−" : "+";
+    const offset = diff ? sign + Math.floor(Math.abs(diff) / 60) +
+      (diff % 60 ? ":" + pad(Math.abs(diff) % 60) : "h") : "无时差";
+    const date = ["前天", "昨天", "", "明天", "后天"][days + 2];
+    node.classList.toggle("night", hour < 6 || hour >= 18);
+    widgetDOM.text(node.querySelector(".delta"), [date, offset].filter(Boolean).join("  "));
+    widgetDOM.text(node.querySelector("time"), pad(h12 ? hour % 12 || 12 : hour) + ":" + pad(minute));
+    widgetDOM.text(node.querySelector(".half"), h12 ? (hour < 12 ? "AM" : "PM") : "");
+    widgetDOM.style(node.querySelector("b"), "left", `calc(${(hour + minute / 60) / 24 * 100}% - 2px)`);
+  }
+};
+render();
+</script>
+<script src="status.js"></script></body></html>

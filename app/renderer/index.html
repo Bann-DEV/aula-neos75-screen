@@ -69,8 +69,11 @@
     </div>
     <!-- keyboard views share one head: title, layer, link -->
     <section class="view kb-view" data-view="keys">
-      <div class="view-head"><div><h2>按键映射</h2><p class="dim">选择键位，再为它指定按键或快捷键。</p></div>
-        <div class="view-tools" data-kb-tools></div></div>
+      <div class="view-head"><div><h2>按键映射</h2><p class="dim">点按键修改功能，或在下方查找功能并交换键位。</p></div>
+        <div class="view-tools">
+          <button class="pill ghost" id="manual-open" title="在浏览器中打开狼蛛官方说明书 PDF"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></svg>说明书 ↗</button>
+          <div class="view-tools" data-kb-tools></div>
+        </div></div>
       <div class="kb-body" data-kb-body></div>
     </section>
     <section class="view kb-view" data-view="knobs">
@@ -135,7 +138,8 @@
               <button class="pill round" data-knob="1" title="顺时针转动屏幕旋钮" aria-label="下一页"><svg viewBox="0 0 24 24"><path d="m10 6 6 6-6 6"/></svg></button>
             </div>
           </div>
-          <div class="screen-variants hidden" id="screen-variants" role="group" aria-label="当前页样式"></div>
+          <div class="screen-actions hidden" id="screen-actions" role="group" aria-label="当前页面控制"></div>
+          <form class="screen-options hidden" id="screen-options" autocomplete="off" aria-label="当前页面选项"></form>
           <details class="screen-details">
             <summary>运行详情</summary>
             <dl class="facts">
@@ -158,17 +162,24 @@
         </section>
       </div>
       <section class="library-section" id="library-section" aria-labelledby="library-title">
-        <div class="section-head">
-          <h3 id="library-title">页面库</h3>
-          <div class="filters" id="filters" role="group" aria-label="页面来源">
-            <button class="pill active" data-filter="all" aria-pressed="true">全部</button>
-            <button class="pill" data-filter="neos" aria-pressed="false">Néos</button>
-            <button class="pill" data-filter="custom" aria-pressed="false">我的页面</button>
-            <button class="pill" data-filter="classic" aria-pressed="false">经典</button>
+        <div class="library-sticky">
+          <div class="library-head">
+            <div class="library-bar">
+              <h3 id="library-title">页面库</h3>
+              <input class="field search" type="search" id="library-search" aria-label="搜索页面" placeholder="搜索页面">
+              <button type="button" class="pill ghost" id="btn-agent-prompt" title="复制包含本机路径与接口的提示词，交给 AI 智能体编写页面">复制 AI 提示词</button>
+              <button type="button" class="pill" id="btn-import-html">导入 HTML</button>
+            </div>
+            <div class="filters" id="filters" role="group" aria-label="页面分类">
+              <button type="button" class="pill active" data-filter="all" aria-pressed="true">全部</button>
+              <button type="button" class="pill" data-filter="music" aria-pressed="false">音乐音频</button>
+              <button type="button" class="pill" data-filter="clock" aria-pressed="false">时钟天气</button>
+              <button type="button" class="pill" data-filter="system" aria-pressed="false">系统与键盘</button>
+              <button type="button" class="pill" data-filter="focus" aria-pressed="false">效率状态</button>
+              <button type="button" class="pill" data-filter="media" aria-pressed="false">图片视频</button>
+              <button type="button" class="pill" data-filter="custom" aria-pressed="false">我的页面</button>
+            </div>
           </div>
-          <input class="field search" type="search" id="library-search" aria-label="搜索页面" placeholder="搜索页面">
-          <button type="button" class="pill ghost" id="btn-agent-prompt" title="复制包含本机路径与接口的提示词，交给 AI 智能体编写页面">复制 AI 提示词</button>
-          <button type="button" class="pill" id="btn-import-html">导入 HTML</button>
         </div>
         <div class="library" id="library"></div>
       </section>
@@ -278,8 +289,9 @@
       <div class="view-head"><h2>应用设置</h2></div>
       <div class="settings-nav" id="settings-nav" role="group" aria-label="设置分类">
         <button data-settings="general" aria-controls="s-general" aria-pressed="true">外观与通用</button>
+        <button data-settings="capabilities" aria-controls="s-capabilities" aria-pressed="false">页面数据源</button>
         <button data-settings="permissions" aria-controls="s-mac-panel" aria-pressed="false">系统权限</button>
-        <button data-settings="updates" aria-controls="s-updates" aria-pressed="false">软件更新</button>
+        <button data-settings="updates" aria-controls="s-updates" aria-pressed="false">更新与关于</button>
         <button data-settings="advanced" aria-controls="s-advanced" aria-pressed="false">高级</button>
       </div>
       <div class="settings-stack">
@@ -296,6 +308,106 @@
             <label class="switch"><input type="checkbox" id="s-hide-dock" role="switch" aria-describedby="s-hide-dock-desc" checked><i></i></label></div>
           <div class="setting"><div><label for="s-run" class="setting-label">启动后自动开始显示</label><div class="dim">关闭后需在「屏幕页面」手动开启</div></div>
             <label class="switch"><input type="checkbox" id="s-run"><i></i></label></div>
+        </section>
+
+        <section class="panel narrow-panel" id="s-capabilities" aria-label="页面数据源" hidden>
+          <div class="setting col cap-section" data-cap="weather">
+            <div class="cap-head">
+              <div>
+                <div class="cap-title"><span>逐时天气</span><span class="chip hidden" id="cap-weather-state"></span></div>
+                <div class="dim">按默认城市拉取实况与逐小时温度，不会自动获取定位。</div>
+              </div>
+              <button type="button" class="pill ghost" id="cap-weather-refresh">立即刷新</button>
+            </div>
+            <div class="cap-row">
+              <label class="visually-hidden" for="cap-weather-city">默认城市</label>
+              <input class="field" type="text" id="cap-weather-city" placeholder="默认城市，如 香港、上海、Tokyo" autocomplete="off" spellcheck="false">
+              <button type="button" class="pill" id="cap-weather-save">保存</button>
+            </div>
+          </div>
+
+          <div class="setting col cap-section" data-cap="calendar">
+            <div class="cap-head">
+              <div>
+                <div class="cap-title"><span>日程日历</span><span class="chip hidden" id="cap-calendar-state"></span></div>
+                <div class="dim" id="cap-calendar-desc">优先读取本机系统日历，无需手动导出；也可补充订阅链接。</div>
+              </div>
+              <button type="button" class="pill ghost" id="cap-calendar-refresh">立即刷新</button>
+            </div>
+            <div class="cap-inline">
+              <span class="cap-lbl" id="cap-calendar-source-lbl">日历来源</span>
+              <div class="seg" id="cap-calendar-source" role="radiogroup" aria-labelledby="cap-calendar-source-lbl">
+                <button type="button" class="pill active" data-source="auto" role="radio" aria-checked="true">自动（系统日历优先）</button>
+                <button type="button" class="pill" data-source="system" role="radio" aria-checked="false">仅系统日历</button>
+                <button type="button" class="pill" data-source="ics" role="radio" aria-checked="false">仅订阅链接</button>
+              </div>
+            </div>
+            <div class="cap-sub" id="cap-calendar-ics-box">
+              <div class="cap-row">
+                <label class="visually-hidden" for="cap-calendar-url">日历订阅链接（ICS URL）</label>
+                <input class="field" type="url" id="cap-calendar-url" placeholder="可选：ICS 订阅链接（Google / iCloud / Outlook / 飞书 / 钉钉）" autocomplete="off" spellcheck="false">
+                <button type="button" class="pill" id="cap-calendar-url-save">保存</button>
+              </div>
+              <details class="cap-fold" id="cap-calendar-local-fold">
+                <summary>使用本地 .ics 文件</summary>
+                <div class="file-row">
+                  <label class="visually-hidden" for="cap-calendar-path">本地 .ics 文件路径</label>
+                  <input class="field" type="text" id="cap-calendar-path" placeholder="选择本地 .ics 文件" autocomplete="off" spellcheck="false">
+                  <button type="button" class="pill" id="cap-calendar-pick">选择…</button>
+                  <button type="button" class="pill ghost hidden" id="cap-calendar-path-clear">清除</button>
+                </div>
+              </details>
+            </div>
+          </div>
+
+          <div class="setting col cap-section" data-cap="lyrics">
+            <div class="cap-head">
+              <div>
+                <div class="cap-title"><span>同步歌词</span><span class="chip hidden" id="cap-lyrics-state"></span></div>
+                <div class="dim">优先读取本地 .lrc 歌词目录，找不到时可按曲目联网查词。</div>
+              </div>
+              <div class="cap-inline-switch">
+                <label class="cap-switch-lbl" for="cap-lyrics-online">允许联网查词</label>
+                <label class="switch"><input type="checkbox" id="cap-lyrics-online" role="switch" checked><i></i></label>
+              </div>
+            </div>
+            <div class="file-row">
+              <label class="visually-hidden" for="cap-lyrics-dir">本地 .lrc 文件夹</label>
+              <input class="field" type="text" id="cap-lyrics-dir" placeholder="可选：本地 .lrc 歌词文件夹" autocomplete="off" spellcheck="false">
+              <button type="button" class="pill" id="cap-lyrics-pick">选择文件夹…</button>
+              <button type="button" class="pill ghost hidden" id="cap-lyrics-clear">清除</button>
+            </div>
+          </div>
+
+          <div class="setting col cap-section" data-cap="media_history">
+            <div class="cap-head">
+              <div>
+                <div class="cap-title"><label for="cap-history-enabled" class="setting-label">播放历史</label><span class="chip hidden" id="cap-history-state"></span></div>
+                <div class="dim">记录最近播放的曲目与封面，供封面流等页面跨页与重启后保留。</div>
+              </div>
+              <label class="switch"><input type="checkbox" id="cap-history-enabled" role="switch" checked><i></i></label>
+            </div>
+            <div class="cap-inline">
+              <div class="cap-inline-group">
+                <span class="cap-lbl" id="cap-history-ttl-lbl">保留时长</span>
+                <div class="seg" id="cap-history-ttl" role="radiogroup" aria-labelledby="cap-history-ttl-lbl">
+                  <button type="button" class="pill" data-ttl="24" role="radio" aria-checked="false">24 小时</button>
+                  <button type="button" class="pill active" data-ttl="168" role="radio" aria-checked="true">7 天</button>
+                  <button type="button" class="pill" data-ttl="720" role="radio" aria-checked="false">30 天</button>
+                  <button type="button" class="pill" data-ttl="0" role="radio" aria-checked="false">永久</button>
+                </div>
+              </div>
+              <button type="button" class="pill ghost" id="cap-history-clear" disabled>清空历史</button>
+            </div>
+          </div>
+
+          <div class="setting cap-section" data-cap="typing">
+            <div>
+              <div class="cap-title"><label for="cap-typing-enabled" class="setting-label">打字节奏统计</label><span class="chip hidden" id="cap-typing-state"></span></div>
+              <div class="dim">默认关闭。仅统计敲击频次，绝不记录键值或字符内容。</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="cap-typing-enabled" role="switch"><i></i></label>
+          </div>
         </section>
 
         <section class="panel narrow-panel" id="s-updates" hidden>
@@ -350,6 +462,32 @@
               <button type="button" class="pill" data-source="github" role="radio" aria-checked="false">GitHub</button>
             </div>
           </div>
+          <details class="settings-advanced credits-fold" id="s-credits">
+            <summary>致谢与灵感来源</summary>
+            <div class="credits-body">
+              <div class="credits-group">
+                <h3>社区与视觉致谢</h3>
+                <ul class="credits-list" role="list">
+                  <li><span class="credit-role">原版视觉</span><span><strong>设计师 MSH</strong> · AULA Neos75 官方原版屏幕视觉素材（时钟、系统监控、正在播放、Hi-Fi 表盘 / 电平表 / 播放器、数码管与图片装饰条等页面底图）</span></li>
+                  <li><span class="credit-role">灵感来源</span><span><strong>社区用户 coolmanman</strong> · 专注计时、立体声电平、世界时钟、状态灯牌、双向网速、任务与额度、逐时天气、日程、会议状态、键位速查、随歌、打字节奏及沉浸封面「封面流」样式的页面创意</span></li>
+                </ul>
+              </div>
+              <div class="credits-group">
+                <h3>开源作品改编（MIT）</h3>
+                <ul class="credits-list" role="list">
+                  <li><span class="credit-role">磁带</span><button type="button" class="credit-link" data-external-url="https://codepen.io/tomhazledine/pen/RwxeVw">Tom Hazledine《CSS Cassette》（CodePen · MIT）<span class="d-credit-ext" aria-hidden="true">↗</span></button></li>
+                  <li><span class="credit-role">表盘</span><button type="button" class="credit-link" data-external-url="https://codepen.io/paulnoble/pen/gbPGMZZ">Paul Noble《CSS Clock》（CodePen · MIT）<span class="d-credit-ext" aria-hidden="true">↗</span></button></li>
+                  <li><span class="credit-role">电平表</span><button type="button" class="credit-link" data-external-url="https://codepen.io/offeringofpie/pen/ogveLjq">J Lopes《Skeuomorphic boombox》（CodePen · MIT）<span class="d-credit-ext" aria-hidden="true">↗</span></button></li>
+                  <li><span class="credit-role">辉光管</span><button type="button" class="credit-link" data-external-url="https://github.com/rajtilak-2020/nixie-tube-clock">K Rajtilak《nixie-tube-clock》（GitHub · MIT）<span class="d-credit-ext" aria-hidden="true">↗</span></button></li>
+                  <li><span class="credit-role">Webamp</span><button type="button" class="credit-link" data-external-url="https://github.com/captbaritone/webamp">Jordan Eldredge 等《Webamp》（GitHub · MIT）<span class="d-credit-ext" aria-hidden="true">↗</span></button></li>
+                </ul>
+              </div>
+              <p class="credits-note dim">
+                独立社区开源项目（GPL-3.0-only），与 AULA（狼蛛）无隶属关系。完整第三方素材与字体许可见
+                <button type="button" class="credit-link inline" data-external-url="https://github.com/Tsukumi233/aula-neos75-screen/blob/main/design/SOURCES.md">design/SOURCES.md<span class="d-credit-ext" aria-hidden="true">↗</span></button>
+              </p>
+            </div>
+          </details>
         </section>
 
         <section class="panel narrow-panel mac-panel hidden" id="s-mac-panel" aria-labelledby="s-mac-title" hidden>
@@ -440,6 +578,7 @@
     <div class="crop-hint dim" id="d-crop-hint">拖动画面调整位置，滚轮缩放，双击重置</div>
   </div>
   <p class="dim" id="d-desc"></p>
+  <ul class="d-credits hidden" id="d-credits" role="list" aria-label="灵感来源与致谢"></ul>
   <div class="drawer-variants hidden" id="d-variants"></div>
   <form class="options" id="d-options" autocomplete="off"></form>
   <details class="screen-details" id="d-details">
@@ -558,6 +697,7 @@
 <div class="toast hidden" id="toast" role="status"></div>
 <script src="troubleshoot.js"></script>
 <script src="keyboard.js"></script>
+<script src="bindings.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

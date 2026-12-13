@@ -9,6 +9,7 @@ import subprocess
 import threading
 
 from . import knobpress
+from .live.actions import SCREEN_ACTION_IDS, SCREEN_ACTIONS_BY_ID, SCREEN_ACTIONS_BY_SHORT_ID
 from .live.platform_mac import helper_path
 
 
@@ -145,9 +146,11 @@ class MacInputSender:
 class MacKnobInputHook:
     def __init__(self, on_event, screen_press=True, block_screen_press=True, volume_turns=False,
                  volume_press=False, devices=knobpress.DEFAULT_DEVICES, tap_ms=knobpress.DEFAULT_TAP_MS,
-                 releases=False, *, via_keys=None, suppress_media=False, on_error=None):
+                 releases=False, *, via_keys=None, suppress_media=False, on_error=None,
+                 screen_actions=None, on_trigger=None):
         self._event = on_event
         self._error = on_error or (lambda code, message: None)
+        self._trigger = on_trigger
         self._releases = releases
         self._args = ["--devices", ",".join(f"{vid:04x}:{pid:04x}" for vid, pid in devices), "--tap-ms", str(tap_ms)]
         via_keys = via_keys or {}
@@ -157,6 +160,18 @@ class MacKnobInputHook:
         self._args.extend(flag for flag, enabled in flags if enabled)
         if via_keys:
             self._args.extend(["--via-map", ",".join(f"{k}:{v}" for k, v in via_keys.items())])
+        used_via = {str(v).lower() for v in via_keys.values()}
+        clean_actions: list[str] = []
+        for item in screen_actions or ():
+            if not isinstance(item, str):
+                continue
+            token = item.strip().lower()
+            action = SCREEN_ACTIONS_BY_SHORT_ID.get(token) or SCREEN_ACTIONS_BY_ID.get(token)
+            if action is None or action.f_key.lower() in used_via or action.short_id in clean_actions:
+                continue
+            clean_actions.append(action.short_id)
+        if clean_actions:
+            self._args.extend(["--screen-actions", ",".join(clean_actions)])
         self.ready = None
         self._proc = self._thread = None
         self._stopping = threading.Event()
@@ -197,6 +212,10 @@ class MacKnobInputHook:
                     knob, value = row["knob"], row["value"]
                     if knob in ("volume", "screen") and value in (-1, 0, 1, 2) and (self._releases or value != 2):
                         self._event(knob, value)
+                elif row["type"] == "trigger" and self.ready:
+                    trigger = row.get("trigger")
+                    if isinstance(trigger, str) and trigger in SCREEN_ACTION_IDS and self._trigger is not None:
+                        self._trigger(trigger)
             raise KnobError("helper_exited", "旋钮监听已退出")
         except (OSError, ValueError, KeyError, TypeError) as exc:
             if not self._stopping.is_set():

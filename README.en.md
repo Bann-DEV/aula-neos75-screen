@@ -36,7 +36,7 @@ Installers:
   xattr -cr /Applications/Neos75Screen.app
   ```
 
-> **Auto-Update**: Prefers GitHub by default and automatically falls back to `keyboard.hotaron.top` when GitHub is unreachable. Update source and Beta channel are configurable in **Settings → Software Update**.
+> **Auto-Update**: Prefers GitHub by default and automatically falls back to `keyboard.hotaron.top` when GitHub is unreachable. Update source and Beta channel are configurable in **Settings → Updates & About**.
 
 ### 2. Plug In & Configure Keyboard (No Firmware Change)
 
@@ -80,12 +80,14 @@ By default, the screen knob cycles through these pages after the six stock pages
 | Page 7 | Cassette `neos_cassette` | The stripe and reels pick up colors from the album cover |
 | Page 8 | Hi-Fi Player `neos_hifi_player` | Album art and a live 24-band audio spectrum |
 | Page 9 | Now Playing `neos_player` | A record spins partly outside its sleeve during playback, with the keyboard status bar visible |
-| Page 10 | Immersive Cover `neos_cover` | A large centered sleeve against a background tinted by the artwork |
+| Page 10 | Immersive Cover `neos_cover` | Cover Flow showing current and recent sleeves against a background tinted by the artwork |
 | Page 11 | Hi-Fi Meters `neos_hifi_meters` | Analog CPU and GPU meters and four system faders |
 
 Music pages show system artwork first and replace it when a sharper copy is available. For NetEase Cloud Music, macOS matches the thumbnail against the player's local cache. Windows reads the album image URL from the player log and requests the cover from NetEase over HTTPS. The system cover stays visible if the lookup fails.
 
 The library also includes an analog dial (`neos_hifi_clock`), a digital clock (`neos_nixie`), the stock-style clock and system monitor (`neos_clock`, `neos_system`), and a local image, GIF and video player (`neos_media`).
+
+[Focus timer, stereo peak meters, world clock and a status sign](design/neos/README.md) are optional. Immersive Cover also offers a centered sleeve and turntable view. The default rotation stays the same.
 
 By streaming only changed 16×16 tiles with an in-RAM page cache, small animations reach **~47 FPS**, 24-band audio spectrum **~13–17 FPS**, and page switching takes **~5 ms**.
 
@@ -175,6 +177,14 @@ npm --prefix app run fake                   # simulated devices
 sdk/.venv/bin/python tools/ci_check.py      # local CI & tests
 sdk/.venv/bin/python tools/build_app.py --prebuilt-dir /path/to/prebuilt
 ```
+
+---
+
+## Acknowledgments & Inspiration
+
+- **Designer MSH**: Thanks for the original AULA Neos75 stock screen artwork used as the visual foundation for `neos_clock`, `neos_system`, `neos_player`, `neos_hifi_clock`, `neos_hifi_meters`, `neos_hifi_player`, `neos_nixie`, `neos_media`, and `neos_photo`.
+- **Community Member coolmanman**: Thanks for inspiring the extended screen pages (Focus Timer, Stereo Peak Meters, World Clock, Status Sign, Network Scope, Agent Tasks & Quota, Weather, Calendar, Meeting Status, Keymap Reference, Synced Lyrics, Typing Pace) and the Cover Flow view for Immersive Cover.
+- **Open-Source Authors (MIT)**: [Tom Hazledine](https://codepen.io/tomhazledine/pen/RwxeVw) (CSS Cassette), [Paul Noble](https://codepen.io/paulnoble/pen/gbPGMZZ) (CSS Clock), [J Lopes](https://codepen.io/offeringofpie/pen/ogveLjq) (Skeuomorphic boombox), [K Rajtilak](https://github.com/rajtilak-2020/nixie-tube-clock) (nixie-tube-clock), and [Jordan Eldredge et al.](https://github.com/captbaritone/webamp) (Webamp). See [`design/SOURCES.md`](design/SOURCES.md) for full asset and font attributions.
 
 ---
 

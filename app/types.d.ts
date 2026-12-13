@@ -319,6 +319,8 @@ interface NeosBridge {
   copyText: (text: string) => Promise<ActionResult>;
   checkUpdates: (opts?: { force?: boolean; channel?: UpdateChannel; source?: UpdateSource }) => Promise<UpdateInfo>;
   openUpdateLink: (kind: "download" | "release") => Promise<boolean>;
+  openManual: () => Promise<boolean>;
+  openExternalUrl: (url: string) => Promise<boolean>;
   installUpdate: () => Promise<InstallUpdateResult>;
   cancelUpdate: () => Promise<ActionResult>;
   onUpdateStatus: (cb: (info: UpdateInfo) => void) => void;

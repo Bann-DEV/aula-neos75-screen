@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="neos75:title" content="专注计时">
+<meta name="neos75:description" content="交替安排专注与休息，后台持久计时，可用旋钮或按键启停与调时。">
+<meta name="neos75:category" content="focus">
+<meta name="neos75:credits" content='[{"label":"灵感来源","text":"致谢社区用户 coolmanman"}]'>
+<meta name="neos75:options" content='[
+  {"key":"work","type":"number","label":"专注分钟数","default":"25"},
+  {"key":"break","type":"number","label":"短休分钟数","default":"5"},
+  {"key":"long","type":"number","label":"长休分钟数","default":"15"},
+  {"key":"rounds","type":"number","label":"每组轮次","default":"4"},
+  {"key":"auto","type":"bool","label":"结束后自动进入下一阶段","on":"1","off":"","default":false},
+  {"key":"link_status","type":"bool","label":"专注时联动状态灯牌","on":"1","off":"","default":false},
+  {"key":"style","type":"select","label":"指示色","quick":true,"default":"braun","choices":[["braun","朱橙"],["mono","银白"],["amber","琥珀"]]}
+]'>
+<meta name="neos75:actions" content='[{"id":"toggle","label":"开始 / 暂停","triggers":["screen:primary"]},{"id":"reset","label":"重置","triggers":["screen:secondary"]},{"id":"dec","label":"− 时长","triggers":["screen:prev","screen:left"]},{"id":"inc","label":"+ 时长","triggers":["screen:next","screen:right"]},{"id":"skip","label":"下一阶段","triggers":["screen:up"]}]'>
+<link rel="stylesheet" href="neos.css">
+<style>
+body { --ink: #ff6635; font-variant-numeric: tabular-nums; }
+body[data-tone="mono"] { --ink: #e6ebf2; }
+body[data-tone="amber"] { --ink: #ffc25e; }
+#dial { position: absolute; inset: 13px 73px; padding: 2px; border-radius: 50%;
+  background: conic-gradient(from 35deg,#373a40,#ccd1d6 36deg,#5a5d62 54deg,#16181d 100deg,
+    #909397 153deg,#2a2c31 180deg,#cbd0d4 210deg,#282a2e 255deg,#777b80 314deg,#373a40); }
+.face { position: relative; height: 330px; border-radius: 50%; text-align: center;
+  background: radial-gradient(ellipse at 50% -8%,#2a2b30,#121315 47%,#08090b 85%);
+  box-shadow: inset 0 0 0 3px #111214,inset 0 0 0 4px #fff2,inset 0 0 15px 7px #000; }
+svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+#phase, #digits, #round, #marks { position: absolute; width: 100%; }
+#phase { top: 73px; height: 32px; font-size: 20px; letter-spacing: .16em; text-indent: .16em; color: var(--ink); }
+#digits { top: 110px; height: 95px; line-height: 95px; font-size: 81px; font-weight: 280; letter-spacing: -.04em; }
+#round { top: 222px; font-size: 16px; color: #ccd0d4; }
+#marks { top: 264px; display: flex; justify-content: center; gap: 6px; }
+#marks i { height: 5px; width: 14px; border-radius: 3px; background: #46474c; }
+#marks:has(:nth-child(7)) i { width: 9px; }
+#marks .past { background: #e4e6e9; }
+#marks .at { background: var(--ink); }
+</style></head>
+<body data-live-options data-knob-input data-feeds="timer" data-control="timer" data-status="off" data-max-fps="4">
+<div id="dial"><div class="face">
+  <svg viewBox="0 0 330 330" fill="none">
+    <defs><path id="arc" d="M 74.37 281.01 A 147 147 0 1 1 255.63 281.01" pathLength="100"/></defs>
+    <g id="ticks" stroke="#888b90"></g>
+    <g stroke-width="6" stroke-linecap="round">
+      <use href="#arc" stroke="#3c3e42"/>
+      <use id="sweep" href="#arc" stroke="var(--ink)"/>
+    </g>
+    <path d="M160 49h10l-5 7z" fill="var(--ink)"/>
+    <path d="M155 305h20" stroke="#989a9e" stroke-width="2"/>
+  </svg>
+  <div id="phase"></div><div id="digits"></div><div id="round"></div><div id="marks"></div>
+</div></div>
+<script src="../widgets/data.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const minute = 60000;
+const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
+const option = (key, fallback, max) => clamp(Math.round(Number(DATA.options[key]) || fallback), 1, max);
+widgetDOM.markup($("ticks"), Array.from({length: 101}, (_, i) => {
+  const major = i % 10 === 0;
+  return `<path d="M165 28v${major ? 14 : i % 5 ? 5 : 9}" stroke-width="${major ? 2 : 1}"
+    stroke="${major ? "#ebecee" : "#85878a"}" transform="rotate(${(i - 50) * 2.84} 165 165)"/>`;
+}).join(""));
+
+let config, stages, index, state, total, left, end;
+function startStage(i, now, run) {
+  index = i;
+  total = left = stages[i].ms;
+  end = now + left;
+  state = run ? "running" : "ready";
+}
+function paint(label, leftMs, totalMs, round, rounds) {
+  const seconds = Math.ceil(leftMs / 1000);
+  const totalSeconds = Math.max(1, Math.ceil(totalMs / 1000));
+  const n = clamp(round - 1, 0, rounds - 1);
+  widgetDOM.markup($("marks"), "<i></i>".repeat(rounds));
+  widgetDOM.attr(document.body, "data-tone", DATA.options.style || "braun");
+  widgetDOM.text($("digits"), [Math.floor(seconds / 60), seconds % 60].map(s => String(s).padStart(2, "0")).join(":"));
+  widgetDOM.text($("phase"), label);
+  widgetDOM.text($("round"), `第 ${round} / ${rounds} 轮`);
+  widgetDOM.attr($("sweep"), "stroke-dasharray", `${clamp(100 * seconds / totalSeconds, 0, 100).toFixed(2)} 100`);
+  widgetDOM.style($("sweep"), "visibility", seconds ? "visible" : "hidden");
+  Array.from($("marks").children, (el, i) => widgetDOM.attr(el, "class", i < n ? "past" : i === n ? "at" : ""));
+}
+function adjustLeft(dir, now) {
+  if (state === "finished" || !dir) return;
+  const running = state === "running";
+  const step = (running ? 1 : 5) * minute;
+  const minLeft = Math.min(left, step);
+  const next = clamp(left + dir * step, minLeft, 90 * minute);
+  total += next - left;
+  left = next;
+  end = now + left;
+}
+function applyStandaloneAction(act, now) {
+  if (act === "toggle") {
+    if (state === "finished") startStage((index + 1) % stages.length, now, true);
+    else if (state === "running") state = "paused";
+    else { end = now + left; state = "running"; }
+  } else if (act === "reset") {
+    startStage(state === "ready" && index > 0 ? 0 : index, now, false);
+  } else if (act === "skip") {
+    startStage((index + 1) % stages.length, now, false);
+  } else if (act === "inc") {
+    adjustLeft(1, now);
+  } else if (act === "dec") {
+    adjustLeft(-1, now);
+  }
+}
+window.render = () => {
+  if (DATA.feeds && Object.hasOwn(DATA.feeds, "timer")) {
+    const t = widgetFeed("timer");
+    if (t && typeof t === "object") {
+      const rounds = clamp(Math.round(Number(t.rounds) || option("rounds", 4, 8)), 1, 8);
+      const stageIdx = Math.max(0, Math.round(Number(t.stage_index) || 0));
+      const round = clamp(Math.round(Number(t.round) || (Math.floor(stageIdx / 2) + 1)), 1, rounds);
+      const workMin = clamp(Math.round(Number(t.work) || option("work", 25, 90)), 1, 90);
+      const totalMs = Math.max(1000, Number(t.total_ms) || workMin * minute);
+      const nowMs = typeof DATA.now === "number" && Number.isFinite(DATA.now) ? DATA.now : Date.now();
+      const rawLeft = t.state === "running" && typeof t.end_at_ms === "number" && Number.isFinite(t.end_at_ms)
+        ? Math.max(0, t.end_at_ms - nowMs)
+        : Math.max(0, Number(t.remaining_ms ?? (t.state === "finished" ? 0 : totalMs)));
+      const leftMs = clamp(rawLeft, 0, totalMs);
+      const baseLabel = t.phase_label || (t.phase === "long" ? "长休" : t.phase === "break" ? "短休" : "专注");
+      const label = t.state === "finished" ? baseLabel + "结束"
+        : t.state === "paused" ? "已暂停"
+        : t.state === "ready" ? "待开始"
+        : baseLabel;
+      paint(label, leftMs, totalMs, round, rounds);
+      return;
+    }
+    const work = option("work", 25, 90);
+    const rounds = option("rounds", 4, 8);
+    const label = DATA.feeds.timer?.state === "disabled" ? "已停用" : "待开始";
+    paint(label, work * minute, work * minute, 1, rounds);
+    return;
+  }
+  const now = DATA.now ?? 0;
+  const active = !!DATA.frame?.active;
+  const auto = DATA.options.auto === "1" || DATA.options.auto === "true";
+  const work = option("work", 25, 90), rest = option("break", 5, 90);
+  const long = option("long", 15, 90), count = option("rounds", 4, 8);
+  const setup = [work, rest, long, count].join();
+  if (setup !== config) {
+    config = setup;
+    stages = Array.from({length: count}, (_, n) => [
+      {label: "专注", ms: work * minute},
+      n + 1 === count ? {label: "长休", ms: long * minute} : {label: "短休", ms: rest * minute},
+    ]).flat();
+    startStage(0, now, false);
+  }
+  if (state === "finished" && auto && active) startStage((index + 1) % stages.length, now, true);
+  if (state === "running") {
+    // Wall time catches up after a page turn. Skip complete groups after a long sleep.
+    if (auto && end <= now) {
+      const cycle = ((work + rest) * count + long - rest) * minute;
+      startStage((index + 1) % stages.length, end + Math.floor((now - end) / cycle) * cycle, true);
+      while (end <= now) startStage((index + 1) % stages.length, end, true);
+    }
+    left = clamp(end - now, 0, total);
+    if (!left) state = "finished";
+  }
+  if (active) {
+    const actions = Array.isArray(DATA.frame.actions) ? DATA.frame.actions : [];
+    if (actions.length) {
+      for (const item of actions) {
+        const act = typeof item === "string" ? item : item?.action;
+        if (act) applyStandaloneAction(act, now);
+      }
+    } else {
+      for (const {gesture} of DATA.frame.inputs || []) {
+        if (gesture === "press") applyStandaloneAction("toggle", now);
+        else if (["cw", "hold_cw"].includes(gesture)) applyStandaloneAction("inc", now);
+        else if (["ccw", "hold_ccw"].includes(gesture)) applyStandaloneAction("dec", now);
+      }
+    }
+  }
+  const label = state === "finished" ? stages[index].label + "结束"
+    : state === "paused" ? "已暂停"
+    : state === "ready" ? "待开始"
+    : stages[index].label;
+  paint(label, left, total, Math.floor(index / 2) + 1, count);
+};
+render();
+</script>
+<script src="status.js"></script></body></html>

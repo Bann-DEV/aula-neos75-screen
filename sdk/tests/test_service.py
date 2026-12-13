@@ -166,9 +166,23 @@ def test_entry_split_and_join_roundtrip() -> None:
 
 
 def test_widgets_have_titles_groups_and_options() -> None:
-    items = {w["name"]: w for w in catalog.widgets()}
+    ordered = catalog.widgets()
+    items = {w["name"]: w for w in ordered}
     assert items["neos_clock"]["title"] == "时钟" and items["neos_clock"]["group"] == "neos"
-    assert items["hifi_clock"]["group"] == "classic"
+    assert items["neos_clock"]["category"] == "clock" and items["neos_clock"]["category_label"] == "时钟天气"
+    assert items["hifi_clock"]["group"] == "classic" and items["hifi_clock"]["category"] == "clock"
+    assert items["hifi_player"]["category"] == "music" and items["hifi_system"]["category"] == "system"
+    # Every built-in page (neos + classic) belongs to an explicit functional category (not custom).
+    builtin_cats = set(catalog.CATEGORY_LABELS) - {"custom"}
+    for w in ordered:
+        if w["group"] in ("neos", "classic"):
+            assert w["category"] in builtin_cats, f"{w['name']} missing built-in category"
+            assert w["category_label"] == catalog.CATEGORY_LABELS[w["category"]]
+    # Within each functional category, Néos pages always precede classic pages.
+    for cat in ("music", "clock", "system"):
+        groups = [w["group"] for w in ordered if w["category"] == cat and w["group"] in ("neos", "classic")]
+        assert "neos" in groups and "classic" in groups
+        assert groups.index("classic") > max(i for i, g in enumerate(groups) if g == "neos")
     keys = [o["key"] for o in items["neos_photo"]["options"]]
     assert keys == ["src", "full", "fit", "pill"]
     assert items["neos_photo"]["status_bar"] is False and items["neos_hifi_player"]["fps"] == 20.0
@@ -184,12 +198,19 @@ def test_page_meta_tags_describe_a_page(tmp_path: Path) -> None:
     page = tmp_path / "weather.html"
     page.write_text('<!doctype html><html><head><meta name="neos75:title" content="天气">'
                     '<meta name="neos75:description" content="今天的天气">'
+                    '<meta name="neos75:category" content="Clock">'
                     """<meta name="neos75:options" content='[{"key": "city", "type": "text"}, {"bad": 1}]'>"""
                     '</head><body data-fps="5" data-status="off"></body></html>', encoding="utf-8")
     info = catalog.describe("weather", page, [tmp_path])
     assert info["title"] == "天气" and info["description"] == "今天的天气" and info["group"] == "extra"
+    assert info["category"] == "clock" and info["category_label"] == "时钟天气"
     assert info["options"] == [{"key": "city", "type": "text"}] and info["fps"] == 5.0 and not info["status_bar"]
     assert "weather" in [w["name"] for w in catalog.widgets([tmp_path])]
+    fallback = tmp_path / "unknown_cat.html"
+    fallback.write_text('<!doctype html><html><head><meta name="neos75:category" content="bogus"></head><body></body></html>',
+                        encoding="utf-8")
+    fb_info = catalog.describe("unknown_cat", fallback, [tmp_path])
+    assert fb_info["category"] == "custom" and fb_info["category_label"] == "我的页面"
 
 
 @pytest.mark.parametrize(("attrs", "fps", "limit", "adaptive"), [
@@ -521,6 +542,295 @@ def offline_tab(browser_instance, entry, events=None):
     return tab
 
 
+def page_frame(*gestures: str, active: bool = True, dt: int = 0,
+               actions: list[dict] | None = None) -> dict:
+    frame: dict = {"active": active, "dt_ms": dt, "inputs": [{"knob": "screen", "gesture": g} for g in gestures]}
+    if actions is not None:
+        frame["actions"] = actions
+    return frame
+
+
+@browser
+def test_pomodoro_wall_clock_and_gestures_offline() -> None:
+    with contextlib.closing(cdp.launch(["--allow-file-access-from-files"])) as chrome:
+        with contextlib.closing(offline_tab(chrome, "neos_pomodoro?work=10&rounds=2")) as tab:
+            meta = tab.evaluate("""() => ({
+                feeds: document.body.dataset.feeds,
+                control: document.body.dataset.control,
+                actions: JSON.parse(document.querySelector('meta[name="neos75:actions"]').content),
+                options: JSON.parse(document.querySelector('meta[name="neos75:options"]').content),
+            })""")
+            assert meta["feeds"] == "timer"
+            assert meta["control"] == "timer"
+            assert [a["id"] for a in meta["actions"]] == ["toggle", "reset", "dec", "inc", "skip"]
+            auto_opt = next(o for o in meta["options"] if o["key"] == "auto")
+            assert auto_opt["default"] is False and auto_opt["on"] == "1" and auto_opt["off"] == ""
+
+            def read(sec, *gestures, active=True, actions=None, feeds=None):
+                payload: dict = {"now": 1000000 + sec * 1000,
+                                 "frame": page_frame(*gestures, active=active, actions=actions)}
+                if feeds is not None:
+                    payload["feeds"] = feeds
+                cdp.update_widget(tab, payload)
+                return tab.evaluate("() => ['phase','digits','round'].map(id => document.getElementById(id).textContent)")
+
+            # Default state is ready ("待开始") and never auto-starts just by entering the page.
+            assert read(0, "press", active=False) == ["待开始", "10:00", "第 1 / 2 轮"]
+            assert read(5) == ["待开始", "10:00", "第 1 / 2 轮"]
+            # Legacy press starts; actions & inputs in the same frame deduplicate cleanly.
+            assert read(10, "press", actions=[{"action": "toggle", "trigger": "knob:screen_press"}]) == ["专注", "10:00", "第 1 / 2 轮"]
+            assert read(70, "press")[:2] == ["已暂停", "09:00"]
+            assert read(90, "hold_cw", "press")[:2] == ["专注", "14:00"]
+            assert read(150, "ccw")[:2] == ["专注", "12:00"]
+            # A style change or preview must not consume the previous gesture again.
+            tab.evaluate("o => neos75SetOptions(o)", {"work": "10", "rounds": "2", "auto": "1", "style": "mono"})
+            assert read(870) == ["短休", "05:00", "第 1 / 2 轮"]
+            assert read(1170) == ["专注", "10:00", "第 2 / 2 轮"]
+            assert read(1770 + 40 * 60 * 80) == ["长休", "15:00", "第 2 / 2 轮"]
+            # Standalone actions: skip / reset / inc / dec and default non-auto finish.
+            tab.evaluate("o => neos75SetOptions(o)", {"work": "1", "rounds": "2"})
+            assert read(200000) == ["待开始", "01:00", "第 1 / 2 轮"]
+            assert read(200000, actions=[{"action": "toggle", "trigger": "screen:primary"}])[:2] == ["专注", "01:00"]
+            assert read(200060)[:2] == ["专注结束", "00:00"]
+            assert tab.evaluate("() => document.getElementById('sweep').style.visibility") == "hidden"
+            assert read(200065, actions=[{"action": "toggle", "trigger": "screen:primary"}])[:2] == ["短休", "05:00"]
+            assert read(200070, actions=[{"action": "skip", "trigger": "screen:up"}]) == ["待开始", "01:00", "第 2 / 2 轮"]
+            assert read(200075, actions=[{"action": "reset", "trigger": "screen:secondary"}]) == ["待开始", "01:00", "第 1 / 2 轮"]
+
+        # Live protocol mode driven directly by DATA.feeds.timer (0-latency end_at_ms ticking).
+        with contextlib.closing(offline_tab(chrome, "neos_pomodoro")) as tab:
+            base = 1700000000000
+            timer_ready = {
+                "state": "ready", "stage_index": 0, "phase": "work", "phase_label": "专注",
+                "round": 1, "rounds": 4, "total_ms": 1500000, "remaining_ms": 1500000,
+                "end_at_ms": None, "work": 25, "break": 5, "long": 15,
+                "auto_advance": False, "completed_rounds": 0,
+            }
+            cdp.update_widget(tab, {"now": base, "feeds": {"timer": {"state": "ready", "value": timer_ready}}})
+            assert tab.evaluate("() => ['phase','digits','round'].map(id => document.getElementById(id).textContent)") == [
+                "待开始", "25:00", "第 1 / 4 轮"
+            ]
+            assert tab.evaluate("() => Array.from(document.querySelectorAll('#marks i'), e => e.className)") == [
+                "at", "", "", ""
+            ]
+            timer_running = {
+                **timer_ready, "state": "running", "stage_index": 2, "round": 2,
+                "remaining_ms": 1500000, "end_at_ms": base + 1500000, "completed_rounds": 1,
+            }
+            cdp.update_widget(tab, {"now": base + 65000, "feeds": {"timer": {"state": "ready", "value": timer_running}}})
+            assert tab.evaluate("() => ['phase','digits','round'].map(id => document.getElementById(id).textContent)") == [
+                "专注", "23:55", "第 2 / 4 轮"
+            ]
+            assert tab.evaluate("() => Array.from(document.querySelectorAll('#marks i'), e => e.className)") == [
+                "past", "at", "", ""
+            ]
+            # Subsequent wall-clock tick without resending feed still counts down smoothly from end_at_ms.
+            cdp.update_widget(tab, {"now": base + 66000})
+            assert tab.evaluate("() => document.getElementById('digits').textContent") == "23:54"
+            timer_paused = {**timer_running, "state": "paused", "remaining_ms": 1434000, "end_at_ms": None}
+            cdp.update_widget(tab, {"now": base + 120000, "feeds": {"timer": {"state": "ready", "value": timer_paused}}})
+            assert tab.evaluate("() => ['phase','digits'].map(id => document.getElementById(id).textContent)") == [
+                "已暂停", "23:54"
+            ]
+            timer_finished = {
+                **timer_running, "state": "finished", "stage_index": 1, "phase": "break",
+                "phase_label": "短休", "round": 1, "total_ms": 300000, "remaining_ms": 0, "end_at_ms": None,
+            }
+            cdp.update_widget(tab, {"now": base + 125000, "feeds": {"timer": {"state": "ready", "value": timer_finished}}})
+            assert tab.evaluate("() => ['phase','digits'].map(id => document.getElementById(id).textContent)") == [
+                "短休结束", "00:00"
+            ]
+            assert tab.evaluate("() => document.getElementById('sweep').style.visibility") == "hidden"
+            cdp.update_widget(tab, {"now": base + 130000, "feeds": {"timer": {"state": "disabled", "value": None}}})
+            assert tab.evaluate("() => document.getElementById('phase').textContent") == "已停用"
+
+
+@browser
+def test_worldclock_offsets_overnight_and_bad_zone_offline() -> None:
+    import datetime
+
+    with contextlib.closing(cdp.launch(["--allow-file-access-from-files"])) as chrome, \
+            contextlib.closing(offline_tab(chrome, "neos_worldclock")) as tab:
+        tab.send("Emulation.setTimezoneOverride", {"timezoneId": "Asia/Shanghai"})
+        tab.evaluate("o => neos75SetOptions(o)", {"zones": "America/Los_Angeles,Europe/London,Asia/Kathmandu,Invalid/Zone"})
+        for month, expected in ((1, "18:00"), (7, "19:00")):
+            at = datetime.datetime(2026, month, 1, 2, tzinfo=datetime.timezone.utc)
+            cdp.update_widget(tab, {"now": at.timestamp() * 1000})
+            rows = tab.evaluate("""() => Array.from(document.querySelectorAll('.city'), e =>
+                [e.querySelector('time').textContent,e.querySelector('.delta').textContent])""")
+            assert rows[0][0] == expected and "昨天" in rows[0][1]
+            assert rows[2] == ["07:45", "−2:15"]
+            assert rows[3] == ["—", "时区无效"]
+        tab.evaluate("o => neos75SetOptions(o)", {"layout": "dual", "h12": "1"})
+        assert tab.evaluate("() => Array.from(document.querySelectorAll('.half'), e => e.textContent)") == ["AM", "AM"]
+
+
+@browser
+def test_onair_and_audio_variants_offline() -> None:
+    with contextlib.closing(cdp.launch(["--allow-file-access-from-files"])) as chrome:
+        with contextlib.closing(offline_tab(chrome, "neos_onair")) as tab:
+            mode = "() => document.body.dataset.mode"
+            assert tab.evaluate("() => [!document.getElementById('case'), !document.getElementById('rim')]") == [True, True]
+            onair_actions = tab.evaluate("() => JSON.parse(document.querySelector('meta[name=\"neos75:actions\"]').content)")
+            assert [a["id"] for a in onair_actions] == ["next", "prev"]
+            cdp.update_widget(tab, {"frame": page_frame("ccw", active=False)})
+            assert tab.evaluate(mode) == "onair"
+            cdp.update_widget(tab, {"frame": page_frame(active=False, actions=[{"action": "next", "trigger": "screen:primary"}])})
+            assert tab.evaluate(mode) == "onair"
+            cdp.update_widget(tab, {"frame": page_frame("hold_ccw")})
+            assert tab.evaluate(mode) == "away"
+            cdp.update_widget(tab, {"frame": page_frame("press", "cw")})
+            assert tab.evaluate(mode) == "meeting"
+            # Actions step forward/backward and deduplicate when paired with legacy inputs in one frame.
+            cdp.update_widget(tab, {"frame": page_frame("cw", actions=[{"action": "next", "trigger": "knob:screen_cw"}])})
+            assert tab.evaluate(mode) == "focus"
+            cdp.update_widget(tab, {"frame": page_frame(actions=[{"action": "prev", "trigger": "screen:prev"}])})
+            assert tab.evaluate(mode) == "meeting"
+            tab.evaluate("o => neos75SetOptions(o)", {"mode": "focus", "sub": "<b>hello</b>"})
+            assert tab.evaluate(mode) == "focus"
+            assert tab.evaluate("() => document.querySelector('#caption').textContent") == "<b>hello</b>"
+        with contextlib.closing(offline_tab(chrome, "neos_vu")) as tab:
+            read = "() => Array.from(document.querySelectorAll('.meter g'), el => el.getAttribute('transform'))"
+            cdp.update_widget(tab, {"lvl_l": 0, "lvl_r": 1, "spec": [], "frame": page_frame()})
+            left, right = tab.evaluate(read)
+            assert left != right
+            cdp.update_widget(tab, {"lvl_r": 0, "frame": page_frame(dt=2000)})
+            assert tab.evaluate(read) == [left, left]
+            tab.evaluate("o => neos75SetOptions(o)", {"spec": "0", "style": "blue"})
+            assert tab.evaluate("() => document.querySelector('#analyzer').offsetHeight") == 0
+
+
+@browser
+def test_keymap_order_and_actions_offline() -> None:
+    with contextlib.closing(cdp.launch(["--allow-file-access-from-files"])) as chrome, \
+            contextlib.closing(offline_tab(chrome, "neos_keymap")) as tab:
+        assert tab.evaluate("() => Array.from(document.querySelectorAll('#knobs strong'), e => e.textContent)") == [
+            "屏幕旋钮", "音量旋钮"
+        ]
+        km_actions = tab.evaluate("() => JSON.parse(document.querySelector('meta[name=\"neos75:actions\"]').content)")
+        assert [a["id"] for a in km_actions] == ["next", "prev"]
+        snap = {
+            "enabled": True, "viaReady": True,
+            "screenTurn": "切换页面", "screenPress": "切换样式", "screenHold": "",
+            "volumeTurn": "调节音量", "volumePress": "静音", "volumeHold": "",
+            "macros": [["M1", "截图"]], "layerIndex": 1, "layer": [["F1", "静音"]],
+        }
+        feeds = {"keymap": {"state": "ready", "value": snap}}
+        panel = "() => document.getElementById('panel').textContent"
+        cdp.update_widget(tab, {"feeds": feeds, "frame": page_frame("cw", active=False)})
+        assert tab.evaluate(panel) == "电脑端映射"
+        cdp.update_widget(tab, {"feeds": feeds, "frame": page_frame(active=False, actions=[{"action": "next", "trigger": "screen:next"}])})
+        assert tab.evaluate(panel) == "电脑端映射"
+        # Both actions and legacy inputs in the same frame step once (knobs -> macros).
+        cdp.update_widget(tab, {"feeds": feeds, "frame": page_frame("cw", actions=[{"action": "next", "trigger": "knob:screen_cw"}])})
+        assert tab.evaluate(panel) == "宏与高级键"
+        # Pure action next (macros -> layer) and prev (layer -> macros).
+        cdp.update_widget(tab, {"feeds": feeds, "frame": page_frame(actions=[{"action": "next", "trigger": "screen:primary"}])})
+        assert tab.evaluate(panel) == "查看层 1"
+        cdp.update_widget(tab, {"feeds": feeds, "frame": page_frame(actions=[{"action": "prev", "trigger": "screen:prev"}])})
+        assert tab.evaluate(panel) == "宏与高级键"
+        # Legacy inputs still work when actions is absent (macros -> knobs).
+        cdp.update_widget(tab, {"feeds": feeds, "frame": page_frame("ccw")})
+        assert tab.evaluate(panel) == "电脑端映射"
+
+
+@browser
+def test_coverflow_local_history_offline() -> None:
+    with contextlib.closing(cdp.launch(["--allow-file-access-from-files"])) as chrome, \
+            contextlib.closing(offline_tab(chrome, "neos_cover?style=coverflow")) as tab:
+        def show(title, art):
+            tab.evaluate("""async ([title, id]) => neos75Update({title, artwork_id: id,
+                artwork: SAMPLE_ARTWORK + '#' + id, frame: {active:true, dt_ms:60, inputs:[]}})""", [title, art])
+            return tab.evaluate("() => Array.from(document.querySelectorAll('#wings img[src]'), i => i.src.split('#').pop())")
+
+        assert show("A", "a") == []
+        assert show("A", "hd") == []  # same track, better image
+        assert show("B", "b") == ["hd"]
+        assert show("A", "hd") == ["b"]
+        for name in "CDEF":
+            show(name, name)
+        assert show("G", "G") == list("FEDC")
+        cdp.update_widget(tab, {"has_media": False})
+        assert tab.evaluate("() => document.querySelectorAll('#wings img').length") == 0
+
+
+@browser
+def test_coverflow_media_history_feed_offline() -> None:
+    with contextlib.closing(cdp.launch(["--allow-file-access-from-files"])) as chrome, \
+            contextlib.closing(offline_tab(chrome, "neos_cover")) as tab:
+        assert tab.evaluate("() => document.body.dataset.feeds") == "media_history"
+        assert tab.evaluate("() => document.body.classList.contains('flow')") is True
+
+        def read_wings() -> list[str]:
+            return tab.evaluate(
+                "() => Array.from(document.querySelectorAll('#wings img[src]'), i => i.src.split('#').pop())"
+            )
+
+        # Populate media_history feed: current track E (with older artwork_id), an artwork-less entry, and 4 older tracks.
+        tab.evaluate("""async () => {
+            const item = (title, id, art = SAMPLE_ARTWORK + '#' + id) => ({
+                key: `spotify|${title.toLowerCase()}|band|album`,
+                title, artist: 'Band', album: 'Album', app: 'Spotify',
+                artwork_id: id, artwork: art, artwork_color: '#3e77cc', played_at: 1700000000,
+            });
+            await neos75Update({
+                has_media: true, playing: true,
+                app: 'Spotify', title: 'E', artist: 'Band', album: 'Album',
+                artwork_id: 'e-hd', artwork: SAMPLE_ARTWORK + '#e-hd',
+                frame: {active: true, dt_ms: 0, inputs: []},
+                feeds: {
+                    media_history: {
+                        v: 1, rev: 1, state: 'ready',
+                        value: {
+                            items: [
+                                item('E', 'e-old'),
+                                item('NoArt', 'noart', ''),
+                                item('D', 'd'),
+                                item('C', 'c'),
+                                item('B', 'b'),
+                                item('A', 'a'),
+                                item('Z', 'z'),
+                            ],
+                        },
+                    },
+                },
+            });
+        }""")
+        assert read_wings() == ["d", "c", "b", "a"]
+
+        # Genuine track switch triggers the 280 ms flip animation and excludes the new center track.
+        tab.evaluate("""async () => neos75Update({
+            has_media: true, playing: true,
+            app: 'Spotify', title: 'D', artist: 'Band', album: 'Album',
+            artwork_id: 'd', artwork: SAMPLE_ARTWORK + '#d',
+            frame: {active: true, dt_ms: 60, inputs: []},
+        })""")
+        assert read_wings() == ["e-old", "c", "b", "a"]
+        assert tab.evaluate("() => getComputedStyle(document.getElementById('art-frame')).getPropertyValue('--slide').trim()") == "52px"
+
+        # has_media: false -> true clears wing DOM while idle and immediately restores all 4 wings from feed on return.
+        cdp.update_widget(tab, {"has_media": False})
+        assert tab.evaluate("() => document.querySelectorAll('#wings img').length") == 0
+        tab.evaluate("""async () => neos75Update({
+            has_media: true, playing: true,
+            app: 'Spotify', title: 'E', artist: 'Band', album: 'Album',
+            artwork_id: 'e-hd', artwork: SAMPLE_ARTWORK + '#e-hd',
+            frame: {active: true, dt_ms: 0, inputs: []},
+        })""")
+        assert read_wings() == ["d", "c", "b", "a"]
+
+        # Switching styles coverflow -> platter -> coverflow preserves all 4 wing covers immediately (even with frame=null).
+        tab.evaluate("o => neos75SetOptions(o)", {"style": "platter"})
+        assert tab.evaluate("() => document.querySelectorAll('#wings img').length") == 0
+        tab.evaluate("o => neos75SetOptions(o)", {"style": "coverflow"})
+        assert read_wings() == ["d", "c", "b", "a"]
+
+        # Clearing / disabling the feed clears side-wing images cleanly back to abstract jackets.
+        cdp.update_widget(tab, {"feeds": {"media_history": {"v": 1, "rev": 2, "state": "empty", "value": None}}})
+        assert read_wings() == []
+        assert tab.evaluate("() => document.querySelectorAll('#wings .wing').length") == 4
+
+
 @browser
 def test_renamed_cassettes_load_as_custom_pages_offline(monkeypatch: pytest.MonkeyPatch) -> None:
     import shutil
@@ -742,6 +1052,18 @@ def test_builtin_geometry_and_media_states_offline() -> None:
         "neos_hifi_meters": ".vu,.fader,.fader .track",
         "neos_hifi_player": "#title,#artist,#state,.spec,.track,.scale,.tr",
         "neos_cover": "#art-frame,#title,#artist,#state,#track,#mini-spec",
+        "neos_pomodoro": "#dial,#digits,#round,#phase,#marks",
+        "neos_vu": ".meter,.pivot,#analyzer",
+        "neos_worldclock": "#cities,.city,.ribbon,time",
+        "neos_onair": "#glass,#sign,#caption",
+        "neos_keymap": "#knobs,.dial,#volumeTurn,#screenTurn",
+        "neos_network": "#rates,#downVal,#upVal,#frame,#scope",
+        "neos_agent": "#task,#status,#progress,#bar,#quota",
+        "neos_weather": "#temp,#minor,#symbol,#hourly,#chart",
+        "neos_calendar": "#date,#days,#next,#at,#event",
+        "neos_meeting": "#audio,#mic,#muted,#vol,#network,#scope,#speeds",
+        "neos_lyrics": "#shade,#verses,#prev,#middle,#after",
+        "neos_typing": "#reading,#unit,footer,#peak,#total,#streak",
         "neos_nixie": ".veil,.ghost,.digits,.sec",
         "neos_media": ".strip,.empty,.badge-row",
         "neos_photo": ".strip,.empty",
@@ -781,7 +1103,26 @@ def test_builtin_geometry_and_media_states_offline() -> None:
                             const {x,y,width,height} = e.getBoundingClientRect(); return [x,y,width,height];
                         }))""", selectors)
                     assert all(boxes), (entry, selectors)
-                    assert boxes == baselines.setdefault(covered, boxes), (entry, covered, case, selectors)
+                    baseline_key = (
+                        (covered, tab.evaluate("() => document.getElementById('verses').classList.contains('fallback')"))
+                        if entry == "neos_lyrics"
+                        else covered
+                    )
+                    assert boxes == baselines.setdefault(baseline_key, boxes), (entry, covered, case, selectors)
+                    if entry == "neos_lyrics":
+                        lyrics_state = tab.evaluate("""() => ({
+                            fallback: document.getElementById('verses').classList.contains('fallback'),
+                            headingHidden: document.getElementById('heading').hidden,
+                            trackHidden: document.getElementById('track').hidden,
+                            lyric: document.getElementById('lyric').textContent,
+                        })""")
+                        if case == "idle_no_media":
+                            assert lyrics_state["fallback"] and lyrics_state["headingHidden"] and lyrics_state["trackHidden"]
+                            assert lyrics_state["lyric"] == "暂无播放"
+                        elif case == "sample_en":
+                            assert not lyrics_state["fallback"] and not lyrics_state["headingHidden"] and not lyrics_state["trackHidden"]
+                        elif case in ("no_artist", "empty_title_with_media", "cjk_ja_titles"):
+                            assert lyrics_state["fallback"] and lyrics_state["headingHidden"] and not lyrics_state["trackHidden"]
                     if entry == "neos_hifi_player" and covered:
                         # Only the strip artwork changes. Metadata and spectrum must not move.
                         assert boxes == baselines[False], (entry, case, selectors)
@@ -1091,6 +1432,11 @@ def test_cli_through_the_service(service, capsys: pytest.CaptureFixture) -> None
     assert code == 0 and status["service"]["fake"] is True and status["runner"]["state"] == "stopped"
     code, widgets = run_cli(capsys, "widgets", "--group", "neos")
     assert code == 0 and {w["group"] for w in widgets} == {"neos"} and len(widgets) >= 9
+    code, music = run_cli(capsys, "widgets", "--category", "music")
+    assert code == 0 and {w["category"] for w in music} == {"music"}
+    assert "neos_player" in {w["name"] for w in music} and "hifi_player" in {w["name"] for w in music}
+    code, by_cat_text = run_cli(capsys, "widgets", "--search", "效率状态")
+    assert code == 0 and "neos_pomodoro" in {w["name"] for w in by_cat_text}
     code, pages = run_cli(capsys, "pages", "set", "neos_cassette", "neos_clock")
     assert [p["entry"] for p in api.get("/api/pages")] == ["neos_cassette", "neos_clock"]
     code, settings = run_cli(capsys, "settings", "interval=0.5", "run_on_start=false")
@@ -1386,6 +1732,19 @@ def test_cli_custom_pages_lifecycle_and_layouts(home: Path, tmp_path: Path, monk
     assert code == 0 and status["paths"]["custom_dir"] == str(custom_dir)
 
 
+def test_swap_current_bindings(service):
+    _, api = service
+    path = "/api/keyboard/via"
+    old = api.get(path)["keymap"]
+    pair = {"layer": 1, "first": {"row": 0, "col": 10, "code": old[1][0][10]},
+            "second": {"row": 0, "col": 9, "code": old[1][0][9]}}
+    assert api.put(path + "/swap", pair) == {"ok": True}
+    old[1][0][9], old[1][0][10] = old[1][0][10], old[1][0][9]
+    assert api.get(path)["keymap"] == old
+    with pytest.raises(ApiFailure):
+        api.put(path + "/swap", pair)
+
+
 def test_cli_kb_full_via_and_vial_coverage(service, capsys: pytest.CaptureFixture) -> None:  # noqa: ANN001
     code, status = run_cli(capsys, "status")
     assert code == 0 and "paths" in status and "custom_dir" in status["paths"]
@@ -1678,3 +2037,76 @@ def test_api_permissions_refresh_retries_knobs_and_audio(service, monkeypatch: p
         assert runner._wake.is_set()
     finally:
         svc.engine._runner = None
+
+
+def test_builtin_widget_credits_cover_msh_coolmanman_and_third_party() -> None:
+    by_name = {w["name"]: w for w in catalog.widgets()}
+    msh_pages = {
+        "neos_clock", "neos_system", "neos_player", "neos_hifi_clock", "neos_hifi_meters",
+        "neos_hifi_player", "neos_nixie", "neos_media", "neos_photo",
+    }
+    coolmanman_pages = {
+        "neos_cover", "neos_pomodoro", "neos_vu", "neos_worldclock", "neos_onair",
+        "neos_network", "neos_agent", "neos_weather", "neos_calendar", "neos_meeting",
+        "neos_keymap", "neos_lyrics", "neos_typing",
+    }
+    third_party_authors = {
+        "neos_cassette": ("Tom Hazledine", "https://codepen.io/tomhazledine/pen/RwxeVw"),
+        "retro_player": ("Tom Hazledine", "https://codepen.io/tomhazledine/pen/RwxeVw"),
+        "neos_hifi_clock": ("Paul Noble", "https://codepen.io/paulnoble/pen/gbPGMZZ"),
+        "hifi_clock": ("Paul Noble", "https://codepen.io/paulnoble/pen/gbPGMZZ"),
+        "neos_hifi_meters": ("J Lopes", "https://codepen.io/offeringofpie/pen/ogveLjq"),
+        "hifi_system": ("J Lopes", "https://codepen.io/offeringofpie/pen/ogveLjq"),
+        "neos_nixie": ("K Rajtilak", "https://github.com/rajtilak-2020/nixie-tube-clock"),
+        "retro_clock": ("K Rajtilak", "https://github.com/rajtilak-2020/nixie-tube-clock"),
+        "hifi_player": ("Jordan Eldredge", "https://github.com/captbaritone/webamp"),
+    }
+
+    for name in msh_pages:
+        credits = by_name[name]["credits"]
+        assert any("MSH" in item["text"] for item in credits), f"{name} missing MSH credit: {credits}"
+    for name in coolmanman_pages:
+        credits = by_name[name]["credits"]
+        assert any("coolmanman" in item["text"] for item in credits), f"{name} missing coolmanman credit: {credits}"
+    for name, (author, url) in third_party_authors.items():
+        credits = by_name[name]["credits"]
+        assert any(author in item["text"] and item.get("url") == url for item in credits), (
+            f"{name} missing third-party credit ({author}, {url}): {credits}"
+        )
+
+
+def test_catalog_custom_credits_parsing_and_url_sanitization(tmp_path: Path) -> None:
+    plain_page = tmp_path / "plain_credit.html"
+    plain_page.write_text(
+        '<!doctype html><html><head>'
+        '<meta name="neos75:title" content="Plain">'
+        '<meta name="neos75:credit" content="灵感来自社区朋友">'
+        '</head><body></body></html>',
+        encoding="utf-8",
+    )
+    info = catalog.describe("plain_credit", plain_page, [tmp_path])
+    assert info["credits"] == [{"text": "灵感来自社区朋友"}]
+
+    structured = tmp_path / "structured_credit.html"
+    structured.write_text(
+        '<!doctype html><html><head>'
+        '<meta name="neos75:title" content="Structured">'
+        '<meta name="neos75:credits" content=\'['
+        '{"label":"作者","text":"Alice","url":"https://example.com/alice"},'
+        '{"label":"作者","text":"Alice","url":"https://example.com/alice"},'
+        '{"label":"bad1","text":"JS URL","url":"javascript:alert(1)"},'
+        '{"label":"bad2","text":"HTTP URL","url":"http://example.com"},'
+        '{"label":"bad3","text":"File URL","url":"file:///C:/Windows"},'
+        '{"label":"bad4","text":"Cred URL","url":"https://user:pass@example.com"}'
+        ']\'>'
+        '</head><body></body></html>',
+        encoding="utf-8",
+    )
+    info2 = catalog.describe("structured_credit", structured, [tmp_path])
+    assert info2["credits"] == [
+        {"label": "作者", "text": "Alice", "url": "https://example.com/alice"},
+        {"label": "bad1", "text": "JS URL"},
+        {"label": "bad2", "text": "HTTP URL"},
+        {"label": "bad3", "text": "File URL"},
+        {"label": "bad4", "text": "Cred URL"},
+    ]

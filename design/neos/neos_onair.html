@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="neos75:title" content="状态灯牌">
+<meta name="neos75:description" content="用醒目的灯牌显示直播、开会、专注或暂离状态，支持外部临时推送覆盖并自动恢复。">
+<meta name="neos75:category" content="focus">
+<meta name="neos75:credits" content='[{"label":"灵感来源","text":"致谢社区用户 coolmanman"}]'>
+<meta name="neos75:options" content='[
+  {"key":"mode","type":"select","label":"状态","quick":true,"default":"onair","choices":[["onair","直播中"],["meeting","会议中"],["focus","专注中"],["away","暂离"]]},
+  {"key":"sub","type":"text","label":"附言","default":""}
+]'>
+<meta name="neos75:actions" content='[{"id":"next","label":"下一状态","triggers":["screen:primary","screen:next","screen:right"]},{"id":"prev","label":"上一状态","triggers":["screen:prev","screen:left"]}]'>
+<link rel="stylesheet" href="neos.css">
+<style>
+body { --light: #ff4836; }
+body[data-mode="meeting"] { --light: #ffbd4c; }
+body[data-mode="focus"] { --light: #74caff; }
+body[data-mode="away"] { --light: #c2c8d0; }
+#glass { position: absolute; inset: 0; overflow: hidden; color: var(--light);
+  background: radial-gradient(ellipse at 50% 48%,color-mix(in srgb,currentColor 21%,#100b0b),#0c0b0e 82%);
+  box-shadow: inset 0 0 40px rgba(0,0,0,.65); }
+#glass::after { content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(#0b090a66 .8px, transparent 1.2px) 0 0 / 4px 4px,
+    linear-gradient(158deg,#ffffff12,transparent 44%,#ffffff08 44.2%,transparent 68%); }
+svg { position: absolute; width: 84px; height: 62px; top: 56px; left: 198px; filter: drop-shadow(0 0 10px currentColor); }
+path { display: none; }
+[data-mode="onair"] #broadcast, [data-mode="meeting"] #camera, [data-mode="focus"] #target, [data-mode="away"] #cup { display: block; }
+#sign { position: absolute; inset: 132px 0 auto; height: 112px; text-align: center; font-size: 92px;
+  line-height: 112px; font-weight: 680; letter-spacing: .08em; text-indent: .08em;
+  color: color-mix(in srgb,var(--light),#fff 20%); text-shadow: 0 0 16px var(--light),0 0 52px var(--light); }
+[data-mode="onair"] #sign { font-size: 108px; letter-spacing: .015em; text-indent: .015em; }
+#caption { position: absolute; inset: 266px 28px auto; z-index: 1; font-size: 23px; line-height: 34px; font-weight: 450;
+  letter-spacing: .1em; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  color: color-mix(in srgb,var(--light),white 54%); }
+</style></head>
+<body data-status="off" data-pill="off" data-knob-input data-live-options data-feeds="status" data-max-fps="4">
+<div id="glass">
+  <svg viewBox="0 0 80 58" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <path id="broadcast" d="M18 5a33 33 0 0 0 0 48M62 5a33 33 0 0 1 0 48M26 14a21 21 0 0 0 0 30M54 14a21 21 0 0 1 0 30M34 29a6 6 0 1 0 12 0a6 6 0 1 0-12 0"/>
+    <path id="camera" d="M15 10h30q6 0 6 6v26q0 6-6 6H15q-6 0-6-6V16q0-6 6-6ZM51 24l19-12v34L51 34"/>
+    <path id="target" d="M15 20V7h13m24 0h13v13m0 18v13H52m-24 0H15V38M33 29a7 7 0 1 0 14 0a7 7 0 1 0-14 0"/>
+    <path id="cup" d="M16 20h39v12q0 14-13 14H29q-13 0-13-14ZM55 22h5a8 8 0 0 1 0 16h-5M11 54h51M29 5v6m12-6v6"/>
+  </svg>
+  <div id="sign"></div><div id="caption"></div>
+</div>
+<script src="../widgets/data.js"></script>
+<script>
+const modes = [
+  ["onair", "ON AIR", "直播中，请勿打扰"],
+  ["meeting", "会议中", "请稍后联系"],
+  ["focus", "专注中", "有事请留言"],
+  ["away", "暂离", "稍后回来"],
+];
+let preset, index;
+window.render = () => {
+  const mode = DATA.options.mode || "onair";
+  if (preset !== mode) {
+    preset = mode;
+    index = Math.max(0, modes.findIndex(row => row[0] === mode));
+  }
+  const frame = DATA.frame;
+  if (frame?.active) {
+    const actions = Array.isArray(frame.actions) ? frame.actions : [];
+    if (actions.length) {
+      for (const item of actions) {
+        const act = typeof item === "string" ? item : item?.action;
+        if (act === "prev") index = (index - 1 + modes.length) % modes.length;
+        else if (act === "next") index = (index + 1) % modes.length;
+      }
+    } else {
+      for (const {gesture} of frame.inputs || []) {
+        const step = ["ccw", "hold_ccw"].includes(gesture) ? -1 : 1;
+        index = (index + step + modes.length) % modes.length;
+      }
+    }
+  }
+  const ext = widgetFeed("status");
+  const extRow = ext && typeof ext === "object" && typeof ext.mode === "string"
+    ? modes.find(row => row[0] === ext.mode)
+    : null;
+  const [key, text, caption] = extRow || modes[index];
+  const sub = extRow
+    ? (typeof ext.sub === "string" ? ext.sub.trim() : "")
+    : (DATA.options.sub?.trim() || "");
+  widgetDOM.attr(document.body, "data-mode", key);
+  widgetDOM.text(document.getElementById("sign"), text);
+  widgetDOM.text(document.getElementById("caption"), sub || caption);
+};
+render();
+</script>
+<script src="status.js"></script></body></html>

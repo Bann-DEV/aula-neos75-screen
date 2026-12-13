@@ -710,6 +710,26 @@ ipcMain.handle("open-update-link", (e, kind) => {
   if (!target) return false;
   return shell.openExternal(target);
 });
+ipcMain.handle("open-manual", async e => {
+  if (!isMainWindowFrame(e)) return false;
+  // NEOS75 说明书 · https://www.aulacn.com/index/index/search.html?keyword=NEOS75
+  await shell.openExternal("https://cdn2.aulacn.com/storage/20261106/yWP1793933112TjxEOw.pdf");
+  return true;
+});
+ipcMain.handle("open-external-url", async (e, rawUrl) => {
+  if (!isMainWindowFrame(e) || typeof rawUrl !== "string") return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 512 || /[\s\u0000-\u001f]/.test(trimmed)) return false;
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:" || !parsed.hostname || parsed.username || parsed.password) return false;
+  await shell.openExternal(parsed.toString());
+  return true;
+});
 ipcMain.handle("firmware-status", e => (isMainWindowFrame(e) ? probeFirmwareStatus() : { supported: false }));
 ipcMain.handle("firmware-start", (e, opts) => {
   if (!isMainWindowFrame(e)) return { ok: false, error: "未授权的调用来源" };
@@ -908,7 +928,17 @@ async function takeShots() {
   // the keyboard's pages (a simulated keyboard in --fake mode)
   await run("window.__shots.closeAll(); window.__shots.view('keys')");
   await run("window.__shots.keyboardReady()");
-  await run("window.__shots.selectKey(3, 1)");
+  await shot("16-bindings.png");
+  await run(`document.querySelector('.binding-toggle').click()`);
+  await shot("19-bindings-list.png");
+  await run(`document.querySelectorAll('.binding-edit')[13].scrollIntoView({ block: 'start' })`);
+  await shot("20-bindings-scroll.png");
+  await run(`document.querySelector('.binding-toggle').click()`);
+  await run(`window.__shots.bindingSearch('静音')`);
+  await shot("18-find-mute.png");
+  await run(`document.querySelector('.binding-swap').click(); document.querySelector('.kb-stage [data-key="0-9"]').click()`);
+  await shot("17-swap.png");
+  await run("window.__shots.closeAll(); window.__shots.selectKey(4, 1)");
   await wait(600);
   await shot("05-keys.png");
   await run("window.__shots.closeAll(); window.__shots.view('knobs')");

@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="neos75:title" content="任务与额度">
+<meta name="neos75:description" content="接收本地 AI 工具或脚本推送的任务进度与套餐用量，到期自动清屏。">
+<meta name="neos75:category" content="focus">
+<meta name="neos75:credits" content='[{"label":"灵感来源","text":"致谢社区用户 coolmanman"}]'>
+<meta name="neos75:options" content='[
+  {"key":"view","type":"select","label":"视图","quick":true,"default":"hybrid","choices":[["hybrid","任务进度"],["quota","套餐用量"]]},
+  {"key":"channel","type":"text","label":"推送频道（留空为默认 agent）","default":""}
+]'>
+<link rel="stylesheet" href="neos.css">
+<style>
+body { --line: #35383d; --sub: #b3b8c1; font-variant-numeric: tabular-nums; }
+* { box-sizing: border-box; }
+header { position: absolute; top: 16px; right: 24px; left: 127px; height: 32px;
+  text-align: right; font-size: 17px; line-height: 32px; color: #e5e7eb;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.empty { position: absolute; inset: 65px 30px 40px; text-align: center; display: grid; place-content: center;
+  font-size: 23px; color: var(--sub); }
+[hidden] { display: none !important; }
+.line { display: block; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+small { font-size: 16px; color: var(--sub); }
+svg { display: block; }
+#task { position: absolute; inset: 82px 24px auto; }
+#status { display: flex; align-items: center; gap: 16px; font-size: 44px; line-height: 62px; font-weight: 380; }
+#status svg { color: var(--accent); flex-shrink: 0; }
+#status circle { stroke: currentColor; stroke-width: 3; }
+#status path { fill: currentColor; }
+#detail { font-size: 23px; margin-top: 14px; color: #dddfe5; width: 100%; }
+#progress { position: absolute; right: 0; top: 7px; font-size: 34px; color: var(--accent); }
+#bar { position: absolute; top: 144px; width: 100%; height: 7px; background: #28292e;
+  mask: repeating-linear-gradient(90deg,black 0 7px,transparent 7px 9px); }
+#amount { height: 100%; background: var(--accent); }
+#quota { position: absolute; inset: auto 24px 24px; display: flex; gap: 26px; }
+.row { flex: 1; min-width: 0; display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 8px; }
+.row b { font-size: 23px; font-weight: 430; }
+.row span { font-size: 16px; flex: 1; color: #c3c7cf; }
+.row div { flex: 0 0 100%; margin-top: 10px; background: #313238; height: 3px; }
+.row i { display: block; background: #c1cdda; height: 100%; }
+.row small { display: none; }
+.full #task { display: none; }
+.full #quota { top: 66px; display: grid; align-content: center; gap: 26px; }
+.full span { font-size: 21px; color: white; }
+.full b { font-size: 31px; }
+.full small { display: block; margin: 0 22px 0 0; max-width: 175px; }
+</style></head>
+<body data-status="off" data-live-options data-knob-input data-feeds="agent:{channel}" data-max-fps="3">
+<header id="source"></header><div id="empty" class="empty" hidden></div>
+<main id="main">
+  <div id="task">
+    <div id="status"><svg width="48" height="48" viewBox="0 0 48 48" fill="none">
+      <circle cx="24" cy="24" r="21"/><path id="symbol"/></svg><span id="label"></span></div>
+    <div id="progress"></div><div id="detail" class="line"></div>
+    <div id="bar"><div id="amount"></div></div>
+  </div>
+  <div id="quota"></div>
+</main>
+<script src="../widgets/data.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const put = (id, text) => widgetDOM.text($(id), text);
+const sampleTask = {
+  source: "Codex", project: "Néos", state: "waiting", title: "确认新版安装包的测试范围", progress: 68,
+  windows: [
+    {label: "5 小时", used: 62, reset: "1 小时 40 分后重置"},
+    {label: "本周", used: 38, reset: "3 天后重置"},
+    {label: "本月", used: 83, reset: "18 天后重置"},
+  ],
+};
+const states = {
+  running: ["进行中", "#89cdff", "M18 13l17 11-17 11Z"],
+  waiting: ["等待确认", "#ffb861", "M17 15h5v18h-5zM26 15h5v18h-5z"],
+  done: ["已完成", "#91e5b8", "M10 25l4-4 7 7 13-14 4 4-17 18Z"],
+  error: ["任务出错", "#ff7969", "M21 11h6v16h-6zm0 20h6v6h-6z"],
+};
+const views = ["hybrid", "quota"];
+let lastViewOpt, viewIdx;
+function activeView() {
+  const opt = DATA.options.view || "hybrid";
+  if (viewIdx === undefined || opt !== lastViewOpt) {
+    lastViewOpt = opt;
+    viewIdx = Math.max(0, views.indexOf(opt));
+  }
+  for (const {gesture} of DATA.frame?.active ? DATA.frame.inputs || [] : []) {
+    const dir = gesture.endsWith("ccw") ? -1 : 1;
+    viewIdx = (viewIdx + dir + views.length) % views.length;
+  }
+  return views[viewIdx];
+}
+function showEmpty(message) {
+  $("empty").hidden = !message;
+  $("main").hidden = !!message;
+  put("empty", message);
+}
+const rows = Array.from({length: 3}, () => {
+  const el = $("quota").appendChild(document.createElement("div"));
+  el.className = "row";
+  el.innerHTML = '<span class="line"></span><small class="line"></small><b></b><div><i></i></div>';
+  return el;
+});
+window.render = () => {
+  const env = DATA.feeds?.agent;
+  const live = !!(DATA.feeds || DATA.frame);
+  const info = env?.state === "ready" ? env.value : (!live && Q.get("sample") !== "0" ? sampleTask : null);
+  const channel = (DATA.options.channel || "").trim();
+  const fallbackHeader = channel ? `agent:${channel.replace(/^agent:/i, "")}` : "任务与额度";
+  put("source", info ? ([info.source, info.project].filter(Boolean).join("  /  ") || fallbackHeader) : fallbackHeader);
+
+  if (env?.state === "unauthorized") {
+    showEmpty("未授权读取此频道");
+    return;
+  }
+  const state = states[info?.state];
+  const windows = Array.isArray(info?.windows) ? info.windows.filter(w => w && Number.isFinite(w.used)) : [];
+  const full = activeView() === "quota" || !state;
+  if (!info || (!state && !windows.length)) {
+    showEmpty("等待任务更新");
+    return;
+  }
+  if (full && !windows.length) {
+    showEmpty("暂无用量数据");
+    return;
+  }
+  showEmpty("");
+  document.body.classList.toggle("full", full);
+  if (state) {
+    put("label", state[0]);
+    widgetDOM.style(document.body, "--accent", state[1]);
+    widgetDOM.attr($("symbol"), "d", state[2]);
+    put("detail", info.title || "");
+    const progress = Number.isFinite(info.progress) ? Math.min(100, Math.max(0, info.progress)) : null;
+    put("progress", progress == null ? "" : progress + "%");
+    $("bar").hidden = progress == null;
+    widgetDOM.style($("amount"), "width", (progress ?? 0) + "%");
+  }
+  rows.forEach((el, i) => {
+    const item = windows[i];
+    el.hidden = !item || (!full && i === 2);
+    if (el.hidden) return;
+    const [label, reset, count, bar] = el.children;
+    const pct = Math.max(0, Math.min(100, item.used));
+    widgetDOM.text(label, item.label + "已用");
+    widgetDOM.text(reset, item.reset || "");
+    widgetDOM.text(count, pct + "%");
+    widgetDOM.style(bar.firstChild, "width", pct + "%");
+    widgetDOM.style(bar.firstChild, "background", pct >= 95 ? "#ff7061" : pct >= 80 ? "#ffb85f" : "");
+  });
+};
+render();
+</script><script src="status.js"></script></body></html>

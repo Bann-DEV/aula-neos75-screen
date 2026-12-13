@@ -1495,6 +1495,7 @@ export function renderOfficialSite({
         <a href="https://github.com/${escapeHtml(repoSlug)}" rel="noopener noreferrer">GitHub</a>
         <a href="https://github.com/${escapeHtml(repoSlug)}/releases" rel="noopener noreferrer">Releases</a>
         <a href="https://github.com/${escapeHtml(repoSlug)}/blob/main/CHANGELOG.md" rel="noopener noreferrer">更新日志</a>
+        <a href="https://github.com/${escapeHtml(repoSlug)}/blob/main/design/SOURCES.md" rel="noopener noreferrer">致谢与来源</a>
         <a href="https://github.com/${escapeHtml(repoSlug)}/issues" rel="noopener noreferrer">反馈</a>
       </div>
     </div>

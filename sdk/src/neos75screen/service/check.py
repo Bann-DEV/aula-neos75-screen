@@ -91,6 +91,8 @@ render();
 
 _OPTIONS_META_RE = re.compile(r"<meta\s+name=[\"']neos75:options[\"']\s+content=(\"[^\"]*\"|'[^']*')", re.I)
 _VARIANTS_META_RE = re.compile(r"<meta\s+name=[\"']neos75:variants[\"']\s+content=(\"[^\"]*\"|'[^']*')", re.I)
+_CATEGORY_META_RE = re.compile(r"<meta\s+name=[\"']neos75:category[\"']\s+content=(\"[^\"]*\"|'[^']*')", re.I)
+_CREDITS_META_RE = re.compile(r"<meta\s+name=[\"']neos75:(credit|credits)[\"']\s+content=(\"[^\"]*\"|'[^']*')", re.I)
 
 
 def new_page(name: str, title: str, description: str = "", folder: Path | None = None, force: bool = False,
@@ -171,9 +173,14 @@ def check(entry: str, out: Path | None = None, label: str = "Page 7", dirs=(),  
     lock = threading.Lock()
 
     try:
-        raw_head = widget.path.read_text(encoding="utf-8", errors="replace")[:16384]
+        raw_head = widget.path.read_text(encoding="utf-8", errors="replace")[:65536]
     except OSError:
         raw_head = ""
+    for match in _CATEGORY_META_RE.finditer(raw_head):
+        raw_cat = match.group(1)[1:-1].strip().lower()
+        if raw_cat and raw_cat not in catalog.CATEGORY_LABELS:
+            allowed = ", ".join(catalog.CATEGORY_LABELS)
+            warnings.append(f'unknown meta "neos75:category": {raw_cat!r} (expected one of: {allowed})')
     for match in _OPTIONS_META_RE.finditer(raw_head):
         raw_json = match.group(1)[1:-1].replace("&quot;", '"')
         try:
@@ -190,6 +197,24 @@ def check(entry: str, out: Path | None = None, label: str = "Page 7", dirs=(),  
                 problems.append('meta "neos75:variants" must be a JSON array')
         except ValueError as exc:
             problems.append(f'invalid JSON in meta "neos75:variants": {exc}')
+    for match in _CREDITS_META_RE.finditer(raw_head):
+        tag_name = f"neos75:{match.group(1).lower()}"
+        raw_val = match.group(2)[1:-1].replace("&quot;", '"').replace("&#39;", "'").strip()
+        if not raw_val:
+            continue
+        if raw_val[0] in "[{":
+            try:
+                parsed = json.loads(raw_val)
+            except ValueError as exc:
+                warnings.append(f'invalid JSON in meta "{tag_name}": {exc}')
+                continue
+            items = [parsed] if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else None)
+            if items is None:
+                warnings.append(f'meta "{tag_name}" JSON must be an object or array')
+                continue
+            for item in items:
+                if isinstance(item, dict) and item.get("url") and not catalog.sanitize_credit_url(item.get("url")):
+                    warnings.append(f'ignored non-HTTPS credit url in meta "{tag_name}": {item.get("url")!r}')
 
     def on_event(method: str, params: dict) -> None:
         with lock:

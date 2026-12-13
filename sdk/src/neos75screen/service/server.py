@@ -21,9 +21,9 @@ import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
-from ..live import render
+from ..live import capabilities as capabilities_mod, feeds as feeds_mod, render, state_provider
 from . import API_VERSION, DEFAULT_PORT
 from .engine import Engine, dumps
 from .paths import Settings, cache_dir, discovery_file
@@ -119,6 +119,87 @@ class Service:
                 return e.set_now_playing(body)
             if method == "DELETE":
                 return e.clear_now_playing()
+        def _call_cap(fn, *, unknown_name: str | None = None):  # noqa: ANN001, ANN202
+            try:
+                return fn()
+            except KeyError as exc:
+                label = unknown_name if unknown_name is not None else (exc.args[0] if exc.args else exc)
+                raise ApiError(404, f"未知能力：{label}") from exc
+            except (capabilities_mod.CapabilityOfflineError, state_provider.StateError) as exc:
+                raise ApiError(exc.status, str(exc)) from exc
+            except ValueError as exc:
+                raise ApiError(400, str(exc)) from exc
+
+        if path == "/api/capabilities" and method == "GET":
+            return {
+                "v": feeds_mod.FEED_VERSION,
+                "capabilities": e.list_capabilities(),
+                "external_families": list(feeds_mod.EXTERNAL_PREFIXES),
+            }
+        if path.startswith("/api/capabilities/"):
+            rest = path[len("/api/capabilities/"):]
+            suffix = next((s for s in ("/refresh", "/clear", "/action") if method == "POST" and rest.endswith(s)), "")
+            if suffix or method == "PUT":
+                name = unquote(rest[:-len(suffix)] if suffix else rest)
+                if not name or "/" in name:
+                    raise ApiError(400, "能力名称无效")
+                if suffix == "/refresh":
+                    return _call_cap(lambda: e.refresh_capability(name), unknown_name=name)
+                if suffix == "/clear":
+                    return _call_cap(lambda: e.clear_capability(name), unknown_name=name)
+                if suffix == "/action":
+                    if not isinstance(body, dict):
+                        raise ApiError(400, "请求体必须是 JSON 对象")
+                    action_name = _field(body, "action", str)
+                    params = body.get("params")
+                    if params is not None and not isinstance(params, dict):
+                        raise ApiError(400, "'params' must be dict")
+                    return _call_cap(lambda: e.invoke_capability(name, str(action_name), params), unknown_name=name)
+                if not isinstance(body, dict):
+                    raise ApiError(400, "配置必须是 JSON 对象")
+                return _call_cap(lambda: e.update_capability(name, body), unknown_name=name)
+        if path == "/api/widget/feeds" and method == "GET":
+            return e.list_feeds()
+        if path == "/api/widget/state" and method == "GET":
+            return {"namespaces": e.widget_state_list()}
+        if path.startswith("/api/widget/state/"):
+            ns = unquote(path[len("/api/widget/state/"):])
+            if not ns or "/" in ns:
+                raise ApiError(400, "状态命名空间路径无效")
+            if method == "GET":
+                return _call_cap(lambda: e.widget_state_get(ns))
+            if method == "PUT":
+                if not isinstance(body, dict):
+                    raise ApiError(400, "状态内容必须是 JSON 对象")
+                return _call_cap(lambda: e.widget_state_set(ns, body))
+            if method == "PATCH":
+                if not isinstance(body, dict):
+                    raise ApiError(400, "状态补丁必须是 JSON 对象")
+                return _call_cap(lambda: e.widget_state_patch(ns, body))
+            if method == "DELETE":
+                return _call_cap(lambda: e.widget_state_delete(ns))
+        if (method, path) == ("POST", "/api/screen/action"):
+            if not isinstance(body, dict):
+                raise ApiError(400, "请求体必须是 JSON 对象")
+            raw_action, raw_trigger = body.get("action"), body.get("trigger")
+            target = raw_action if isinstance(raw_action, str) and raw_action.strip() else raw_trigger
+            if not isinstance(target, str) or not target.strip():
+                raise ApiError(400, "'action' or 'trigger' is required")
+            params = body.get("params")
+            if params is not None and not isinstance(params, dict):
+                raise ApiError(400, "'params' must be dict")
+            return _call_cap(lambda: e.trigger_screen_action(target, params=params))
+        if path.startswith("/api/widget/feeds/"):
+            raw_channel = unquote(path[len("/api/widget/feeds/"):])
+            if not raw_channel or "/" in raw_channel:
+                raise ApiError(400, "频道路径无效")
+            try:
+                if method == "PUT":
+                    return e.push_feed(raw_channel, body)
+                if method == "DELETE":
+                    return e.clear_feed(raw_channel, part=_q(query, "part") or None)
+            except feeds_mod.FeedError as exc:
+                raise ApiError(exc.status, str(exc)) from exc
         if path == "/api/media/system":
             if method == "GET":
                 return e.system_media_status()
@@ -267,6 +348,12 @@ class Service:
                 return self.engine.enable_knob_enhance(layer=b.get("layer", 0), include_press=b.get("include_press", False))
             if (method, sub) == ("POST", "/knob-enhance/restore"):
                 return self.engine.restore_knob_enhance(force=b.get("force", False))
+            if (method, sub) == ("GET", "/screen-preset"):
+                return kb.screen_preset_status(live=True)
+            if (method, sub) == ("POST", "/screen-preset/apply"):
+                return kb.apply_screen_preset(force=b.get("force", False))
+            if (method, sub) == ("POST", "/screen-preset/restore"):
+                return kb.restore_screen_preset(force=b.get("force", False))
             if (method, sub) == ("GET", "/catalog"):
                 return kb.catalog()
             if (method, sub) == ("GET", "/battery"):
@@ -274,6 +361,8 @@ class Service:
             if (method, sub) == ("PUT", "/key"):
                 return kb.set_key(_field(b, "layer", int), _field(b, "row", int), _field(b, "col", int),
                                   _field(b, "keycode", int))
+            if (method, sub) == ("PUT", "/swap"):
+                return kb.swap_keys(_field(b, "layer", int), _field(b, "first", dict), _field(b, "second", dict))
             if (method, sub) == ("PUT", "/knob"):
                 return kb.set_knob(_field(b, "layer", int), _field(b, "encoder", int), _field(b, "gesture", str),
                                    _field(b, "keycode", int))
@@ -370,7 +459,7 @@ def _handler(service: Service) -> type[BaseHTTPRequestHandler]:
         def do_OPTIONS(self) -> None:  # noqa: N802 - CORS preflight (the token is the protection)
             self.send_response(204)
             self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Neos75-Token")
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -387,6 +476,9 @@ def _handler(service: Service) -> type[BaseHTTPRequestHandler]:
         def do_PUT(self) -> None:  # noqa: N802
             self._dispatch("PUT")
 
+        def do_PATCH(self) -> None:  # noqa: N802
+            self._dispatch("PATCH")
+
         def _dispatch(self, method: str) -> None:
             url = urlparse(self.path)
             query = parse_qs(url.query)
@@ -398,7 +490,11 @@ def _handler(service: Service) -> type[BaseHTTPRequestHandler]:
                     self._json(200, {"ok": True, "api": API_VERSION, "pid": os.getpid(), "fake": service.engine.fake})
                     return
                 token = self.headers.get("X-Neos75-Token", "")
-                if not token and url.path not in ("/api/system/power", "/api/media/now-playing"):
+                if (not token
+                        and url.path not in ("/api/system/power", "/api/media/now-playing", "/api/screen/action")
+                        and not url.path.startswith("/api/widget/feeds")
+                        and not url.path.startswith("/api/widget/state")
+                        and not url.path.startswith("/api/capabilities")):
                     token = _q(query, "token")
                 if not secrets.compare_digest(token, service.token):
                     raise ApiError(401, "missing or wrong token (see service.json)")
@@ -406,7 +502,16 @@ def _handler(service: Service) -> type[BaseHTTPRequestHandler]:
                     self._events()
                     return
                 body = None
-                length = int(self.headers.get("Content-Length") or 0)
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                except ValueError as exc:
+                    raise ApiError(400, "bad Content-Length") from exc
+                if length < 0:
+                    raise ApiError(400, "bad Content-Length")
+                if url.path.startswith("/api/widget/feeds") and length > feeds_mod.MAX_FEED_BODY_BYTES:
+                    raise ApiError(413, f"推送内容过大（上限 {feeds_mod.MAX_FEED_BODY_BYTES} 字节）")
+                if url.path.startswith("/api/widget/state") and length > state_provider.MAX_NAMESPACE_BYTES:
+                    raise ApiError(413, f"状态数据过大（上限 {state_provider.MAX_NAMESPACE_BYTES} 字节）")
                 if length:
                     try:
                         body = json.loads(self.rfile.read(length).decode("utf-8"))

@@ -4,6 +4,11 @@
 
 原则：屏幕组件的视觉尽量**改编许可证明确允许修改和再分发的开源作品**；每个被采用的素材都在本文件“已采用”表里登记（出处、作者、许可证、改了什么），并在代码注释或分发包中保留许可声明。
 
+## 0. 致谢与灵感来源
+
+- **设计师 MSH（官方原版屏幕视觉）**：致谢 AULA Neos75 原版屏幕 UI 视觉设计。`design/neos/` 下使用官方原版素材底图的页面（`neos_clock`、`neos_system`、`neos_player`、`neos_hifi_clock`、`neos_hifi_meters`、`neos_hifi_player`、`neos_nixie`、`neos_media`、`neos_photo`）均在原版视觉语言上延展；原版图集仅在本地按需从官方 UI 包解包，不随 Git 仓库分发。
+- **社区用户 coolmanman（扩展页面灵感）**：致谢社区用户 **coolmanman** 为 12 个扩展功能页（`neos_pomodoro`、`neos_vu`、`neos_worldclock`、`neos_onair`、`neos_network`、`neos_agent`、`neos_weather`、`neos_calendar`、`neos_meeting`、`neos_keymap`、`neos_lyrics`、`neos_typing`）及「沉浸封面」（`neos_cover`）封面流样式提供的创意灵感。
+
 ## 1. 可用来源（许可证已核对）
 
 | 来源 | 内容 | 许可证 | 使用条件 |
@@ -61,12 +66,12 @@ Rainmeter、KWGT、Facer、Wallpaper Engine 上的皮肤（许可多为禁止商
 
 | 素材 | 出处 | 作者 | 许可证 | 用在哪 | 改动 |
 |---|---|---|---|---|---|
-| Braun BC17 时钟 | [CodePen](https://codepen.io/paulnoble/pen/gbPGMZZ) | Paul Noble | MIT（CodePen 默认） | `design/widgets/hifi_clock.html` | SCSS 展平、TS 改 JS、去品牌标识、固定 336 px、时间来自数据、加日期栏 |
-| 拟物音箱：VU 表、推子、指示灯 | [CodePen](https://codepen.io/offeringofpie/pen/ogveLjq) | J Lopes (offeringofpie) | MIT（CodePen 默认） | `design/widgets/hifi_system.html` | 表头显示 CPU/GPU、推子显示内存/温度/磁盘/网络、只读、480×360 |
+| Braun BC17 时钟 | [CodePen](https://codepen.io/paulnoble/pen/gbPGMZZ) | Paul Noble | MIT（CodePen 默认） | `design/widgets/hifi_clock.html`、`design/neos/neos_hifi_clock.html` | SCSS 展平、TS 改 JS、去品牌标识、固定尺寸、时间来自数据、加日期栏；Néos 版结合官方原版左侧条重绘 |
+| 拟物音箱：VU 表、推子、指示灯 | [CodePen](https://codepen.io/offeringofpie/pen/ogveLjq) | J Lopes (offeringofpie) | MIT（CodePen 默认） | `design/widgets/hifi_system.html`、`design/neos/neos_hifi_meters.html` | 表头显示 CPU/GPU、推子显示内存/温度/磁盘/网络、只读、480×360；Néos 版在官方原版 Page 6 底图上重绘 |
 | Webamp | [GitHub](https://github.com/captbaritone/webamp) | Jordan Eldredge 等 | MIT | `design/widgets/hifi_player.html` | 只用主窗口和均衡器，缩放到 480×360 |
 | Refurbished Hitachi Stereo 皮肤 | [Winamp Skin Museum](https://skins.webamp.org) `53d192b7…` | 原皮肤作者 | 仅运行时按需从外部 URL 加载，仓库不分发 `.wsz` 文件 | 同上 | 未改动 |
-| 辉光管座钟 | [GitHub](https://github.com/rajtilak-2020/nixie-tube-clock) | K Rajtilak | MIT | `design/widgets/retro_clock.html`，`third_party/nixie-tube-clock/` | 去电源按钮、尺寸、时间来自数据、加琥珀色角注 |
-| CSS 磁带 | [CodePen](https://codepen.io/tomhazledine/pen/RwxeVw) | Tom Hazledine | MIT（CodePen 默认） | `design/widgets/retro_player.html`，`src/cassette.scss` | 去内页、琥珀配色、磁带卷按进度变化、加琥珀读数 |
+| 辉光管座钟 | [GitHub](https://github.com/rajtilak-2020/nixie-tube-clock) | K Rajtilak | MIT | `design/widgets/retro_clock.html`、`design/neos/neos_nixie.html`、`third_party/nixie-tube-clock/` | 去电源按钮、尺寸、时间来自数据、加琥珀色角注；Néos 版移入官方原版 Page 2 玻璃舱并改为银蓝色辉光 |
+| CSS 磁带 | [CodePen](https://codepen.io/tomhazledine/pen/RwxeVw) | Tom Hazledine | MIT（CodePen 默认） | `design/neos/neos_cassette.html`、`design/widgets/retro_player.html`、`src/cassette.scss` | 适配 480×360、本地中日英手写标签、磁带卷按进度变化、可选封面贴纸与取色、外壳印字读数 |
 
 ### 屏幕页面内置字体
 

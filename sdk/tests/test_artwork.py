@@ -264,7 +264,11 @@ def test_catalog_variants_explicit_quick_and_inferred(tmp_path):
     tape = by_name["neos_cassette"]
     assert [(o["type"], o["label"]) for o in tape["options"]] == [("bool", "显示封面"), ("bool", "封面取色")]
     assert [v["label"] for v in tape["variants"]] == ["封面＋取色", "仅封面", "仅取色", "原版"]
-    assert [v["label"] for v in by_name["neos_cover"]["variants"]] == ["大封套", "黑胶唱盘"]
+    assert [v["label"] for v in by_name["neos_cover"]["variants"]] == ["封面流", "大封套", "黑胶唱盘"]
+    assert catalog.active_variant_label({}, by_name["neos_cover"]) == "封面流"
+    assert catalog.cycle_entry_variant("neos_cover") == ("neos_cover?style=stage", "大封套")
+    assert catalog.cycle_entry_variant("neos_cover?style=stage") == ("neos_cover?style=platter", "黑胶唱盘")
+    assert catalog.cycle_entry_variant("neos_cover?style=platter") == ("neos_cover", "封面流")
     # Complex multi-option media page stays clean (no unrequested variants).
     assert by_name["neos_media"]["variants"] == []
 

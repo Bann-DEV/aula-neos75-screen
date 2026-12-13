@@ -43,6 +43,23 @@ has the status bar; `<body data-status="off">` for pages without it), or none of
   only for gestures the user maps to `page_input`. Keep page navigation available and leave bindings to the user.
 - `<body data-audio>`: the page reads `spec` / `lvl_l` / `lvl_r`; the audio loopback capture runs only while
   such a page is on the screen.
+- `<body data-feeds="...">`: opt into incremental per-page feeds (`traffic`, `keymap`, `weather` / `weather:{city}`,
+  `calendar`, `audio`, `lyrics`, `media_history`, `typing`, `timer`, `state:<slug>` / `state:{channel}`, `status` / `status:{channel}`, `agent:{channel}`, `custom:<slug>` / `custom:{channel}`)
+  delivered in `DATA.feeds` (helper `widgetFeed(name)`). Unsubscribed pages never receive `feeds`. Built-in pages are authorized
+  by canonical path; custom pages can subscribe to `traffic`, `weather*`, `timer`, `state:*`, `status*`, and `custom:*` by default, or opt into
+  sensitive feeds (`keymap`, `calendar`, `audio`, `lyrics`, `media_history`, `typing`, `agent*`) via `settings.feed_grants`.
+- `<meta name="neos75:credits">` / `<meta name="neos75:credit">`: optional page attribution shown in the desktop page drawer (`[{"label":"灵感来源","text":"...","url":"https://..."}]` or plain text; only `https://` links are clickable). All stock-artwork pages credit designer **MSH**, the 12 extended pages & Cover Flow style credit community member **coolmanman**, and third-party adaptations credit their original MIT authors (see [`../SOURCES.md`](../SOURCES.md)).
+- `<meta name="neos75:actions">` & `<body data-control="...">`: declare interactive page actions (`[{"id","label","triggers":[...]}]` or compact `{"primary":"..."}`) that surface directly as buttons under the desktop live preview and bind to the 8 reserved Screen Action slots (`screen:primary`–`screen:right`, mapped onto any key/Fn combo in `按键映射` →「屏幕控制」`F16`–`F23` or filled via `填充 Fn 屏幕预设`, or onto PC knob actions `screen_primary`–`screen_right`). Pairing `data-feeds="state:my_app" data-control="state:my_app"` turns any custom HTML page into a persisted, hardware-controlled stateful page with zero Python backend code:
+  ```html
+  <meta name="neos75:actions" content='[
+    {"id":"increment","label":"+1","triggers":["screen:primary"]},
+    {"id":"decrement","label":"−1","triggers":["screen:prev"]},
+    {"id":"reset","label":"清零","triggers":["screen:secondary"]}
+  ]'>
+  <body data-status="off" data-feeds="state:my_app" data-control="state:my_app">
+  <!-- Read widgetFeed("state:my_app")?.data in window.render() -->
+  ```
+  Pages without `data-control` receive matched actions in `DATA.frame.actions` (`[{action, trigger}]`).
 
 | page | layout | content |
 |---|---|---|
@@ -51,9 +68,34 @@ has the status bar; `<body data-status="off">` for pages without it), or none of
 | `neos_hifi_player` | left strip | 84×84 封面替换左侧圆环（`cover=0` 关闭），右侧保留完整的曲目信息区、24 段实时频谱、进度与播放控制 |
 | `neos_nixie` | stock page 2 | millennium segment clock in the glass capsule, silver-blue glow |
 | `neos_cassette` | whole screen, no pill | 显示封面与封面取色默认都开启。`cover=0` 隐藏贴纸，`tint=0` 保留原色，两项可以组合 |
-| `neos_cover` | whole screen, page pill | 居中的 252×252 大封套或黑胶唱盘（`style=stage\|platter`），暂停时显示时间读数。仅大封套播放时显示 16 段迷你频谱 |
+| `neos_cover` | whole screen, page pill | 默认封面流，可切换大封套或黑胶唱盘（`style=coverflow\|stage\|platter`）。订阅 `media_history` 展示最近播放历史封面；封面流和大封套播放时显示 16 段迷你频谱 |
+| `neos_pomodoro` | whole screen, page pill | 专注计时（默认待开始，后台持久化 `timer` 数据源），支持 25/5/15 分钟周期、预览控制栏与硬件屏幕控制键，可选自动联动状态灯牌 |
+| `neos_vu` | whole screen | 左右声道输出峰值（dBFS）与 24 段频谱。`spec=0` 隐藏频谱，仍需采集系统音频 |
+| `neos_worldclock` | whole screen, page pill | 四城或双城（`layout=dual`），可选 12 小时制（`h12=1`） |
+| `neos_onair` | whole screen | 无边框玻璃状态灯牌（`mode=onair\|meeting\|focus\|away`，`sub` 自定义附言），支持预览控制栏 / 屏幕控制键切档与 `PUT /api/widget/feeds/status` 临时推送覆盖 |
+| `neos_keymap` | whole screen, page pill | 键位速查（`tab=knobs\|macros\|layer`，`layer=auto\|0\|1\|2`，左屏幕旋钮 / 右音量旋钮），只读订阅电脑端旋钮映射与已同步的 VIA 键位摘要，支持预览控制栏与屏幕控制键切换标签 |
+| `neos_network` | whole screen, page pill | 双向网速与最近 60 秒波形（`style=overlay\|split`，`unit=MB/s\|Mbps`），共用系统采样并防范计数器重置与休眠尖峰 |
+| `neos_agent` | whole screen, page pill | AI 任务进度与套餐用量（`view=hybrid\|quota`，可选 `channel` 独立频道），通过 `neos75ctl feed push` 或 `PUT /api/widget/feeds/{channel}` 推送 |
+| `neos_weather` | whole screen, page pill | 逐时天气（`city` 留空使用应用默认城市，`unit=c\|f`），定时拉取 Open-Meteo 实况与未来 6 小时温度曲线，断网自动回退带时间戳缓存 |
+| `neos_calendar` | whole screen, page pill | 日程与月历（`view=agenda\|month`），优先读取本机系统日历并支持 ICS 订阅链接或本地 `.ics` 文件，显示当月圆点与下一场倒计时 |
+| `neos_meeting` | whole screen, page pill | 会议状态（`view=both\|net\|audio`），同屏显示系统麦克风静音状态、输出音量、设备名与最近 60 秒双向网速波动 |
+| `neos_lyrics` | whole screen, no pill | 随歌双语歌词（`align=center\|left`，`trans=0` 隐藏译文），随播放进度同步滚动，优先匹配本地 `.lrc` 目录并可选联网查词，无词时回退曲目与封面氛围 |
+| `neos_typing` | whole screen, page pill | 打字节奏（`scale=100\|150\|200`），实时显示 WPM 速度表盘、今日峰值、敲击总数与连续输入时长；默认关闭，需在应用设置中手动开启 |
 | `neos_photo` | left strip or `full=1` | your picture (`src=`), like the stock custom-image page |
 
 四个音乐页通过 `music.js` 复用当前封面。用 `?artwork=none` 预览缺图状态时，正在播放、Hi-Fi 播放器和磁带会收起封面，恢复原版布局。沉浸封面会显示一张没有贴标的黑胶唱片。
 
 正在播放的黑胶露出约 42% 的直径，中心孔藏在封套内。封套和圆形唱片标签使用同一张图片。标签随播放转动，暂停时定格，继续播放时从原来的角度转动。
+
+封面流居中显示当前专辑，订阅内置 `media_history` 数据源展示最近播放的最多四张不同历史封面（自动排除当前曲目，缺位用几何图案填充）。历史记录由服务端统一采集并持久化，支持跨页、切换唱机样式、播放器暂停清空及应用重启后保留；可在桌面端「应用设置 → 页面数据源 → 播放历史」或 `neos75ctl capability set|clear media_history` 调整保留时长或手动清空。脱离服务直接打开 HTML 时保留页面内离线回退。
+
+## 计时、灯牌与时区
+
+- 专注计时由后台 `timer` 能力持久保存，默认处于「待开始」状态（不会切页即自动倒计时），在旋钮循环内切页或重启后自动续接并在后台按时唤醒；一旦从旋钮循环移出，页面即进入离线状态，后台计时会话、定时唤醒与联动状态灯牌会立即终止并重置，再次加回旋钮循环后重新以待开始状态启用。可通过桌面实时预览下方的动作栏、在「按键映射」绑定「屏幕控制」键（`屏确认` / `屏返回` / `屏−` / `屏+` / `屏↑`，或直接点击「填充 Fn 屏幕预设」一键填入空闲的 `Fn` 组合）、电脑端旋钮动作、或 `neos75ctl screen action` / `neos75ctl capability action timer ...` 控制开始、暂停、重置、调时与跳段；页面自身选项支持勾选「专注时联动状态灯牌」。
+- 屏幕控制遵循统一的两段式映射：物理按键 / `Fn` 组合 / 旋钮手势先通过「按键映射」或「旋钮」映射到预留的 8 个屏幕控制槽位（`F16`–`F23`，`screen:primary`～`screen:right`），再由当前屏幕页面通过 `<meta name="neos75:actions">` 声明绑定；绝不借用普通打字键或系统媒体键。
+- 灯牌可以直接在选项中设置，也支持通过预览控制栏、屏幕控制键或交给页面的旋钮手势切换档位；同时支持 `neos75ctl feed push status --mode meeting --sub "产品评审" --ttl 1800`（或 `PUT /api/widget/feeds/status`）临时覆盖显示，到期或清除后无缝恢复保存选项。灯牌只显示文字，不会控制系统勿扰或麦克风。
+- 世界时钟按顺序读取逗号分隔的 IANA 时区，例如 `zones=北京=Asia/Shanghai,Asia/Tokyo,Europe/London,America/Los_Angeles`。名称可以省略。昼夜标记按当地 6 点和 18 点划分，时差以电脑所在时区为准。
+- 键位速查只消费已发生的键盘读取与写入缓存及电脑端旋钮配置，不会在渲染期间额外轮询 VIA，也不暴露宏正文或程序路径；首次使用前打开桌面端「键盘」页同步一次即可看到宏、高级键和层键位。
+- 任务与额度支持通过 `neos75ctl feed push agent --source Codex --project Néos --state running --title "运行测试" --progress 60 --json`（或 `PUT /api/widget/feeds/agent[:名称]`）推送，任务与额度使用独立 TTL，到期或执行 `neos75ctl feed clear agent` 后自动清屏。
+- 逐时天气、日程日历、同步歌词、播放历史与打字节奏均可在桌面端「应用设置 → 页面数据源」或 `neos75ctl capability list|set|refresh|clear|action` 中管理：天气不会按 IP 自动定位；日历优先读取本机系统日历（可选 ICS 订阅链接或本地 `.ics` 文件，链接仅保留在服务端）；播放历史默认开启（保留 7 天，可改 24 小时 / 30 天 / 永久或随时清空）；打字节奏统计默认关闭，开启后仅传递无参敲击脉冲，绝不记录键值或字符。
+- 自定义页面可声明 `<body data-feeds="custom:myfeed">` 接入外部脚本推送（`neos75ctl feed push custom:myfeed --json '{"temp":26}'`），或声明 `<meta name="neos75:actions">` + `data-feeds="state:my_app" data-control="state:my_app"` 零后端代码实现跨重启持久化与硬件按键交互，均无需额外授权。

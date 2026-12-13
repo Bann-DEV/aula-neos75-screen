@@ -31,11 +31,12 @@ import os
 import queue
 import sys
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import knob_mac, knobpress
+from .live.actions import SCREEN_ACTIONS
 
 KNOBS = ("screen", "volume")
 GESTURES = ("cw", "ccw", "press", "hold_cw", "hold_ccw")
@@ -50,6 +51,7 @@ ACTIONS: dict[str, tuple[str, str, str | None]] = {
     "page_prev": ("屏幕上一页", "屏幕", None),
     "cycle_style": ("切换当前页样式", "屏幕", None),
     "page_input": ("交给当前页面", "屏幕", None),
+    **{a.knobmap_id: (a.name, "屏幕", None) for a in SCREEN_ACTIONS},
     "volume_up": ("音量 +", "音量与媒体", None),
     "volume_down": ("音量 −", "音量与媒体", None),
     "mute": ("静音", "音量与媒体", None),
@@ -392,8 +394,12 @@ WHEEL_ACTIONS = {"scroll_up": (1, False, False), "scroll_down": (-1, False, Fals
                  "zoom_in": (1, False, True), "zoom_out": (-1, False, True)}
 
 
+SCREEN_TRIGGER_ACTIONS: dict[str, str] = {a.knobmap_id: a.id for a in SCREEN_ACTIONS}
+
+
 def perform(action: Action, sender, step_page: Callable[[int], None],
-            cycle_style: Callable[[], None] | None = None) -> None:  # noqa: ANN001
+            cycle_style: Callable[[], None] | None = None,
+            screen_trigger: Callable[[str], None] | None = None) -> None:  # noqa: ANN001
     """Do `action` with `sender` (an `InputSender`); page steps go to `step_page(+1 / -1)`."""
     kind = action.kind
     if kind in ("page_next", "page_prev"):
@@ -401,6 +407,9 @@ def perform(action: Action, sender, step_page: Callable[[int], None],
     elif kind == "cycle_style":
         if cycle_style is not None:
             cycle_style()
+    elif kind in SCREEN_TRIGGER_ACTIONS:
+        if screen_trigger is not None:
+            screen_trigger(SCREEN_TRIGGER_ACTIONS[kind])
     elif kind == "calculator" and hasattr(sender, "calculator"):
         sender.calculator()
     elif kind in VK_ACTIONS and kind != "calculator" and hasattr(sender, "media"):
@@ -443,6 +452,9 @@ class KnobMapper:
                  step_page: Callable[[int], None] | None = None,
                  cycle_style: Callable[[], None] | None = None,
                  page_input: Callable[[str, str], bool] | None = None,
+                 screen_trigger: Callable[[str], None] | None = None,
+                 trigger_resolver: Callable[[], Mapping[int, str]] | None = None,
+                 on_trigger: Callable[[str], None] | None = None,
                  on_action: Callable[[dict], None] | None = None,
                  log: Callable[[str], None] | None = None, sender=None, hook_factory=None,
                  via_keys: dict[str, str] | None = None, suppress_media: bool = False,
@@ -458,6 +470,9 @@ class KnobMapper:
         self._step_page = step_page or (lambda direction: None)
         self._cycle_style = cycle_style or (lambda: None)
         self._page_input = page_input
+        self._screen_trigger = screen_trigger
+        self._trigger_resolver = trigger_resolver
+        self._on_trigger = on_trigger
         self._on_action = on_action or (lambda info: None)
         self._log = log or (lambda message: None)
         self.pc_input = PC_INPUT_SUPPORTED or (sender is not None and hook_factory is not None)
@@ -543,6 +558,17 @@ class KnobMapper:
         """The screen (re)connected: takeover has to be sent again."""
         self._queue.put(("resync", None))
 
+    def sync_triggers(self, wait: float = 0.0) -> None:
+        """Re-evaluate hook startup/options when active screen-action triggers change."""
+        if self._thread is None:
+            return
+        if wait:
+            done = threading.Event()
+            self._queue.put(("sync_triggers", done))
+            done.wait(wait)
+        else:
+            self._queue.put(("apply", None))
+
     def refresh_permissions(self, wait: float = 2.0) -> None:
         """Retry a failed input hook and recycle the macOS action sender after OS permissions change."""
         if self._thread is None:
@@ -575,6 +601,18 @@ class KnobMapper:
                     if kind == "resync":
                         self._takeover = None
                     self._apply()
+                elif kind == "sync_triggers":
+                    try:
+                        self._apply()
+                    finally:
+                        arg.set()
+                elif kind == "trigger":
+                    generation, trigger = arg
+                    if generation != self._generation:
+                        continue
+                    cb = self._on_trigger or self._screen_trigger
+                    if cb is not None:
+                        cb(trigger)
                 elif kind == "refresh_permissions":
                     try:
                         if self._mac and hasattr(self._sender, "close"):
@@ -615,11 +653,23 @@ class KnobMapper:
         if not self.pc_input:
             self.machine.config["enabled"] = False  # retain saved mappings for use on Windows
         capture = self.machine.capture()
+        active_triggers = self._trigger_resolver() if self._trigger_resolver is not None else {}
+        screen_actions: tuple[str, ...] = ()
+        if self._mac and active_triggers:
+            used_via = {str(v).lower() for v in self._via_keys.values()}
+            active_values = set(active_triggers.values())
+            screen_actions = tuple(
+                a.short_id for a in SCREEN_ACTIONS
+                if a.id in active_values and a.f_key.lower() not in used_via
+            )
+        has_triggers = bool(screen_actions) if self._mac else bool(active_triggers)
         options = dict(screen_press=capture.screen_press, block_screen_press=True, volume_turns=capture.volume_turns,
                        volume_press=capture.volume_press, releases=True)
         if self._mac:
             options.update(via_keys=self._via_keys, suppress_media=self.machine.config.get("suppress_media", False))
-        if self._listen_keyboard and self.pc_input and (capture.hook or self._mac and self._via_keys):
+            if screen_actions:
+                options["screen_actions"] = screen_actions
+        if self._listen_keyboard and self.pc_input and (capture.hook or (self._mac and self._via_keys) or has_triggers):
             if self._hook is None or self._hook_options != options:
                 self._stop_hook()
                 self._start_hook(options)
@@ -647,6 +697,11 @@ class KnobMapper:
         callbacks = {}
         if self._mac:
             callbacks["on_error"] = lambda code, message: self._queue.put(("error", (generation, code, message)))
+            if self._trigger_resolver is not None and options.get("screen_actions"):
+                callbacks["on_trigger"] = lambda trigger: self._queue.put(("trigger", (generation, trigger)))
+        elif self._trigger_resolver is not None:
+            callbacks["trigger_resolver"] = self._trigger_resolver
+            callbacks["on_trigger"] = lambda trigger: self._queue.put(("trigger", (generation, trigger)))
         try:
             hook = self._hook_factory(event, **options, **callbacks)
             hook.start()
@@ -693,10 +748,10 @@ class KnobMapper:
                 action = Action(stock, knob=action.knob, gesture=action.gesture)
             if stock_passes and action.kind == stock:
                 continue  # the original action already reached macOS, including a declined page input
-            if action.kind in ("page_next", "page_prev", "cycle_style"):
-                perform(action, None, self._step_page, self._cycle_style)
+            if action.kind in ("page_next", "page_prev", "cycle_style") or action.kind in SCREEN_TRIGGER_ACTIONS:
+                perform(action, None, self._step_page, self._cycle_style, self._screen_trigger)
             elif action.kind != "page_input":
                 if self._sender is None:
                     self._sender = knob_mac.MacInputSender() if self._mac else InputSender()
-                perform(action, self._sender, self._step_page, self._cycle_style)
+                perform(action, self._sender, self._step_page, self._cycle_style, self._screen_trigger)
             self._on_action({"knob": action.knob, "gesture": action.gesture, "action": action.kind})

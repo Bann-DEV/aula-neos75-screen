@@ -17,6 +17,7 @@ function loadMainImportHandler(customDir) {
     isDestroyed: () => false,
     webContents: { mainFrame, send() {} },
   };
+  const openedUrls = [];
   const electron = {
     app: {
       isPackaged: false,
@@ -38,7 +39,11 @@ function loadMainImportHandler(customDir) {
     Tray: class {},
     nativeImage: { createFromPath: () => ({}) },
     nativeTheme: { shouldUseDarkColors: true, on() {} },
-    shell: { showItemInFolder() {}, openPath: async () => "", openExternal: async () => true },
+    shell: {
+      showItemInFolder() {},
+      openPath: async () => "",
+      openExternal: async u => { openedUrls.push(u); return true; },
+    },
     clipboard: { writeText() {} },
   };
   const mod = { exports: {} };
@@ -58,7 +63,7 @@ function loadMainImportHandler(customDir) {
   vm.runInNewContext(src, sandbox, { filename: path.join(ROOT, "app", "main.js") });
   // Attach fake main window so isMainWindowFrame passes for our synthetic mainFrame.
   vm.runInNewContext("win = __fakeWin;", Object.assign(sandbox, { __fakeWin: fakeWin }));
-  return { handlers, mainFrame };
+  return { handlers, mainFrame, openedUrls };
 }
 
 test("Page 5 modal uses native <dialog> with modern-web-guidance rules and generalized media picker", () => {
@@ -153,6 +158,50 @@ test("import-html IPC copies HTML safely into customDir, avoids clobbering, and 
     assert.equal(existing.ok, true);
     assert.equal(existing.name, "my_cool_page");
     assert.equal(existing.alreadyPresent, true);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("open-external-url IPC strictly allows main-frame HTTPS URLs and renderer exposes drawer/settings credits", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "neos75-ext-url-"));
+  try {
+    const { handlers, mainFrame, openedUrls } = loadMainImportHandler(root);
+    const openExternal = handlers.get("open-external-url");
+    assert.ok(openExternal);
+
+    // Reject non-main-frame and unsafe protocols/credentials.
+    assert.equal(await openExternal({ senderFrame: { id: 999 } }, "https://example.com"), false);
+    for (const bad of [
+      "",
+      "http://example.com",
+      "file:///etc/passwd",
+      "javascript:alert(1)",
+      "https://user:pass@example.com/a",
+      "https://example.com/has space",
+      "not a url",
+    ]) {
+      assert.equal(await openExternal({ senderFrame: mainFrame }, bad), false, `should reject ${bad}`);
+    }
+    assert.equal(openedUrls.length, 0);
+
+    // Allow clean HTTPS URL from main frame.
+    assert.equal(
+      await openExternal({ senderFrame: mainFrame }, "https://codepen.io/tomhazledine/pen/RwxeVw"),
+      true,
+    );
+    assert.deepEqual(openedUrls, ["https://codepen.io/tomhazledine/pen/RwxeVw"]);
+
+    // Verify drawer and settings credits markup/wiring.
+    const html = fs.readFileSync(path.join(ROOT, "app", "renderer", "index.html"), "utf8");
+    const appJs = fs.readFileSync(path.join(ROOT, "app", "renderer", "app.js"), "utf8");
+    assert.match(html, /<ul\s+class="d-credits hidden"\s+id="d-credits"/);
+    assert.match(html, /<details\s+class="settings-advanced credits-fold"\s+id="s-credits">/);
+    assert.match(html, /设计师 MSH/);
+    assert.match(html, /社区用户 coolmanman/);
+    assert.match(html, /Tom Hazledine《CSS Cassette》/);
+    assert.match(appJs, /function renderDrawerCredits\(/);
+    assert.match(appJs, /function sanitizeCreditUrl\(/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

@@ -1311,7 +1311,7 @@ def verify_slim_bundle(unpacked_dir: Path) -> None:
     python = resources / "python"
     sp_dirs = python.glob("lib/python*/site-packages") if mac else [python / "Lib/site-packages"]
     for sp_dir in sp_dirs:
-        forbidden = ("numpy", "numpy.libs", "soundcard", "cffi", "pycparser", "pycaw", "comtypes", "keystone")
+        forbidden = ("numpy", "numpy.libs", "soundcard", "cffi", "pycparser", "keystone")
         leaked = [name for name in forbidden if (sp_dir / name).exists()]
         if leaked:
             raise RuntimeError(f"heavy/removed packages leaked into {sp_dir}: {leaked}")
@@ -1331,6 +1331,55 @@ def _electron_builder_bin() -> Path:
     sys.exit(f"electron-builder not found at {candidate}; run `npm --prefix app install`")
 
 
+def _electron_builder_cmd() -> list[str | Path]:
+    """Command prefix for electron-builder; on Windows, preload tools/win_fs_retry.cjs to survive AV EBUSY locks."""
+    if not MAC and sys.platform == "win32":
+        node = shutil.which("node")
+        cli_js = APP / "node_modules" / "electron-builder" / "cli.js"
+        preload = ROOT / "tools" / "win_fs_retry.cjs"
+        if node and cli_js.is_file() and preload.is_file():
+            return [node, "-r", preload, cli_js]
+    return [_electron_builder_bin()]
+
+
+def _is_win_transient_lock(exc: OSError) -> bool:
+    if isinstance(exc, PermissionError):
+        return True
+    return getattr(exc, "winerror", None) in (5, 32, 33)
+
+
+def _retry_win_io(fn, *, attempts: int = 12, base_delay: float = 0.08):  # noqa: ANN001, ANN202
+    """Retry brief Windows file/directory lock errors (AV real-time scans, Search Indexer)."""
+    for attempt in range(attempts):
+        try:
+            return fn()
+        except OSError as exc:
+            if sys.platform != "win32" or not _is_win_transient_lock(exc) or attempt + 1 >= attempts:
+                raise
+            time.sleep(min(0.6, base_delay * (1.45 ** attempt)))
+    raise AssertionError("unreachable")
+
+
+def _rmtree(path: Path, *, ignore_errors: bool = False) -> None:
+    if not path.exists() and not path.is_symlink():
+        return
+    try:
+        _retry_win_io(lambda: shutil.rmtree(path))
+    except OSError:
+        if not ignore_errors:
+            raise
+
+
+def _move_replace(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.exists() or dst.is_symlink():
+        if dst.is_dir() and not dst.is_symlink():
+            _rmtree(dst)
+        else:
+            _retry_win_io(dst.unlink)
+    _retry_win_io(lambda: shutil.move(str(src), str(dst)))
+
+
 def _write_eb_config(cfg_path: Path, *, out_dir: Path, res_dir: Path | None) -> Path:
     base_cfg = json.loads((APP / "package.json").read_text(encoding="utf-8")).get("build", {})
     cfg = dict(base_cfg)
@@ -1346,16 +1395,6 @@ def _write_eb_config(cfg_path: Path, *, out_dir: Path, res_dir: Path | None) -> 
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     cfg_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return cfg_path
-
-
-def _move_replace(src: Path, dst: Path) -> None:
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    if dst.exists() or dst.is_symlink():
-        if dst.is_dir() and not dst.is_symlink():
-            shutil.rmtree(dst)
-        else:
-            dst.unlink()
-    shutil.move(str(src), str(dst))
 
 
 def _remove_old_mac_bundle(dist: Path, arch: str) -> None:
@@ -1378,32 +1417,32 @@ def installer(
 ) -> Path:
     norm = normalize_arch(arch) if arch else ("arm64" if MAC else "x64")
     step(f"Installer (electron-builder, {norm})")
-    eb = _electron_builder_bin()
+    eb_cmd = _electron_builder_cmd()
     dist = APP / "dist"
     dist.mkdir(parents=True, exist_ok=True)
     staged_res = res_dir or RES
     work_out = out_dir or (APP / f"dist-{norm}")
     if work_out.exists():
-        shutil.rmtree(work_out)
+        _rmtree(work_out)
 
     if MAC:
         out_dmg = APP / f"dist-{norm}-dmg"
         out_zip = APP / f"dist-{norm}-zip"
         for d in (out_dmg, out_zip):
             if d.exists():
-                shutil.rmtree(d)
+                _rmtree(d)
         cfg_dir = _write_eb_config(CACHE / f"eb-{norm}-dir.json", out_dir=work_out, res_dir=staged_res)
         cfg_dmg = _write_eb_config(CACHE / f"eb-{norm}-dmg.json", out_dir=out_dmg, res_dir=None)
         cfg_zip = _write_eb_config(CACHE / f"eb-{norm}-zip.json", out_dir=out_zip, res_dir=None)
         try:
-            run([eb, "--mac", "dir", f"--{norm}", "--publish", "never", "--config", cfg_dir], cwd=APP)
+            run([*eb_cmd, "--mac", "dir", f"--{norm}", "--publish", "never", "--config", cfg_dir], cwd=APP)
             bundle = unpacked_dir_for(work_out, norm, mac=True)
 
             def _pack_dmg() -> None:
-                run([eb, "--mac", "dmg", f"--{norm}", "--prepackaged", bundle, "--publish", "never", "--config", cfg_dmg], cwd=APP)
+                run([*eb_cmd, "--mac", "dmg", f"--{norm}", "--prepackaged", bundle, "--publish", "never", "--config", cfg_dmg], cwd=APP)
 
             def _pack_zip() -> None:
-                run([eb, "--mac", "zip", f"--{norm}", "--prepackaged", bundle, "--publish", "never", "--config", cfg_zip], cwd=APP)
+                run([*eb_cmd, "--mac", "zip", f"--{norm}", "--prepackaged", bundle, "--publish", "never", "--config", cfg_zip], cwd=APP)
 
             def _verify_mac() -> None:
                 verify_slim_bundle(bundle)
@@ -1444,7 +1483,7 @@ def installer(
 
     cfg_win = _write_eb_config(CACHE / f"eb-{norm}-win.json", out_dir=work_out, res_dir=staged_res)
     try:
-        run([eb, "--win", "nsis", f"--{norm}", "--publish", "never", "--config", cfg_win], cwd=APP)
+        run([*eb_cmd, "--win", "nsis", f"--{norm}", "--publish", "never", "--config", cfg_win], cwd=APP)
         unpacked = unpacked_dir_for(work_out, norm, mac=False)
         with ThreadPoolExecutor(max_workers=3) as pool:
             futs = [
@@ -1468,7 +1507,7 @@ def installer(
         return dist / exe_name
     finally:
         cfg_win.unlink(missing_ok=True)
-        shutil.rmtree(work_out, ignore_errors=True)
+        _rmtree(work_out, ignore_errors=True)
 
 
 def _stage_arch(
@@ -1487,7 +1526,7 @@ def _stage_arch(
 ) -> None:
     target_res = res_dir or RES
     if target_res.exists():
-        shutil.rmtree(target_res)   # fails loudly when a file in it is in use
+        _rmtree(target_res)   # retries brief AV locks, still fails loudly when a file is genuinely in use
     target_res.mkdir(parents=True)
     if stage_only:
         if MAC:
@@ -1690,7 +1729,7 @@ def main() -> None:
             )
             return arch, installer(app_version, arch, res_dir=arch_res, out_dir=arch_out)
         finally:
-            shutil.rmtree(arch_res, ignore_errors=True)
+            _rmtree(arch_res, ignore_errors=True)
 
     try:
         with ThreadPoolExecutor(max_workers=len(arches)) as pool:

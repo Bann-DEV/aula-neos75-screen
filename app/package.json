@@ -33,8 +33,8 @@
     "start": "electron .",
     "fake": "electron . --fake",
     "shots": "electron . --fake --shots=screenshots",
-    "dist": "electron-builder --win nsis --x64 --publish never",
-    "dist:win:arm64": "electron-builder --win nsis --arm64 --publish never",
+    "dist": "node -r ../tools/win_fs_retry.cjs ./node_modules/electron-builder/cli.js --win nsis --x64 --publish never",
+    "dist:win:arm64": "node -r ../tools/win_fs_retry.cjs ./node_modules/electron-builder/cli.js --win nsis --arm64 --publish never",
     "dist:mac": "electron-builder --mac --arm64 --publish never",
     "dist:mac:x64": "electron-builder --mac --x64 --publish never",
     "typecheck": "tsc -p jsconfig.json --noEmit && tsc -p renderer/jsconfig.json --noEmit",
@@ -104,7 +104,9 @@
       "extendInfo": {
         "NSAudioCaptureUsageDescription": "采集系统输出音频，供键盘屏幕页面使用实时音频数据。",
         "NSAppleEventsUsageDescription": "读取已打开的 Apple Music 或 Spotify 曲目信息，供键盘屏幕页面显示。",
-        "NSAccessibilityUsageDescription": "用于在 macOS 上发送自定义旋钮快捷键与按需拦截媒体键。"
+        "NSAccessibilityUsageDescription": "用于在 macOS 上发送自定义旋钮快捷键与按需拦截媒体键。",
+        "NSCalendarsUsageDescription": "读取本机系统日历日程，供键盘屏幕日程页显示即将开始的会议与月历标记。",
+        "NSCalendarsFullAccessUsageDescription": "读取本机系统日历日程，供键盘屏幕日程页显示即将开始的会议与月历标记。"
       }
     },
     "win": {

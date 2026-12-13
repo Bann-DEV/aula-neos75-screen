@@ -20,8 +20,8 @@ the output; exit codes: `0` ok, `1` error, `2` bad usage/unknown item, `3` servi
 
 ```bash
 neos75ctl status --json                        # service, device, battery, runner, fps, pages, paths (root/custom_dir/data_dir)
-neos75ctl widgets --json                       # full page library: name, title, description, group, options, fps, path
-neos75ctl widgets --group custom --json        # only user custom pages (supports --search QUERY)
+neos75ctl widgets --json                       # full page library: name, title, description, group, category, options, fps, path
+neos75ctl widgets --group custom --json        # only user custom pages (also supports --category music|clock|system|focus|media|custom, --search QUERY)
 neos75ctl screenshot -o screen.jpg --json      # what the screen shows right now (Read the JPEG to see it)
 ```
 
@@ -69,13 +69,24 @@ neos75ctl new my_viz  --title "频谱"   --description "实时频谱" --layout b
 Full data fields, exact pixel coordinates, all 3 skeletons, CSS classes, option schemas, and troubleshooting are in [reference.md](reference.md). Key rules:
 
 1. **Exact viewport & stable layout**: 480x360, `overflow: hidden`, black `#000` background. Any visual approach works (DOM, SVG, Canvas 2D, Grid/Flex, skeuomorphic or minimal) — just keep structural elements anchored so variable-length text, empty fields (`""`), CJK/Latin line-height differences, or changing digit widths (`0%` -> `100%`; `tabular-nums` helps) don't unintentionally shift surrounding chrome.
-2. **Live data contract & clean states**: include `../widgets/data.js`, define `window.render = () => { ... }` reading `DATA.*`, and call `render()` once. Design intentional idle/missing states (`!DATA.has_media`, empty `artist`, `dur === 0`, `temp == null`, `kb_battery == null`), and skip redundant DOM writes when values haven't changed (`widgetDOM.*` helpers in `data.js`) so static scenes settle cleanly.
+2. **Live data contract & clean states**: include `../widgets/data.js`, define `window.render = () => { ... }` reading `DATA.*`, and call `render()` once. For incremental feeds (e.g. `<body data-feeds="custom:myfeed">`, `state:my_app`, `timer`, `weather`, `status`, `traffic`), read `widgetFeed("...")` and handle empty / stale / disabled states cleanly. Design intentional idle/missing states (`!DATA.has_media`, empty `artist`, `dur === 0`, `temp == null`, `kb_battery == null`), and skip redundant DOM writes when values haven't changed (`widgetDOM.*` helpers in `data.js`) so static scenes settle cleanly.
 3. **Offline-friendly fonts & assets**: prefer bundled local fonts (`MiSans` via `../neos/neos.css`, local `.woff2` under `../vendor/` or beside the page) and local assets so typography renders reliably offline, unless the user's page specifically pulls live web content.
 4. **Status bar & page pill**: include `../neos/status.js` **after** your inline `<script>`. Use `<body data-status="off">` when the background has no stock status bar, and `data-pill="off"` (or `data-pill="x,y"`) to hide/move the `Page N` pill.
 5. **Let the runner pace animation** using measured render and frame acknowledgement times. Omit both FPS attributes by default. Use `data-max-fps` to cap the rate or match it to `data-fps` for a fixed target. Advance animation by `DATA.frame.dt_ms` only when `DATA.frame?.active`. Keep motion local for 16x16 tile updates. `data-quality="30..95"` tunes JPEG quality (default 88).
-6. **App-configurable options & quick style variants**: declare `<meta name="neos75:title">`, `<meta name="neos75:description">`, `<meta name="neos75:options" content='[...]'>` (`text`, `number`, `file`, `select`, `bool`; set `"quick": true` on a style/mode option, or declare multi-option combo presets via `<meta name="neos75:variants" content='[{"label":"...","options":{...}}]'>`). Add `<body data-live-options>` and read `DATA.options` inside `window.render()` so clicking variants under the live screen (or triggering the `cycle_style` knob action) updates in place without reloading the tab.
-7. **Visual style**: default to the official Néos aesthetic unless the user asks for another style — build on `../official/jpg/` artwork and `../neos/neos.css` (`MiSans`, weights 200–400, classes `pill`, `track`, `big`, `lbl`, `dim`, `strip`, `chrome-text`), thin white typography, `#131419` hairline pills (`#3a3a3d`), and polished-metal hairlines. Read `neos_dir/*.html` for real examples before inventing styles; avoid generic neon/AI-slop gradients.
-8. **Live Hot-Reload**: editing any `.html` file that is already in the active knob cycle **automatically reloads on the live screen within ~1 s** — no `restart` needed!
+6. **App-configurable options, category, credits & quick style variants**: declare `<meta name="neos75:title">`, `<meta name="neos75:description">`, optional `<meta name="neos75:category" content="music|clock|system|focus|media|custom">` (custom pages default to `custom` and always remain visible under「我的页面」), optional `<meta name="neos75:credit" content="...">` or `<meta name="neos75:credits" content='[{"label":"灵感来源","text":"...","url":"https://..."}]'>` (shown in the desktop page drawer; only `https://` links are clickable), and `<meta name="neos75:options" content='[...]'>` (`text`, `number`, `file`, `select`, `bool`; set `"quick": true` on a style/mode option, or declare multi-option combo presets via `<meta name="neos75:variants" content='[{"label":"...","options":{...}}]'>`). Add `<body data-live-options>` and read `DATA.options` inside `window.render()` so clicking variants under the live screen (or triggering the `cycle_style` knob action) updates in place without reloading the tab.
+7. **Interactive & stateful pages (zero backend code)**: declare `<meta name="neos75:actions" content='[{"id":"...","label":"...","triggers":[...]}]'>` to expose buttons directly under the desktop preview and bind the 8 reserved Screen Action triggers (`screen:primary|secondary|prev|next|up|down|left|right`). Add `data-feeds="state:my_app" data-control="state:my_app"` on `<body>` so matched actions automatically persist in the background `StateStoreProvider` (`set`, `patch`, `increment`, `decrement`, `toggle`, `cycle`, `start_countdown`, `stop_countdown`, `reset`, `clear`; supports `daily_reset` & `countdown` background wake rules, strictly cycle-scoped so removing the page from the knob cycle immediately kills its tab and background rules until re-added):
+   ```html
+   <meta name="neos75:actions" content='[
+     {"id":"increment","label":"+1 喝水","triggers":["screen:primary","knob:screen_press"]},
+     {"id":"decrement","label":"−1","triggers":["screen:prev"]},
+     {"id":"reset","label":"清零","triggers":["screen:secondary"]}
+   ]'>
+   <body data-status="off" data-feeds="state:my_app" data-control="state:my_app">
+   <!-- In window.render(): const st = widgetFeed("state:my_app")?.data || {}; -->
+   ```
+   Pages without `data-control` receive matched triggers in `DATA.frame.actions` (`[{action, trigger}]`) while active.
+8. **Visual style**: default to the official Néos aesthetic unless the user asks for another style — build on `../official/jpg/` artwork and `../neos/neos.css` (`MiSans`, weights 200–400, classes `pill`, `track`, `big`, `lbl`, `dim`, `strip`, `chrome-text`), thin white typography, `#131419` hairline pills (`#3a3a3d`), and polished-metal hairlines. Read `neos_dir/*.html` for real examples before inventing styles; avoid generic neon/AI-slop gradients.
+9. **Live Hot-Reload**: editing any `.html` file that is already in the active knob cycle **automatically reloads on the live screen within ~1 s** — no `restart` needed!
 
 ### 2.4 Check, edge-test & iterate offline (Works in Release too!)
 
@@ -108,7 +119,7 @@ up to 8 host pages can be active at once.
 ```bash
 neos75ctl pages --json                                           # current Page 7.. list
 neos75ctl pages set neos_clock neos_system neos_player --json    # replace whole list (1..8)
-neos75ctl pages add neos_nixie --at 8 --json                     # insert at Page 8 (default: end)
+neos75ctl pages add neos_weather --at 8 --json                   # built-ins also include neos_weather, neos_calendar, neos_meeting, neos_lyrics, neos_typing, neos_onair, neos_agent, neos_keymap, neos_network
 neos75ctl pages replace 8 neos_hifi_clock --json                 # swap Page 8 in place
 neos75ctl pages remove 9 --json                                  # remove by page number or name
 neos75ctl pages move 10 7 --json                                 # move Page 10 to Page 7
@@ -132,7 +143,7 @@ neos75ctl knobs reset screen.cw --json             # omit target to reset all
 neos75ctl knobs off --json                         # or: on
 ```
 
-Available actions include `default`, `none`, `page_next`, `page_prev`, `page_input`, `cycle_style`, `volume_up`, `volume_down`, `mute`, `play_pause`,
+Available actions include `default`, `none`, `page_next`, `page_prev`, `page_input`, `cycle_style`, `screen_primary`, `screen_secondary`, `screen_prev`, `screen_next`, `screen_up`, `screen_down`, `screen_left`, `screen_right`, `volume_up`, `volume_down`, `mute`, `play_pause`,
 `media_next`, `media_prev`, `scroll_up|down|left|right`, `zoom_in|out`, `keys`, `run`.
 
 Only foreground pages with `<body data-knob-input>` receive gestures the user explicitly maps to
@@ -150,10 +161,11 @@ neos75ctl kb status --json                                       # layers, rows�
 neos75ctl kb catalog --section keycodes --search mute --json     # sections: keycodes | effects | system | knobs
 neos75ctl kb battery --json
 
-# Remap keys & firmware knobs (KEYCODE accepts hex 0x0004, decimal, names like Esc/Mute/LCD+/M1/TD1/MO(1), or combos like Ctrl+C)
+# Remap keys & firmware knobs (KEYCODE accepts hex 0x0004, decimal, names like Esc/Mute/LCD+/M1/TD1/MO(1), screen control keys screen:primary..right / 屏确认..屏→ (F16..F23, 0x6B..0x72), or combos like Ctrl+C)
 neos75ctl kb key 0 3 1 A --json                                  # layer 0, row 3, col 1 -> A
 neos75ctl kb knob 0 volume cw Vol+ --json                        # layer 0, volume|screen, cw|ccw|press
 neos75ctl kb knob 1 screen press Calc --json
+neos75ctl kb preset status --json                                # reversible Fn-layer preset for F16..F23 screen controls (also apply | restore [--force])
 
 # RGB lighting (no args = show current)
 neos75ctl kb lighting --json
@@ -193,6 +205,31 @@ neos75ctl settings --json       # interval, quality, run_on_start, extra_dirs; s
 neos75ctl events --count 5 --type page,knob,knob_action   # JSON lines stream
 neos75ctl log --lines 40 --json
 neos75ctl knob next --json      # next | prev (press: fake device only)
+neos75ctl screen action toggle --json                                                                     # dispatch action ID or trigger (e.g. toggle, screen:primary) to active page
+neos75ctl feed list --json                                                                                # inspect system, capability & external feed channels
+neos75ctl feed push agent --source Codex --project Néos --state running --title "运行测试" --progress 60 --json
+neos75ctl feed push status --mode meeting --sub "产品评审" --ttl 1800 --json                               # temporary neos_onair override (auto-reverts on expiry)
+neos75ctl feed push custom:myfeed --json '{"temp":26,"label":"书房"}' --ttl 3600 --json                    # generic JSON push for custom pages (<body data-feeds="custom:myfeed">)
+neos75ctl feed clear custom:myfeed --json                                                                 # also works for agent[:slug] and status[:slug]
+neos75ctl state get my_app --json                                                                         # persisted page state store (state:my_app; also set|patch|clear)
+neos75ctl state patch my_app '{"count":3}' --json
+neos75ctl capability list --json                                                                          # weather, calendar, audio, lyrics, media_history, typing, timer, state
+neos75ctl capability set weather city=上海 --json                                                          # calendar: source=auto|system|ics ics_url=... ics_path=...
+neos75ctl capability set lyrics online=true lyrics_dir=/path/to/lrc --json
+neos75ctl capability set media_history ttl_hours=168 max_items=8 --json                                    # ttl_hours: 0=permanent, 24|168|720; enabled=true|false
+neos75ctl capability set typing enabled=true --json                                                       # opt-in keyless cadence stats only
+neos75ctl capability set timer link_status=true --json                                                    # auto-link focus timer with status sign (also exposed as page option)
+neos75ctl capability action timer toggle --json                                                           # invoke stateful capability action (timer: toggle|start|pause|reset|skip|inc|dec)
+neos75ctl capability refresh weather --json
+neos75ctl capability clear media_history --json                                                           # clear persisted history / cache for a capability
 ```
+
+Built-in capability, stateful runtime & feed platform:
+- `GET /api/capabilities`, `PUT /api/capabilities/{name}`, `POST /api/capabilities/{name}/refresh`, `POST /api/capabilities/{name}/clear`, `POST /api/capabilities/{name}/action` manage built-in providers (`weather`, `calendar`, `audio`, `lyrics`, `media_history`, `typing`, `timer`, `state`) with demand-driven lifecycle and 0%-idle-CPU background wake scheduling.
+- `POST /api/screen/action` (`{"action": ...}` or `{"trigger": ...}`) dispatches UI/CLI/hardware `screen:*` slot triggers (`F16`–`F23`) to the foreground page's `data-control` capability or `DATA.frame.actions`.
+- `GET /api/keyboard/via/screen-preset` and `POST /api/keyboard/via/screen-preset/{apply,restore}` safely fill idle `Fn` layer combos (`Fn+圆键`, `Fn+屏幕旋钮`, `Fn+Home/End/,/.`) with `F16`–`F23` without overwriting custom bindings, and restore them cleanly.
+- `GET/PUT/PATCH/DELETE /api/widget/state/{ns}` (header `X-Neos75-Token` required, 16 KiB max, depth <= 6, max 32 namespaces) persists generic page state with optional `daily_reset` / `countdown` background rules.
+- `PUT/DELETE /api/widget/feeds/{channel}` (header `X-Neos75-Token` required) accepts `agent[:slug]`, `status[:slug]`, and generic JSON `custom:<slug>` (16 KiB max, depth <= 6, optional TTL).
+- Custom HTML pages can subscribe to `traffic`, `weather*`, `timer`, `state:*`, `status*`, and `custom:*` by default (`data-feeds="state:my_app" data-control="state:my_app"` -> `widgetFeed("state:my_app")?.data`). Sensitive topics (`keymap`, `calendar`, `audio`, `lyrics`, `media_history`, `typing`, `agent*`) require explicit `settings.feed_grants` (e.g. `data-feeds="media_history"` -> `widgetFeed("media_history")?.items`).
 
 For scripts or custom integrations talking directly to `127.0.0.1:47575` (`X-Neos75-Token` from `service.json`), see [API.md](../../../sdk/src/neos75screen/service/API.md).

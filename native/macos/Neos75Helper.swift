@@ -252,7 +252,7 @@ func requestPermission(_ pane: String) -> JSON {
 }
 
 func usage() -> Never {
-    fputs("Usage: Neos75Helper capabilities | request-permission PANE | sensors [--interval SEC] | media-watch [--once | --interval SEC] [--system-media DIR] | audio-tap | knob-listen [options] | action-send\n", stderr)
+    fputs("Usage: Neos75Helper capabilities | request-permission PANE | calendar [--start SEC] [--end SEC] | sensors [--interval SEC] | media-watch [--once | --interval SEC] [--system-media DIR] | audio-tap | knob-listen [options] | action-send\n", stderr)
     exit(2)
 }
 
@@ -265,6 +265,8 @@ enum Neos75Helper {
         var once = false
         var interval: Double?
         var systemMedia: String?
+        var calStart: Double?
+        var calEnd: Double?
         if args.first == "media-watch" {
             var index = 1
             while index < args.count {
@@ -285,6 +287,24 @@ enum Neos75Helper {
                     usage()
                 }
             }
+        } else if args.first == "calendar" {
+            var index = 1
+            while index < args.count {
+                switch args[index] {
+                case "--start":
+                    guard index + 1 < args.count, let value = Double(args[index + 1]),
+                          value.isFinite else { usage() }
+                    calStart = value
+                    index += 2
+                case "--end":
+                    guard index + 1 < args.count, let value = Double(args[index + 1]),
+                          value.isFinite else { usage() }
+                    calEnd = value
+                    index += 2
+                default:
+                    usage()
+                }
+            }
         } else if args.count == 3, args[0] == "sensors", args[1] == "--interval",
                   let value = Double(args[2]), value.isFinite, value > 0 {
             interval = value
@@ -295,7 +315,7 @@ enum Neos75Helper {
         }
 
         // One-shot permission commands must honor the parent's SIGTERM timeout during native calls.
-        if !reqPerm && args.first != "capabilities" { watchSignals() }
+        if !reqPerm && args.first != "capabilities" && args.first != "calendar" { watchSignals() }
         // Only change pipe flags on streaming commands; an interactive shell shares its tty flags.
         var outputStat = stat()
         if (!once && (args[0] == "knob-listen" || args[0] == "audio-tap" || args[0] == "media-watch" || interval != nil)),
@@ -308,6 +328,7 @@ enum Neos75Helper {
             case "knob-listen": try listenKnobs(Array(args.dropFirst()))
             case "capabilities": try jsonLine(capabilities())
             case "request-permission": try jsonLine(requestPermission(args[1]))
+            case "calendar": try jsonLine(calendarSnapshot(start: calStart, end: calEnd))
             case "sensors":
                 if let interval { try periodic(interval, sensors) } else { try jsonLine(sensors()) }
             case "media-watch":

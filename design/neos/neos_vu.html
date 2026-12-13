@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="neos75:title" content="立体声电平">
+<meta name="neos75:description" content="两支独立指针跟随左右声道，下方显示实时频谱。">
+<meta name="neos75:category" content="music">
+<meta name="neos75:credits" content='[{"label":"灵感来源","text":"致谢社区用户 coolmanman"}]'>
+<meta name="neos75:options" content='[
+  {"key":"style","type":"select","label":"背光","quick":true,"default":"warm","choices":[["warm","暖象牙"],["blue","冰蓝"],["vfd","青瓷"]]},
+  {"key":"spec","type":"bool","label":"显示频谱","on":"","off":"0","default":true},
+  {"key":"damping","type":"select","label":"指针阻尼","default":"medium","choices":[["fast","灵敏"],["medium","标准"],["slow","平缓"]]}
+]'>
+<link rel="stylesheet" href="neos.css">
+<style>
+body { --lamp: #ffd489; --paper: #fff4d6;
+  background: repeating-linear-gradient(#ffffff03 0 1px,#0001 1px 2px), linear-gradient(#38393b,#212124 67%,#161619);
+  box-shadow: inset 0 1px 1px #939598, inset 0 -2px 1px #080809; }
+body[data-tone="blue"] { --lamp: #7fbaff; --paper: #dcf5ff; }
+body[data-tone="vfd"] { --lamp: #60ebc6; --paper: #d3fff1; }
+header { position: absolute; inset: 23px 22px auto; display: flex; gap: 17px; align-items: center;
+  color: #d6d6d7; font-size: 14px; font-weight: 550; letter-spacing: .21em; text-shadow: 0 1px 1px #000; }
+header::before, header::after { content: ""; height: 2px; flex: 1; background: #121315; border-bottom: 1px solid #ffffff20; }
+#pair { position: absolute; inset: 62px 15px auto; display: flex; gap: 12px; }
+.meter { position: relative; width: 219px; height: 176px; border-radius: 10px; overflow: hidden;
+  background: radial-gradient(ellipse at 50% 61%,var(--paper) 33%,var(--lamp) 100%);
+  box-shadow: 0 1px 0 2px #747579,0 -1px 0 2px #111,0 4px 6px #0008; }
+.meter::after { content: ""; position: absolute; inset: 0; border-radius: inherit;
+  box-shadow: inset 0 0 0 5px #131315,inset 0 0 0 6px #454344,inset 0 9px 16px 2px #170b0080,
+    inset 0 -5px 14px 1px #130d0066;
+  background: linear-gradient(161deg,#fff3,transparent 48%,#0000 65%,#ffffff26); }
+svg { width: 100%; height: 100%; color: #292523; }
+.channel { position: absolute; bottom: 14px; left: 17px; font-size: 21px; font-weight: 630; color: #292523; }
+.pivot { position: absolute; width: 56px; height: 56px; left: 81.5px; top: 137px; border-radius: 50%;
+  background: radial-gradient(ellipse at 49% 30%,#55565a,#232426 42%,#09090a 60%);
+  box-shadow: 0 -1px 0 #454446, 0 0 0 2px #101010, 1px -2px 4px #0006; }
+#analyzer { position: absolute; inset: auto 15px 21px; height: 64px; display: flex; align-items: end;
+  padding: 0 13px 10px; box-sizing: border-box; gap: 6px; border-radius: 6px;
+  background: #0c0d0e; box-shadow: inset 0 2px 6px #000, 0 1px 0 #ffffff35; }
+#analyzer i { flex: 1; background: repeating-linear-gradient(to top,var(--lamp) 0 3px,transparent 3px 5px); }
+.quiet #analyzer { display: none; }
+.quiet #pair { top: 89px; }
+.quiet header { top: 42px; }
+.quiet::after { content: ""; position: absolute; inset: auto 162px 46px; height: 13px;
+  background: repeating-linear-gradient(90deg,#111 0 3px,#ffffff1a 3px 4px,transparent 4px 8px); }
+</style></head>
+<body data-audio data-status="off" data-pill="off" data-live-options data-fps="20" data-max-fps="24" data-quality="84">
+<header>STEREO PEAK</header>
+<main id="pair"></main><div id="analyzer"></div>
+<script src="../widgets/data.js"></script>
+<script>
+// Channel sample peaks from the output stream, displayed on a compressed dBFS scale.
+const marks = [-48, -30, -20, -12, -6, -3, 0];
+function angle(db) {
+  const i = marks.findIndex(v => db <= v);
+  if (i <= 0) return i === 0 ? -40 : 40;
+  return -40 + (i - (marks[i] - db) / (marks[i] - marks[i - 1])) * 80 / 6;
+}
+const xy = (a, r) => [109.5 + r * Math.sin(a * Math.PI / 180), 165 - r * Math.cos(a * Math.PI / 180)];
+const red = "#b42519";
+function meter(channel) {
+  const el = document.getElementById("pair").appendChild(document.createElement("div"));
+  el.className = "meter";
+  const scale = [];
+  const path = (a, b, r, color, w) => scale.push(`<path d="M${xy(a,r)}A${r} ${r} 0 0 1 ${xy(b,r)}"
+    fill="none" stroke="${color}" stroke-width="${w}"/>`);
+  path(-40, 40, 105, "currentColor", 1);
+  path(-40, angle(-3), 114, "currentColor", 2);
+  path(angle(-3), 40, 113, red, 5);
+  for (let i = 0; i <= 30; i++) {
+    const a = -40 + i * 80 / 30, major = i % 5 === 0, color = i >= 25 ? red : "currentColor";
+    scale.push(`<path d="M${xy(a, 114)}L${xy(a, major ? 125 : 119)}" stroke="${color}" stroke-width="${major ? 2 : 1}"/>`);
+    if (major) {
+      const [x, y] = xy(a, 136);
+      scale.push(`<text x="${x}" y="${y + 5}" font-size="13" font-weight="600" fill="${color}"
+        transform="rotate(${a} ${x} ${y})">${marks[i / 5]}</text>`);
+    }
+  }
+  el.innerHTML = `<svg viewBox="0 0 219 176" text-anchor="middle">
+    ${scale.join("")}
+    <text x="109.5" y="105" font-size="16" font-weight="550" fill="currentColor">dBFS</text>
+    <g><path d="M109.5 165V39" stroke="#24180444" stroke-width="3" transform="translate(3,2)"/>
+      <path d="M107.7 165l1.1-126h1.4l1.1 126" fill="#a41b10"/></g>
+    </svg><div class="pivot"></div><div class="channel">${channel}</div>`;
+  return {needle: el.querySelector("g"), a: 0};
+}
+const pair = [meter("L"), meter("R")];
+const bars = Array.from({length: 24}, () => document.getElementById("analyzer").appendChild(document.createElement("i")));
+window.render = () => {
+  const {style, spec, damping} = DATA.options;
+  widgetDOM.attr(document.body, "data-tone", style || "warm");
+  document.body.classList.toggle("quiet", spec === "0");
+  const dt = DATA.frame?.active ? DATA.frame.dt_ms : 0;
+  const tau = damping === "fast" ? 25 : damping === "slow" ? 180 : 80;
+  pair.forEach((meter, i) => {
+    const level = (i ? DATA.lvl_r : DATA.lvl_l) || 0;
+    const target = angle(20 * Math.log10(Math.max(level, 0.0001)));
+    const k = dt ? 1 - Math.exp(-dt / (target > meter.a ? tau * 0.55 : tau)) : 1;
+    meter.a += (target - meter.a) * k;
+    widgetDOM.attr(meter.needle, "transform", `rotate(${meter.a.toFixed(1)} 109.5 165)`);
+  });
+  if (spec !== "0") bars.forEach((el, i) => {
+    const value = Math.max(0, Math.min(1, DATA.spec?.[i] || 0));
+    widgetDOM.style(el, "height", 3 + Math.round(value * 9) * 5 + "px");
+  });
+};
+render();
+</script>
+<script src="status.js"></script></body></html>

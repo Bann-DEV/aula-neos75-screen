@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="neos75:title" content="随歌">
+<meta name="neos75:description" content="随当前播放进度同步显示双语歌词，无歌词时展示曲目与封面氛围。">
+<meta name="neos75:category" content="music">
+<meta name="neos75:credits" content='[{"label":"灵感来源","text":"致谢社区用户 coolmanman"}]'>
+<meta name="neos75:options" content='[
+  {"key":"align","type":"select","label":"对齐","quick":true,"default":"center","choices":[["center","居中"],["left","左对齐"]]},
+  {"key":"trans","type":"bool","label":"显示翻译","on":"","off":"0","default":true}
+]'>
+<link rel="stylesheet" href="neos.css">
+<style>
+body { --sub: #b3b8c1; font-variant-numeric: tabular-nums; background: #0b111c; }
+* { box-sizing: border-box; }
+.line { display: block; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+[hidden] { display: none !important; }
+strong { font-weight: 500; }
+#back { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; filter: blur(29px) brightness(.39); transform: scale(1.4); }
+#shade { position: absolute; inset: 0; background: linear-gradient(125deg,#0b112555,#090d1530 35%,#050812af); }
+img:not([src]) { display: none; }
+#thumb { position: absolute; left: 24px; top: 20px; width: 54px; height: 54px; border-radius: 7px; object-fit: cover; box-shadow: 0 3px 13px #0006; }
+#song { position: absolute; left: 92px; top: 20px; width: 275px; }
+#song strong { font-size: 20px; }
+#song small { color: #dee4ee; font-size: 15px; margin-top: 4px; }
+#thumb:not([src]) + #song { left: 25px; width: 342px; }
+#position { position: absolute; top: 38px; right: 25px; color: #e2ebf3; font-size: 16px; }
+#verses { position: absolute; top: 100px; left: 25px; width: 430px; text-align: center; }
+#verses.left { text-align: left; }
+#prev, #after { font-size: 19px; line-height: 39px; color: #d3e1f8b8; height: 39px; }
+#middle { height: 118px; display: flex; flex-direction: column; justify-content: center; gap: 9px; }
+#lyric { font-size: 29px; line-height: 37px; font-weight: 530; text-shadow: 0 2px 9px #0005;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+#translation { font-size: 17px; color: #e3ebfd; }
+#track { top: 331px; left: 26px; width: 428px; background: #fff4; }
+#verses.fallback { top: 65px; }
+.fallback #middle { height: 157px; }
+</style></head>
+<body data-status="off" data-pill="off" data-live-options data-feeds="lyrics" data-max-fps="6">
+<img id="back" alt=""><div id="shade"></div>
+<div id="heading"><img id="thumb" alt=""><div id="song"><strong id="trackName" class="line"></strong><small id="artistName" class="line"></small></div></div>
+<div id="position"></div>
+<div id="verses">
+  <div id="prev" class="line"></div>
+  <div id="middle"><div id="lyric"></div><div id="translation" class="line"></div></div>
+  <div id="after" class="line"></div>
+</div>
+<div id="track" class="track"><i id="fill"></i></div>
+<script src="../widgets/data.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const put = (id, text) => widgetDOM.text($(id), text);
+const sampleLyrics = {
+  title: "Aerial Cartography",
+  artist: "Low Tide Orchestra",
+  lines: [
+    { t: 123, text: "把黄昏折成一张船票", trans: "Fold the dusk into a ticket" },
+    { t: 128, text: "沿着海风画下的航线", trans: "We trace the course the sea breeze drew" },
+    { t: 132, text: "灯塔亮在潮汐之间", trans: "A beacon glows between the tides" },
+    { t: 138, text: "我们等一班蓝色的夜", trans: "We wait for night to sail in blue" },
+    { t: 144, text: "让每朵浪花靠岸", trans: "Let every wave come ashore" },
+  ],
+};
+window.render = () => {
+  const live = !!(DATA.feeds || DATA.frame);
+  const d = widgetFeed("lyrics") || (!live && Q.get("sample") !== "0" ? sampleLyrics : null);
+  const hasTrack = !!DATA.has_media;
+  const pos = Number.isFinite(DATA.pos) ? Math.max(0, DATA.pos) : 0;
+  const dur = Number.isFinite(DATA.dur) ? Math.max(0, DATA.dur) : 0;
+  const lines = hasTrack && d && Array.isArray(d.lines) && d.title === DATA.title && d.artist === DATA.artist
+    ? d.lines
+    : [];
+  let n = -1;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (lines[i] && Number.isFinite(lines[i].t) && lines[i].t <= pos) { n = i; break; }
+  }
+  const current = n >= 0 ? lines[n] : null;
+  const art = hasTrack ? (DATA.artwork || "") : "";
+
+  widgetDOM.image($("back"), art);
+  widgetDOM.image($("thumb"), current ? art : "");
+  $("heading").hidden = !current;
+  $("verses").classList.toggle("left", !!current && DATA.options.align === "left");
+  $("verses").classList.toggle("fallback", !current);
+
+  put("trackName", DATA.title || "");
+  put("artistName", DATA.artist || "");
+  put("position", hasTrack ? mmss(pos) : "");
+  put("prev", current ? (lines[n - 1]?.text || "") : "");
+  put("lyric", current?.text || (hasTrack ? (DATA.title || "正在播放") : "暂无播放"));
+  const subText = current
+    ? (DATA.options.trans === "0" ? "" : (current.trans || ""))
+    : (hasTrack ? (DATA.artist || "") : "");
+  put("translation", subText);
+  $("translation").hidden = !subText;
+  put("after", current ? (lines[n + 1]?.text || "") : "");
+
+  $("track").hidden = !hasTrack || !dur;
+  widgetDOM.style($("fill"), "width", (dur ? Math.min(1, pos / dur) * 100 : 0) + "%");
+};
+render();
+</script><script src="status.js"></script></body></html>

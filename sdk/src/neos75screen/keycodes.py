@@ -9,6 +9,8 @@ page; custom keycode 15 / 16 of the official definition).
 """
 from __future__ import annotations
 
+from .live.actions import SCREEN_ACTIONS, SCREEN_ACTIONS_BY_QMK
+
 KC_NO, KC_TRNS = 0x0000, 0x0001
 QK_MODS, QK_MODS_MAX = 0x0100, 0x1FFF
 QK_MOD_TAP, QK_LAYER_TAP = 0x2000, 0x4000
@@ -95,6 +97,14 @@ def _mods(m: int) -> str:
     return "+".join(side + name for bit, name in MOD_NAMES if m & bit)
 
 
+def screen_action_describe(code: int) -> dict | None:
+    """Friendly descriptor when `code` is one of the 8 dedicated Screen Action keycodes (F16..F23)."""
+    action = SCREEN_ACTIONS_BY_QMK.get(code & 0xFFFF)
+    if action is None:
+        return None
+    return {"code": action.qmk_code, "label": action.short_label, "name": action.picker_name, "action": action.id}
+
+
 def describe(code: int) -> dict:
     """{code, label, name, group} for any keycode; unknown ones show as hex."""
     code &= 0xFFFF
@@ -151,9 +161,11 @@ def catalog() -> list[dict]:
     shortcuts = [0x0100 | 0x06, 0x0100 | 0x19, 0x0100 | 0x1B, 0x0100 | 0x1D, 0x0100 | 0x1C, 0x0100 | 0x04,
                  0x0100 | 0x16, 0x0100 | 0x09, 0x0100 | 0x17, 0x0100 | 0x1A, 0x0300 | 0x17, 0x0800 | 0x07,
                  0x0800 | 0x08, 0x0800 | 0x0F, 0x0400 | 0x2B, 0x0400 | 0x3D, 0x0800 | 0x2B, 0x0A00 | 0x16]
+    screen_controls = [{"code": a.qmk_code, "label": a.short_label, "name": a.picker_name} for a in SCREEN_ACTIONS]
     return [
         {"group": "常用", "keys": keys([KC_NO, KC_TRNS])},
         {"group": "媒体与系统", "keys": keys(media)},
+        {"group": "屏幕控制", "keys": screen_controls},
         {"group": "屏幕与键盘功能", "keys": keys(custom)},
         {"group": "鼠标", "keys": keys(mouse)},
         {"group": "灯光", "keys": keys(list(RGB))},
@@ -195,6 +207,17 @@ def _build_parse_index() -> dict[str, int]:
         code = QK_KB + i
         idx.setdefault(label.lower(), code)
         idx.setdefault(name.lower(), code)
+    for action in SCREEN_ACTIONS:
+        for alias in (
+            action.id,
+            action.knobmap_id,
+            action.name,
+            action.name.replace(" ", ""),
+            action.short_label,
+            action.short_label.replace("−", "-"),
+            action.picker_name,
+        ):
+            idx[alias.lower()] = action.qmk_code
     for n in range(1, 6):
         code = 0xD0 + n
         for prefix in ("mouse", "btn", "mb"):

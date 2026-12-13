@@ -12,6 +12,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 from .. import keycodes, via
 from ..live import library
@@ -100,11 +101,25 @@ def cmd_widgets(args: argparse.Namespace) -> None:
     items = api.get("/api/widgets") if api else catalog.widgets(Settings.load().dirs)
     if args.group:
         items = [w for w in items if w["group"] == args.group]
+    if getattr(args, "category", None):
+        if args.category == "custom":
+            items = [w for w in items if w.get("category") == "custom" or w["group"] in ("custom", "extra")]
+        else:
+            items = [w for w in items if w.get("category") == args.category]
     if args.search:
         q = args.search.lower()
         items = [w for w in items if q in w["name"].lower() or q in w["title"].lower()
-                 or q in (w.get("description") or "").lower()]
-    text = "\n".join(f"{w['name']:20} {w['title']}  [{w['group']}]"
+                 or q in (w.get("description") or "").lower()
+                 or q in (w.get("category") or "").lower()
+                 or q in (w.get("category_label") or "").lower()]
+    def _tag(w: dict) -> str:
+        cat = w.get("category_label") or w.get("category") or w["group"]
+        if w["group"] == "classic":
+            return f"{cat} · 经典"
+        if w["group"] == "custom" and w.get("category") != "custom":
+            return f"{cat} · 我的页面"
+        return cat
+    text = "\n".join(f"{w['name']:20} {w['title']}  [{_tag(w)}]"
                      + (f"  选项: {', '.join(o['key'] for o in w['options'])}" if w["options"] else "")
                      for w in items)
     _out(args, items, text)
@@ -394,6 +409,207 @@ def cmd_log(args: argparse.Namespace) -> None:
     lines = api.get("/api/log")[-args.lines:]
     import time
     _out(args, lines, "\n".join(f"{time.strftime('%H:%M:%S', time.localtime(l['time']))} {l['message']}" for l in lines))
+
+
+# --- widget feeds ----------------------------------------------------------------------------------------
+
+def _parse_window_spec(spec: str) -> dict:
+    parts = [p.strip() for p in spec.split(":", 2)]
+    if len(parts) < 2 or not parts[0]:
+        raise CliError(f"window {spec!r}: use LABEL:USED[:RESET]", EXIT_USAGE)
+    try:
+        used = float(parts[1])
+    except ValueError as exc:
+        raise CliError(f"window {spec!r}: USED must be a number", EXIT_USAGE) from exc
+    item: dict = {"label": parts[0], "used": int(used) if used.is_integer() else used}
+    if len(parts) == 3 and parts[2]:
+        item["reset"] = parts[2]
+    return item
+
+
+def cmd_feed_list(args: argparse.Namespace) -> None:
+    api = _client()
+    data = api.get("/api/widget/feeds")
+    topics = data.get("topics") or {}
+    lines = [
+        f"  {name:18} [{meta.get('kind', '')}]  state={meta.get('state')}  rev={meta.get('rev')}"
+        for name, meta in topics.items()
+    ]
+    _out(args, data, "\n".join(lines) if lines else "（暂无数据频道）")
+
+
+def _read_stdin_json() -> object:
+    raw_stdin = sys.stdin.read()
+    if not raw_stdin.strip():
+        raise CliError("standard input is empty", EXIT_USAGE)
+    try:
+        return json.loads(raw_stdin)
+    except ValueError as exc:
+        raise CliError(f"invalid JSON from stdin: {exc}", EXIT_USAGE) from exc
+
+
+def _parse_json_object_arg(raw: str, flag_name: str) -> dict[str, object]:
+    parsed = _parse_json_or_file(raw)
+    if not isinstance(parsed, dict):
+        raise CliError(f"{flag_name} must be a JSON object", EXIT_USAGE)
+    return parsed
+
+
+def _parse_kv_pairs(pairs: list[str], hint: str = "use key=value") -> dict[str, object]:
+    out: dict[str, object] = {}
+    for pair in pairs:
+        key, sep, value = pair.partition("=")
+        if not sep or not key:
+            raise CliError(f"{pair!r}: {hint}", EXIT_USAGE)
+        if value == "":
+            out[key] = ""
+        else:
+            try:
+                out[key] = json.loads(value)
+            except ValueError:
+                out[key] = value
+    return out
+
+
+def cmd_feed_push(args: argparse.Namespace) -> None:
+    api = _client()
+    payload: dict = {}
+
+    def _merge(loaded: object) -> None:
+        if isinstance(loaded, dict):
+            payload.update(loaded)
+        else:
+            payload["data"] = loaded
+
+    if args.payload:
+        _merge(_parse_json_or_file(args.payload))
+    for raw_json in (getattr(args, "feed_json_flags", None) or ()):
+        if isinstance(raw_json, str):
+            _merge(_parse_json_or_file(raw_json))
+    if getattr(args, "stdin", False):
+        _merge(_read_stdin_json())
+    for key in ("source", "project", "state", "title", "progress", "ttl", "quota_ttl", "mode", "sub"):
+        if (val := getattr(args, key, None)) is not None:
+            payload[key] = val
+    if args.window:
+        payload["windows"] = [_parse_window_spec(w) for w in args.window]
+    if args.replace:
+        payload["replace"] = True
+    res = api.put(f"/api/widget/feeds/{quote(args.channel, safe=':')}", payload)
+    _out(args, res, f"已更新频道 {res['channel']}（rev {res['rev']}，state={res['state']}）")
+
+
+def cmd_feed_clear(args: argparse.Namespace) -> None:
+    api = _client()
+    path = f"/api/widget/feeds/{quote(args.channel, safe=':')}" + (f"?part={quote(args.part)}" if args.part else "")
+    res = api.delete(path)
+    _out(args, res, f"已清除频道 {res['channel']}（rev {res['rev']}，state={res['state']}）")
+
+
+# --- capabilities ----------------------------------------------------------------------------------------
+
+def cmd_capability_list(args: argparse.Namespace) -> None:
+    data = _client().get("/api/capabilities")
+    lines = [
+        f"  {cap['name']:14} {cap.get('title', ''):10} [{'开启' if cap.get('enabled') else '关闭'}]  state={cap.get('state')}"
+        + (f"  active={','.join(cap['active_keys'])}" if cap.get("active_keys") else "")
+        + (f"  error={cap['error']}" if cap.get("error") else "")
+        for cap in (data.get("capabilities") or [])
+    ]
+    _out(args, data, "\n".join(lines) if lines else "（暂无已注册能力）")
+
+
+def cmd_capability_set(args: argparse.Namespace) -> None:
+    if not args.pairs:
+        raise CliError("capability set NAME key=value ...", EXIT_USAGE)
+    res = _client().put(f"/api/capabilities/{quote(args.name, safe='')}", _parse_kv_pairs(args.pairs))
+    _out(args, res, f"已更新能力 {res['name']}（{'开启' if res.get('enabled') else '关闭'}，state={res.get('state')}）")
+
+
+def cmd_capability_refresh(args: argparse.Namespace) -> None:
+    res = _client().post(f"/api/capabilities/{quote(args.name, safe='')}/refresh")
+    _out(args, res, f"已刷新能力 {res['name']}（state={res.get('state')}）")
+
+
+def cmd_capability_clear(args: argparse.Namespace) -> None:
+    res = _client().post(f"/api/capabilities/{quote(args.name, safe='')}/clear")
+    _out(args, res, f"已清空能力 {res['name']}（state={res.get('state')}）")
+
+
+def cmd_capability_action(args: argparse.Namespace) -> None:
+    payload: dict[str, object] = {"action": args.action}
+    if args.params:
+        payload["params"] = _parse_json_object_arg(args.params, "--params")
+    res = _client().post(f"/api/capabilities/{quote(args.name, safe='')}/action", payload)
+    _out(args, res, f"已执行 {res['name']}.{res['action']}")
+
+
+def cmd_screen_action(args: argparse.Namespace) -> None:
+    target = args.target.strip()
+    if not target:
+        raise CliError("action or trigger is required", EXIT_USAGE)
+    payload: dict[str, object] = {"trigger": target} if ":" in target else {"action": target}
+    if args.params:
+        payload["params"] = _parse_json_object_arg(args.params, "--params")
+    res = _client().post("/api/screen/action", payload)
+    _out(args, res, f"已触发当前页面动作：{res.get('action')}" if res.get("dispatched") else f"当前页面未响应动作：{target}")
+
+
+def _parse_state_body(args: argparse.Namespace) -> dict[str, object]:
+    data: dict[str, object] = {}
+    has_wrapper = has_payload = False
+    raw_items = list(getattr(args, "items", None) or ())
+
+    def _merge_obj(loaded: object, err_msg: str) -> None:
+        nonlocal has_wrapper, has_payload
+        if not isinstance(loaded, dict):
+            raise CliError(err_msg, EXIT_USAGE)
+        has_payload = True
+        if "data" in loaded and set(loaded) <= {"data", "rules"}:
+            has_wrapper = True
+        data.update(loaded)
+
+    if getattr(args, "stdin", False):
+        _merge_obj(_read_stdin_json(), "state payload from stdin must be a JSON object")
+    if len(raw_items) == 1 and raw_items[0].startswith(("{", "@")):
+        _merge_obj(_parse_json_or_file(raw_items[0]), "state payload must be a JSON object")
+    elif raw_items:
+        data.update(_parse_kv_pairs(raw_items, "use JSON object or key=value"))
+        has_payload = True
+
+    rules_arg = getattr(args, "rules", None)
+    if rules_arg is not None:
+        parsed_rules = _parse_json_or_file(rules_arg)
+        if parsed_rules is not None and not isinstance(parsed_rules, dict):
+            raise CliError("--rules must be a JSON object", EXIT_USAGE)
+        if has_wrapper:
+            data["rules"] = parsed_rules
+            return data
+        return {"data": data, "rules": parsed_rules} if has_payload else {"rules": parsed_rules}
+    if not has_payload:
+        raise CliError("state payload is required (JSON object, @file.json, key=value, or --stdin)", EXIT_USAGE)
+    return data
+
+
+def cmd_state_get(args: argparse.Namespace) -> None:
+    res = _client().get(f"/api/widget/state/{quote(args.namespace, safe='')}")
+    text = json.dumps(res.get("data", {}), ensure_ascii=False, indent=2) if res.get("exists") else f"状态 {args.namespace} 不存在"
+    _out(args, res, text)
+
+
+def cmd_state_set(args: argparse.Namespace) -> None:
+    res = _client().put(f"/api/widget/state/{quote(args.namespace, safe='')}", _parse_state_body(args))
+    _out(args, res, f"已保存状态 {res['namespace']}")
+
+
+def cmd_state_patch(args: argparse.Namespace) -> None:
+    res = _client().request("PATCH", f"/api/widget/state/{quote(args.namespace, safe='')}", _parse_state_body(args))
+    _out(args, res, f"已更新状态 {res['namespace']}")
+
+
+def cmd_state_clear(args: argparse.Namespace) -> None:
+    res = _client().delete(f"/api/widget/state/{quote(args.namespace, safe='')}")
+    _out(args, res, f"已清除状态 {res['namespace']}")
 
 
 # --- writing and managing custom pages -------------------------------------------------------------------
@@ -802,6 +1018,24 @@ def cmd_kb_label(args: argparse.Namespace) -> None:
     _out(args, res, f"已更新 {args.kind}[{args.index}] 标签")
 
 
+def cmd_kb_preset(args: argparse.Namespace) -> None:
+    api = _client()
+    if args.action == "status":
+        res = api.get("/api/keyboard/via/screen-preset")
+    elif args.action == "apply":
+        res = api.post("/api/keyboard/via/screen-preset/apply", {"force": bool(args.force)})
+    else:
+        res = api.post("/api/keyboard/via/screen-preset/restore", {"force": bool(args.force)})
+    state_labels = {"applied": "已填入", "available": "空闲可填", "custom": "已自定义"}
+    lines = [f"Fn 屏幕控制预设：{res.get('status')}（已填 {res.get('applied_count', 0)} / 可填 {res.get('available_count', 0)} / 已自定义 {res.get('custom_count', 0)}）"]
+    for slot in res.get("slots") or ():
+        cur = (slot.get("current_desc") or {}).get("label") or "—"
+        tgt = (slot.get("target_desc") or {}).get("name") or slot.get("action") or ""
+        st = state_labels.get(slot.get("state", ""), slot.get("state", ""))
+        lines.append(f"  {slot['combo']:<14} [{st}]  当前={cur}  预设={tgt}")
+    _out(args, res, "\n".join(lines))
+
+
 def cmd_kb_restore(args: argparse.Namespace) -> None:
     api = _client()
     res = api.post("/api/keyboard/via/restore")
@@ -811,9 +1045,16 @@ def cmd_kb_restore(args: argparse.Namespace) -> None:
 # --- parser ----------------------------------------------------------------------------------------------
 
 def _parser() -> argparse.ArgumentParser:
+    root_common = argparse.ArgumentParser(add_help=False)
+    root_common.add_argument("--json", action="store_true", dest="root_json", default=False,
+                             help="machine-readable output")
+    group_common = argparse.ArgumentParser(add_help=False)
+    group_common.add_argument("--json", action="store_true", dest="group_json", default=False,
+                              help="machine-readable output")
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--json", action="store_true", help="machine-readable output")
-    parser = argparse.ArgumentParser(prog="neos75ctl", parents=[common],
+    common.add_argument("--json", action="store_true", dest="sub_json", default=False,
+                        help="machine-readable output")
+    parser = argparse.ArgumentParser(prog="neos75ctl", parents=[root_common],
                                      description="Control the Neos75 screen service (neos75d)")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -825,7 +1066,9 @@ def _parser() -> argparse.ArgumentParser:
     add("status", cmd_status, "service, device, keyboard, runner, pages and paths")
     w = add("widgets", cmd_widgets, "the page library (every widget that can be a page)")
     w.add_argument("--group", choices=["neos", "custom", "classic", "extra"])
-    w.add_argument("--search", help="filter by name, title or description")
+    w.add_argument("--category", choices=[k for k, _ in catalog.CATEGORIES],
+                   help="filter by functional category")
+    w.add_argument("--search", help="filter by name, title, category or description")
     p = add("pages", cmd_pages, "show or change the knob pages: show | set A B C | add E [--at 9] | remove 9 | "
                                 "move 9 7 | replace 9 E | options 9 key=value")
     p.add_argument("action", nargs="?", default="show",
@@ -866,7 +1109,7 @@ def _parser() -> argparse.ArgumentParser:
                                  "ctrl+z | set screen.hold_cw run C:/app.exe | reset [screen.cw] | on | off")
     ko.add_argument("action", nargs="?", default="show", choices=["show", "set", "reset", "on", "off"])
     ko.add_argument("items", nargs="*")
-    md = sub.add_parser("media", parents=[common],
+    md = sub.add_parser("media", parents=[group_common],
                         help="macOS 可选系统媒体信息：status | install | uninstall（读取所有播放器）")
     md_sub = md.add_subparsers(dest="media_cmd", required=True)
     md_status = md_sub.add_parser("status", parents=[common], help="是否已启用系统媒体信息")
@@ -880,6 +1123,68 @@ def _parser() -> argparse.ArgumentParser:
     md_remove.set_defaults(func=cmd_media, media_action="uninstall")
     lg = add("log", cmd_log, "recent service log")
     lg.add_argument("--lines", type=int, default=40)
+
+    def add_group(name: str, dest: str, help_text: str):  # noqa: ANN202
+        grp = sub.add_parser(name, help=help_text, parents=[group_common])
+        return grp.add_subparsers(dest=dest, required=True)
+
+    def add_sub(parent_sub, name: str, func, help_text: str, *, with_common: bool = True) -> argparse.ArgumentParser:  # noqa: ANN001
+        cmd = parent_sub.add_parser(name, help=help_text, parents=[common] if with_common else [])
+        cmd.set_defaults(func=func)
+        return cmd
+
+    fd_sub = add_group("feed", "feed_cmd", "inspect, push or clear widget data feeds (agent*, custom:<slug>, status*)")
+    add_sub(fd_sub, "list", cmd_feed_list, "list active system, provider and external feed channels")
+    fd_push = add_sub(fd_sub, "push", cmd_feed_push, "push an update to an external feed channel (agent*, custom:<slug>, status*)", with_common=False)
+    fd_push.add_argument("channel", help="channel name: agent[:slug], custom:<slug> or status[:slug]")
+    fd_push.add_argument("payload", nargs="?", help="optional JSON payload or @file.json")
+    fd_push.add_argument("--json", nargs="?", const=True, action="append", dest="feed_json_flags",
+                         help="JSON payload/file for custom channels, or flag alone for machine-readable output")
+    fd_push.add_argument("--stdin", action="store_true", help="read JSON payload from standard input")
+    fd_push.add_argument("--mode", choices=["onair", "meeting", "focus", "away"], help="status lamp mode (status channel)")
+    fd_push.add_argument("--sub", help="status lamp subtitle (max 80 chars, status channel)")
+    fd_push.add_argument("--source", help="source label (e.g. Codex, Claude Code)")
+    fd_push.add_argument("--project", help="project label")
+    fd_push.add_argument("--state", choices=["running", "waiting", "done", "error", "idle", "ready", "stale"])
+    fd_push.add_argument("--title", help="one-line task summary")
+    fd_push.add_argument("--progress", type=float, help="progress percentage 0..100")
+    fd_push.add_argument("--ttl", type=float, help="TTL in seconds (5..86400)")
+    fd_push.add_argument("--quota-ttl", type=float, help="quota windows TTL in seconds (5..86400)")
+    fd_push.add_argument("--window", action="append", help="quota window LABEL:USED[:RESET] (repeatable)")
+    fd_push.add_argument("--replace", action="store_true", help="replace entire channel instead of preserving omitted sections")
+    fd_clear = add_sub(fd_sub, "clear", cmd_feed_clear, "clear an external feed channel (or only task/quota for agent)")
+    fd_clear.add_argument("channel", help="channel name: agent[:slug], custom:<slug> or status[:slug]")
+    fd_clear.add_argument("--part", choices=["task", "quota"], help="clear only task or only quota windows (agent only)")
+
+    cap_sub = add_group("capability", "capability_cmd", "inspect, configure, refresh or clear built-in data capabilities")
+    add_sub(cap_sub, "list", cmd_capability_list, "list registered capabilities and their status")
+    cap_set = add_sub(cap_sub, "set", cmd_capability_set, "update capability config: NAME key=value ...")
+    cap_set.add_argument("name", help="capability name (e.g. weather, calendar, audio, lyrics, media_history, typing)")
+    cap_set.add_argument("pairs", nargs="+", help="key=value settings (JSON values supported)")
+    add_sub(cap_sub, "refresh", cmd_capability_refresh, "trigger an immediate refresh for a capability").add_argument("name", help="capability name")
+    add_sub(cap_sub, "clear", cmd_capability_clear, "clear cached or accumulated data for a capability").add_argument("name", help="capability name")
+    cap_act = add_sub(cap_sub, "action", cmd_capability_action, "invoke an action on a capability")
+    cap_act.add_argument("name", help="capability name (e.g. timer, state)")
+    cap_act.add_argument("action", help="action name (e.g. toggle, reset, inc, increment)")
+    cap_act.add_argument("--params", help="optional JSON object or @file.json")
+
+    scr_sub = add_group("screen", "screen_cmd", "trigger actions on the active foreground screen page")
+    scr_act = add_sub(scr_sub, "action", cmd_screen_action, "dispatch an action ID or trigger to the active page")
+    scr_act.add_argument("target", help="action ID (e.g. toggle, next) or trigger (e.g. screen:primary)")
+    scr_act.add_argument("--params", help="optional JSON object or @file.json")
+
+    wst_sub = add_group("state", "state_cmd", "inspect or update persisted page state (state:<ns>)")
+    add_sub(wst_sub, "get", cmd_state_get, "read a persisted state namespace").add_argument("namespace", help="namespace slug (e.g. water)")
+    for sub_name, fn, help_txt, rules_help in (
+        ("set", cmd_state_set, "replace a persisted state namespace", "optional background rules JSON object (daily_reset, countdown)"),
+        ("patch", cmd_state_patch, "shallow-merge fields or rules into a state namespace", "optional background rules JSON patch"),
+    ):
+        cmd_st = add_sub(wst_sub, sub_name, fn, help_txt)
+        cmd_st.add_argument("namespace", help="namespace slug")
+        cmd_st.add_argument("items", nargs="*", help="JSON object, @file.json, or key=value pairs")
+        cmd_st.add_argument("--rules", help=rules_help)
+        cmd_st.add_argument("--stdin", action="store_true", help="read JSON payload from stdin")
+    add_sub(wst_sub, "clear", cmd_state_clear, "delete a persisted state namespace").add_argument("namespace", help="namespace slug")
 
     def _add_new_args(cmd: argparse.ArgumentParser) -> None:
         cmd.add_argument("name")
@@ -900,7 +1205,7 @@ def _parser() -> argparse.ArgumentParser:
     ck.add_argument("--label", default="Page 7")
     ck.add_argument("--data", help='JSON object overriding sample DATA fields (e.g. \'{"cpu":98}\')')
 
-    cu = sub.add_parser("custom", help="manage custom screen pages (list, dir, new, delete, dirs)", parents=[common])
+    cu = sub.add_parser("custom", help="manage custom screen pages (list, dir, new, delete, dirs)", parents=[group_common])
     cu_sub = cu.add_subparsers(dest="custom_cmd", required=True)
     cu_list = cu_sub.add_parser("list", help="list custom and extra-folder pages", parents=[common])
     cu_list.set_defaults(func=cmd_custom_list)
@@ -919,7 +1224,7 @@ def _parser() -> argparse.ArgumentParser:
     cu_dirs.set_defaults(func=cmd_custom_dirs)
 
     kb = sub.add_parser("kb", help="configure the keyboard itself over VIA/Vial (keys, knobs, lighting, macros, ...)",
-                        parents=[common])
+                        parents=[group_common])
     kb.set_defaults(func=cmd_kb_status)
     kb_sub = kb.add_subparsers(dest="kb_cmd")
 
@@ -958,6 +1263,9 @@ def _parser() -> argparse.ArgumentParser:
     klb.add_argument("kind", choices=["macros", "tap_dances"])
     klb.add_argument("index", type=int)
     klb.add_argument("name", nargs="?", default="")
+    kp = add_kb("preset", cmd_kb_preset, "manage reversible Fn-layer screen control preset: status | apply | restore")
+    kp.add_argument("action", nargs="?", default="status", choices=["status", "apply", "restore"])
+    kp.add_argument("--force", action="store_true", help="also overwrite/restore slots modified manually")
     add_kb("restore", cmd_kb_restore, "restore the keyboard from its automatic backup")
     return parser
 
@@ -967,7 +1275,13 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     argv = list(sys.argv[1:] if argv is None else argv)
     args = _parser().parse_args(argv)
-    args.json = "--json" in argv     # accepted before or after the command
+    feed_json_flags = getattr(args, "feed_json_flags", None) or ()
+    args.json = bool(
+        getattr(args, "root_json", False)
+        or getattr(args, "group_json", False)
+        or getattr(args, "sub_json", False)
+        or any(item is True for item in feed_json_flags)
+    )
     try:
         args.func(args)
     except CliError as exc:

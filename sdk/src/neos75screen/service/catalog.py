@@ -5,6 +5,7 @@ A page describes itself with meta tags in its <head> (the skill teaches agents t
 
     <meta name="neos75:title" content="天气">
     <meta name="neos75:description" content="今天的天气和气温">
+    <meta name="neos75:category" content="clock">
     <meta name="neos75:options" content='[{"key": "city", "type": "text", "label": "城市", "default": "上海"}]'>
 
 Option types: `text`, `number`, `file` (a local file path; `accept` lists extensions), `select` (`choices`:
@@ -18,30 +19,132 @@ import os
 import re
 from collections.abc import Sequence
 from pathlib import Path
-from urllib.parse import parse_qsl, quote, urlencode
+from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 
 from ..live import library
+from ..live.actions import normalize_page_actions
 from ..live.pacing import MAX_FPS, page_rates
 
 _PHOTO_EXT = ["jpg", "jpeg", "png", "webp", "gif", "svg", "bmp"]
 _MEDIA_EXT = ["gif", "webp", "apng", "png", "mp4", "webm", "mov", "m4v", "mkv", "avi", "ogv", "jpg", "jpeg", "bmp", "svg"]
 
+CATEGORIES: tuple[tuple[str, str], ...] = (
+    ("music", "音乐音频"),
+    ("clock", "时钟天气"),
+    ("system", "系统与键盘"),
+    ("focus", "效率状态"),
+    ("media", "图片视频"),
+    ("custom", "我的页面"),
+)
+CATEGORY_LABELS: dict[str, str] = dict(CATEGORIES)
+CATEGORY_ORDER: dict[str, int] = {key: i for i, (key, _) in enumerate(CATEGORIES)}
+
+# Built-in functional category and curated display order within each category.
+# Classic pages share functional categories and are ordered after Néos pages.
+BUILTIN_CATEGORY: dict[str, tuple[str, int]] = {
+    # 音乐音频
+    "neos_player": ("music", 10),
+    "neos_hifi_player": ("music", 20),
+    "neos_cassette": ("music", 30),
+    "neos_cover": ("music", 40),
+    "neos_lyrics": ("music", 50),
+    "neos_vu": ("music", 60),
+    "hifi_player": ("music", 110),
+    "retro_player": ("music", 120),
+    # 时钟天气
+    "neos_clock": ("clock", 10),
+    "neos_hifi_clock": ("clock", 20),
+    "neos_nixie": ("clock", 30),
+    "neos_worldclock": ("clock", 40),
+    "neos_weather": ("clock", 50),
+    "hifi_clock": ("clock", 110),
+    "retro_clock": ("clock", 120),
+    # 系统与键盘
+    "neos_system": ("system", 10),
+    "neos_hifi_meters": ("system", 20),
+    "neos_network": ("system", 30),
+    "neos_keymap": ("system", 40),
+    "neos_typing": ("system", 50),
+    "hifi_system": ("system", 110),
+    # 效率状态
+    "neos_pomodoro": ("focus", 10),
+    "neos_calendar": ("focus", 20),
+    "neos_meeting": ("focus", 30),
+    "neos_onair": ("focus", 40),
+    "neos_agent": ("focus", 50),
+    # 图片视频
+    "neos_media": ("media", 10),
+    "neos_photo": ("media", 20),
+}
+
+_CREDIT_MSH: dict[str, str] = {"label": "原版视觉", "text": "致谢设计师 MSH"}
+_CREDIT_COOLMANMAN: dict[str, str] = {"label": "灵感来源", "text": "致谢社区用户 coolmanman"}
+_CREDIT_CASSETTE: dict[str, str] = {
+    "label": "作品改编",
+    "text": "Tom Hazledine《CSS Cassette》（CodePen · MIT）",
+    "url": "https://codepen.io/tomhazledine/pen/RwxeVw",
+}
+_CREDIT_HIFI_CLOCK: dict[str, str] = {
+    "label": "作品改编",
+    "text": "Paul Noble《CSS Clock》（CodePen · MIT）",
+    "url": "https://codepen.io/paulnoble/pen/gbPGMZZ",
+}
+_CREDIT_HIFI_SYSTEM: dict[str, str] = {
+    "label": "作品改编",
+    "text": "J Lopes《Skeuomorphic boombox》（CodePen · MIT）",
+    "url": "https://codepen.io/offeringofpie/pen/ogveLjq",
+}
+_CREDIT_NIXIE: dict[str, str] = {
+    "label": "作品改编",
+    "text": "K Rajtilak《nixie-tube-clock》（GitHub · MIT）",
+    "url": "https://github.com/rajtilak-2020/nixie-tube-clock",
+}
+_CREDIT_WEBAMP: dict[str, str] = {
+    "label": "开源项目",
+    "text": "Jordan Eldredge 等《Webamp》（GitHub · MIT）",
+    "url": "https://github.com/captbaritone/webamp",
+}
+
 BUILTIN: dict[str, dict] = {
-    "neos_clock": {"title": "时钟", "description": "星期、日期、周数，下方大字时间（原厂 Page 3 计时器底图）"},
-    "neos_system": {"title": "系统监控", "description": "CPU、GPU、内存、GPU 温度、磁盘与下载速度（原厂 Page 1 底图）"},
+    "neos_clock": {
+        "title": "时钟",
+        "description": "星期、日期、周数，下方大字时间（原厂 Page 3 计时器底图）",
+        "credits": [_CREDIT_MSH],
+    },
+    "neos_system": {
+        "title": "系统监控",
+        "description": "CPU、GPU、内存、GPU 温度、磁盘与下载速度（原厂 Page 1 底图）",
+        "credits": [_CREDIT_MSH],
+    },
     "neos_player": {
         "title": "正在播放",
         "description": "保留键盘状态栏，显示曲目信息、旋转的黑胶和播放进度",
+        "credits": [_CREDIT_MSH],
         "options": [
             {"key": "cover", "type": "select", "label": "封面样式", "quick": True, "default": "vinyl",
              "choices": [["vinyl", "半出黑胶"], ["card", "精装方封"], ["off", "原版"]]},
         ],
     },
-    "neos_hifi_clock": {"title": "Hi-Fi 表盘", "description": "镀铬表圈指针时钟，红色秒针与日期窗"},
-    "neos_hifi_meters": {"title": "Hi-Fi 电平表", "description": "CPU/GPU 指针 VU 表，内存、温度、磁盘、网络推子"},
+    "neos_hifi_clock": {
+        "title": "Hi-Fi 表盘",
+        "description": "镀铬表圈指针时钟，红色秒针与日期窗",
+        "credits": [
+            _CREDIT_MSH,
+            {"label": "表盘改编", "text": _CREDIT_HIFI_CLOCK["text"], "url": _CREDIT_HIFI_CLOCK["url"]},
+        ],
+    },
+    "neos_hifi_meters": {
+        "title": "Hi-Fi 电平表",
+        "description": "CPU/GPU 指针 VU 表，内存、温度、磁盘、网络推子",
+        "credits": [
+            _CREDIT_MSH,
+            {"label": "仪表改编", "text": _CREDIT_HIFI_SYSTEM["text"], "url": _CREDIT_HIFI_SYSTEM["url"]},
+        ],
+    },
     "neos_hifi_player": {
         "title": "Hi-Fi 播放器",
         "description": "专辑封面、曲目信息与 24 段实时频谱",
+        "credits": [_CREDIT_MSH],
         "options": [
             {"key": "cover", "type": "bool", "label": "显示封面", "quick": True, "on": "", "off": "0", "default": True},
         ],
@@ -50,17 +153,26 @@ BUILTIN: dict[str, dict] = {
             {"label": "原版", "options": {"cover": "0"}},
         ],
     },
-    "neos_nixie": {"title": "数码管时钟", "description": "玻璃舱里的段码时钟，银蓝色辉光"},
+    "neos_nixie": {
+        "title": "数码管时钟",
+        "description": "玻璃舱里的段码时钟，银蓝色辉光",
+        "credits": [
+            _CREDIT_MSH,
+            {"label": "辉光管改编", "text": _CREDIT_NIXIE["text"], "url": _CREDIT_NIXIE["url"]},
+        ],
+    },
     "neos_cover": {
         "title": "沉浸封面",
-        "description": "大封套或黑胶唱盘居中展示，背景随专辑封面变色",
+        "description": "选择封面流、大封套或黑胶唱盘，背景随专辑变色。",
+        "credits": [{"label": "灵感来源", "text": "封面流样式致谢社区用户 coolmanman"}],
         "options": [
-            {"key": "style", "type": "select", "label": "唱机样式", "quick": True, "default": "stage",
-             "choices": [["stage", "大封套"], ["platter", "黑胶唱盘"]]},
+            {"key": "style", "type": "select", "label": "唱机样式", "quick": True, "default": "coverflow",
+             "choices": [["coverflow", "封面流"], ["stage", "大封套"], ["platter", "黑胶唱盘"]]},
         ],
     },
     "neos_photo": {
         "title": "图片", "description": "你的图片，像原厂自定义图片页；可选全屏",
+        "credits": [_CREDIT_MSH],
         "options": [
             {"key": "src", "type": "file", "label": "图片", "accept": _PHOTO_EXT},
             {"key": "full", "type": "bool", "label": "全屏（不显示左侧装饰条）", "on": "1", "off": "", "default": False},
@@ -72,6 +184,7 @@ BUILTIN: dict[str, dict] = {
     "neos_media": {
         "title": "图片 / 动图 / 视频",
         "description": "支持静图、GIF / WebP / APNG 动图与 MP4 / WebM / MOV 短视频；本地素材内存直推流畅播放，也可一键持久存入键盘 Page 5 离线显示",
+        "credits": [_CREDIT_MSH],
         "options": [
             {"key": "src", "type": "file", "label": "图片 / 动图 / 视频", "accept": _MEDIA_EXT},
             {"key": "full", "type": "bool", "label": "全屏（不显示左侧装饰条）", "on": "1", "off": "", "default": False},
@@ -84,21 +197,92 @@ BUILTIN: dict[str, dict] = {
             {"key": "pill", "type": "bool", "label": "显示页码", "on": "", "off": "0", "default": True},
         ],
     },
-    "hifi_clock": {"title": "经典 · Hi-Fi 时钟", "description": "Braun 风格表盘"},
-    "hifi_system": {"title": "经典 · Hi-Fi 系统", "description": "VU 表与推子"},
-    "hifi_player": {"title": "经典 · Webamp", "description": "Webamp 播放器与皮肤",
+    "hifi_clock": {"title": "经典 · Hi-Fi 时钟", "description": "Braun 风格表盘", "credits": [_CREDIT_HIFI_CLOCK]},
+    "hifi_system": {"title": "经典 · Hi-Fi 系统", "description": "VU 表与推子", "credits": [_CREDIT_HIFI_SYSTEM]},
+    "hifi_player": {"title": "经典 · Webamp", "description": "Webamp 播放器与皮肤", "credits": [_CREDIT_WEBAMP],
                     "options": [{"key": "skin", "type": "text", "label": "皮肤（.wsz 路径或 URL）"}]},
-    "retro_clock": {"title": "经典 · 辉光管座钟", "description": "复古辉光管时钟"},
+    "retro_clock": {"title": "经典 · 辉光管座钟", "description": "复古辉光管时钟", "credits": [_CREDIT_NIXIE]},
 }
 
-_META = re.compile(r"<meta\s+name=[\"']neos75:(title|description|options|variants)[\"']\s+content=(\"[^\"]*\"|'[^']*')", re.I)
+_META = re.compile(r"<meta\s+name=[\"']neos75:(title|description|category|options|variants|actions|credit|credits)[\"']\s+content=(\"[^\"]*\"|'[^']*')", re.I)
 _FPS_VALUE = r"""\s*=\s*["']?([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?=["'\s>])"""
 _FPS = re.compile(r"<body\b[^>]*\sdata-fps" + _FPS_VALUE, re.I)
 _MAX_FPS = re.compile(r"<body\b[^>]*\sdata-max-fps" + _FPS_VALUE, re.I)
 _QUALITY = re.compile(r"<body[^>]*\bdata-quality=[\"']?([0-9]+)", re.I)
+_FEEDS = re.compile(r"<body\b[^>]*\sdata-feeds=[\"']([^\"']+)[\"']", re.I)
+_CONTROL = re.compile(r"<body\b[^>]*\sdata-control=[\"']([^\"']+)[\"']", re.I)
 _STATUS_OFF = re.compile(r"<body[^>]*\bdata-status=[\"']?off", re.I)
 _TITLE = re.compile(r"<title>([^<]+)</title>", re.I)
 _INFERRED_QUICK_KEYS = frozenset({"style", "variant", "theme", "mode", "layout", "cover"})
+
+
+_MAX_CREDITS = 8
+
+
+def sanitize_credit_url(raw: object) -> str | None:
+    """Allow only clean, credential-free HTTPS URLs for page credit links."""
+    if not isinstance(raw, str):
+        return None
+    candidate = raw.strip()
+    if not candidate or len(candidate) > 512 or any(ch.isspace() or ord(ch) < 32 for ch in candidate):
+        return None
+    try:
+        parts = urlsplit(candidate)
+    except ValueError:
+        return None
+    if parts.scheme.lower() != "https" or not parts.netloc or not parts.hostname:
+        return None
+    if parts.username is not None or parts.password is not None:
+        return None
+    if parts.scheme != "https":
+        candidate = "https" + candidate[5:]
+    return candidate
+
+
+def _normalize_credits(raw: object) -> list[dict[str, str]]:
+    if isinstance(raw, str):
+        text = raw.replace("&quot;", '"').replace("&#39;", "'").strip()
+        if not text:
+            return []
+        if text[0] in "[{":
+            try:
+                return _normalize_credits(json.loads(text))
+            except ValueError:
+                return []
+        return [{"text": text[:160]}]
+    items = [raw] if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+    out: list[dict[str, str]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for item in items:
+        if isinstance(item, str):
+            text = item.strip()[:160]
+            label = ""
+            url = None
+        elif isinstance(item, dict):
+            raw_text = item.get("text")
+            if not isinstance(raw_text, str) or not raw_text.strip():
+                continue
+            text = raw_text.strip()[:160]
+            raw_label = item.get("label")
+            label = raw_label.strip()[:24] if isinstance(raw_label, str) and raw_label.strip() else ""
+            url = sanitize_credit_url(item.get("url"))
+        else:
+            continue
+        if not text:
+            continue
+        key = (label, text, url or "")
+        if key in seen:
+            continue
+        seen.add(key)
+        entry: dict[str, str] = {"text": text}
+        if label:
+            entry["label"] = label
+        if url:
+            entry["url"] = url
+        out.append(entry)
+        if len(out) >= _MAX_CREDITS:
+            break
+    return out
 
 
 def _normalize_variants(raw_variants: object) -> list[dict]:
@@ -294,8 +478,19 @@ def _group(path: Path, dirs: Sequence[Path]) -> str:
     return "extra"
 
 
+def _resolve_category(name: str, raw_category: object, group: str) -> str:
+    if isinstance(raw_category, str):
+        cand = raw_category.strip().lower()
+        if cand in CATEGORY_LABELS:
+            return cand
+    builtin = BUILTIN_CATEGORY.get(name)
+    if builtin is not None:
+        return builtin[0]
+    return "custom"
+
+
 def describe(name: str, path: Path, dirs: Sequence[Path] = ()) -> dict:
-    """Library entry of one widget: name, title, description, group, options, fps, status bar, file."""
+    """Library entry of one widget: name, title, description, group, category, options, fps, status bar, file."""
     cache_key = _norm(path)
     try:
         st = path.stat()
@@ -311,9 +506,10 @@ def describe(name: str, path: Path, dirs: Sequence[Path] = ()) -> dict:
     info = dict(BUILTIN.get(name, {}))
     try:
         with path.open("r", encoding="utf-8", errors="replace") as fh:
-            head = fh.read(16384)
+            head = fh.read(65536)
     except OSError:
         head = ""
+    meta_credits: list[dict[str, str]] = []
     for key, raw in _META.findall(head):
         value = raw[1:-1]
         kl = key.lower()
@@ -331,8 +527,16 @@ def describe(name: str, path: Path, dirs: Sequence[Path] = ()) -> dict:
                 continue
             if isinstance(variants, list):
                 info["variants"] = variants
+        elif kl == "actions":
+            parsed_actions = normalize_page_actions(value.replace("&quot;", '"').replace("&#39;", "'"))
+            if parsed_actions:
+                info["actions"] = parsed_actions
+        elif kl in ("credit", "credits"):
+            meta_credits.extend(_normalize_credits(value))
         else:
             info[kl] = value
+    if meta_credits:
+        info["credits"] = _normalize_credits(meta_credits)
     if "title" not in info:
         match = _TITLE.search(head)
         info["title"] = match.group(1).strip() if match else name
@@ -340,13 +544,27 @@ def describe(name: str, path: Path, dirs: Sequence[Path] = ()) -> dict:
     start, limit = page_rates(float(fps.group(1)) if fps else 0, float(maximum.group(1)) if maximum else 0)
     options_list = info.get("options", [])
     variants_list = resolve_variants(options_list, info.get("variants"))
+    actions_list = info.get("actions", [])
+    control_match = _CONTROL.search(head)
+    control_val = (
+        control_match.group(1).strip().lower()
+        if control_match and control_match.group(1).strip()
+        else None
+    )
+    group = _group(path, dirs)
+    category = _resolve_category(name, info.get("category"), group)
     entry = {
         "name": name,
         "title": info["title"],
         "description": info.get("description", ""),
-        "group": _group(path, dirs),
+        "credits": _normalize_credits(info.get("credits")),
+        "group": group,
+        "category": category,
+        "category_label": CATEGORY_LABELS[category],
         "options": options_list,
         "variants": variants_list,
+        "actions": actions_list,
+        "control": control_val,
         "fps": start,
         "adaptive": start < limit,
         "status_bar": not _STATUS_OFF.search(head),
@@ -356,15 +574,27 @@ def describe(name: str, path: Path, dirs: Sequence[Path] = ()) -> dict:
     }
     if start < limit < MAX_FPS:
         entry["max_fps"] = limit
+    if (feeds_match := _FEEDS.search(head)):
+        declared = [t for t in re.split(r"[\s,]+", feeds_match.group(1).strip()) if t]
+        if declared:
+            entry["feeds"] = declared
     if st is not None:
         _DESCRIBE_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, dict(entry))
     return entry
 
 
 def widgets(dirs: Sequence[Path] = ()) -> list[dict]:
-    order = {"neos": 0, "custom": 1, "classic": 2, "extra": 3}
+    group_order = {"neos": 0, "custom": 1, "extra": 2, "classic": 3}
     entries = [describe(name, path, dirs) for name, path in library.widgets(dirs).items()]
-    return sorted(entries, key=lambda e: (order[e["group"]], e["name"]))
+    return sorted(
+        entries,
+        key=lambda e: (
+            CATEGORY_ORDER.get(e["category"], 99),
+            group_order.get(e["group"], 9),
+            BUILTIN_CATEGORY.get(e["name"], ("", 999))[1],
+            e["name"],
+        ),
+    )
 
 
 def split(entry: str) -> tuple[str, dict[str, str]]:

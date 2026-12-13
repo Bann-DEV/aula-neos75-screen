@@ -24,6 +24,8 @@ contextBridge.exposeInMainWorld("neos", {
   copyText: text => ipcRenderer.invoke("copy-text", text),
   checkUpdates: opts => ipcRenderer.invoke("check-updates", opts),
   openUpdateLink: kind => ipcRenderer.invoke("open-update-link", kind),
+  openManual: () => ipcRenderer.invoke("open-manual"),
+  openExternalUrl: url => ipcRenderer.invoke("open-external-url", url),
   installUpdate: () => ipcRenderer.invoke("install-update"),
   cancelUpdate: () => ipcRenderer.invoke("cancel-update"),
   onUpdateStatus: cb => ipcRenderer.on("update-status", (_e, info) => cb(info)),

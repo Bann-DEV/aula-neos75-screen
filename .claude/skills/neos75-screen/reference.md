@@ -127,6 +127,8 @@ preview drawer:
 ```html
 <meta name="neos75:title" content="自定义看板">
 <meta name="neos75:description" content="支持标题、配色、图片和开关选项">
+<meta name="neos75:category" content="system">
+<meta name="neos75:credits" content='[{"label":"灵感来源","text":"你的署名或致谢","url":"https://example.com"}]'>
 <meta name="neos75:options" content='[
   {"key":"title","type":"text","label":"标题","default":"STATUS"},
   {"key":"warn","type":"number","label":"高温阈值 (°C)","default":75},

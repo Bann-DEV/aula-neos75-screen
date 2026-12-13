@@ -30,9 +30,12 @@ const THEMES = [
 const S = { info: null, base: "", token: "", status: null, widgets: [], pages: [], filter: "all", drawer: null,
             frameVersion: -1, mirrorSrc: "", logs: [], appSettings: null, updateInfo: null, updateProgress: null, fwProbe: null,
             fwJob: null, fwCustomBackupDir: null, fwBannerDismissedVer: 0, fwBannerKey: "", page5Busy: false, view: null,
-            diagKey: "", screenVariantsKey: "", faqQuery: "", faqCat: "all", faqOpenIds: new Set(["zg06"]), faqHighlightId: null,
+            diagKey: "", screenOpt: null, screenActKey: "", screenActTipKey: "", screenActItems: [], screenKbProbed: false, lastDeviceState: "",
+            faqQuery: "", faqCat: "all", faqOpenIds: new Set(["zg06"]), faqHighlightId: null,
             /** @type {SystemMediaStatus | null} */
             systemMedia: null,
+            /** @type {Record<string, any>} */
+            capabilities: {},
             themePref: document.documentElement.dataset.themePref || "hades" };
 const VIDEO_EXT_SET = new Set(["mp4", "webm", "mov", "m4v", "mkv", "avi", "ogv"]);
 const VIDEO_PATH_RE = /\.(mp4|webm|mov|m4v|mkv|avi|ogv)$/i;
@@ -93,6 +96,20 @@ const DEVICE = { idle: ["未占用（已释放给其他程序）", ""], connecti
                  absent: ["未找到键盘屏幕", "err"], error: ["通信异常", "err"] };
 const LINK = { bluetooth: "蓝牙", "2.4g": "2.4G 无线", wired: "有线", unknown: "未知连接" };
 const GROUP = { neos: "Néos", custom: "我的页面", classic: "经典", extra: "其他文件夹" };
+const CATEGORIES = [
+  { id: "music",  label: "音乐音频" },
+  { id: "clock",  label: "时钟天气" },
+  { id: "system", label: "系统与键盘" },
+  { id: "focus",  label: "效率状态" },
+  { id: "media",  label: "图片视频" },
+  { id: "custom", label: "我的页面" },
+];
+const CATEGORY = Object.fromEntries(CATEGORIES.map(c => [c.id, c.label]));
+function widgetCategory(w) {
+  if (w && typeof w.category === "string" && CATEGORY[w.category]) return w.category;
+  if (w && (w.group === "custom" || w.group === "extra")) return "custom";
+  return "focus";
+}
 
 // --- colorway themes (Hades / Selene / Venus / Athena / System) ------------------------------------------
 const SYSTEM_LIGHT_MQ = window.matchMedia("(prefers-color-scheme: light)");
@@ -172,6 +189,7 @@ function attachService(svc) {
   S.base = base;
   S.token = svc.token;
   if (!S.view) showView(defaultView());
+  if (S.view === "screen") ensureScreenBindingData();
   if (!same) {
     if (S.events) S.events.close();
     connectEvents();
@@ -466,7 +484,15 @@ function renderStatus() {
     img.style.opacity = r.visible === false ? ".35" : "1";
   }
   highlightCurrent();
-  renderScreenVariants();
+  const prevDevState = S.lastDeviceState;
+  S.lastDeviceState = d.state || "";
+  if (d.state === "connected" && prevDevState && prevDevState !== "connected"
+      && typeof KB !== "undefined" && !KB.state && !KB.loading) {
+    S.screenKbProbed = false;
+    if (S.view === "screen") ensureScreenBindingData();
+  }
+  renderScreenActions();
+  renderScreenOptions();
   renderScreenDiag(diag);
   renderFirmwareUpgradeChrome();
   if (S.view === "faq") renderFaqLiveBanner(diag);
@@ -713,7 +739,8 @@ function renderCycle() {
   grid.scrollTop = previousScroll;
   $("#cycle-count").textContent = `${S.pages.length} / ${MAX_PAGES}`;
   highlightCurrent();
-  renderScreenVariants();
+  renderScreenActions();
+  renderScreenOptions();
   renderMacScreenHint();
 }
 
@@ -771,45 +798,404 @@ function applyVariantOptions(options, variant, w) {
   return merged;
 }
 
-function renderScreenVariants() {
-  const host = $("#screen-variants");
+function setOptionValue(options, opt, value) {
+  const next = value == null ? "" : String(value);
+  if (opt.key === "src" && next !== (options.src || "")) {
+    delete options.zoom;
+    delete options.cx;
+    delete options.cy;
+  }
+  const isChoice = opt.type === "bool" || opt.type === "select";
+  if (next === "" || (isChoice && next === optionDefault(opt))) delete options[opt.key];
+  else options[opt.key] = next;
+}
+
+function buildOptionRows({ options, values, idPrefix, inline = false, onChange }) {
+  const list = Array.isArray(options) ? options : [];
+  /** @type {Map<string, { opt: any, sync: (val: any, cfg?: { skipFocused?: boolean }) => void }>} */
+  const controls = new Map();
+  const rows = list.map((opt, idx) => {
+    const labelText = opt.label || opt.key;
+    const prevIsNum = idx > 0 && list[idx - 1].type === "number";
+    const nextIsNum = idx + 1 < list.length && list[idx + 1].type === "number";
+    const isPairedNumber = inline && opt.type === "number" && (prevIsNum || nextIsNum);
+    const shortLabel = [...labelText].length <= 6;
+
+    const row = el("div", "opt");
+    const isSegmented = opt.type === "select" && (!Array.isArray(opt.choices) || opt.choices.length <= 5);
+    const lbl = /** @type {HTMLLabelElement} */ (el(isSegmented ? "span" : "label", "lbl", labelText));
+    row.append(lbl);
+
+    const value = values ? values[opt.key] : undefined;
+    const emit = (val, meta) => onChange(opt, val, meta);
+
+    if (opt.type === "bool") {
+      row.classList.add("opt-bool");
+      const sw = el("label", "switch");
+      const input = /** @type {HTMLInputElement} */ (el("input"));
+      input.type = "checkbox";
+      input.name = opt.key;
+      input.id = idPrefix + opt.key;
+      input.setAttribute("role", "switch");
+      lbl.htmlFor = input.id;
+      const sync = val => {
+        input.checked = optionValue(opt, val) === String(opt.on ?? "1");
+      };
+      sync(value);
+      input.onchange = () => emit(input.checked ? (opt.on ?? "1") : (opt.off ?? ""), { immediate: true });
+      sw.append(input, el("i"));
+      row.append(sw);
+      controls.set(opt.key, { opt, sync });
+    } else if (opt.type === "select") {
+      const choices = Array.isArray(opt.choices) ? opt.choices : [];
+      if (!isSegmented) {
+        if (inline && shortLabel) row.classList.add("opt-inline");
+        const select = /** @type {HTMLSelectElement} */ (el("select", "field"));
+        select.name = opt.key;
+        select.id = idPrefix + opt.key;
+        lbl.htmlFor = select.id;
+        for (const [v, text] of choices) {
+          const o = /** @type {HTMLOptionElement} */ (el("option", null, text));
+          o.value = String(v);
+          select.append(o);
+        }
+        const sync = (val, cfg) => {
+          if (cfg?.skipFocused && document.activeElement === select) return;
+          select.value = optionValue(opt, val);
+        };
+        sync(value);
+        select.onchange = () => emit(select.value, { immediate: true });
+        row.append(select);
+        controls.set(opt.key, { opt, sync });
+      } else {
+        if (inline && shortLabel) row.classList.add("opt-inline");
+        const labelId = idPrefix + opt.key + "-lbl";
+        lbl.id = labelId;
+        const seg = el("div", "seg");
+        seg.setAttribute("role", "group");
+        seg.setAttribute("aria-labelledby", labelId);
+        /** @type {Array<{ val: string, btn: HTMLButtonElement }>} */
+        const buttons = [];
+        const sync = val => {
+          const current = optionValue(opt, val);
+          for (const item of buttons) {
+            const selected = item.val === current;
+            item.btn.classList.toggle("active", selected);
+            item.btn.setAttribute("aria-pressed", String(selected));
+          }
+        };
+        for (const [v, text] of choices) {
+          const b = /** @type {HTMLButtonElement} */ (el("button", "pill", text));
+          b.type = "button";
+          b.onclick = () => {
+            sync(v);
+            emit(v, { immediate: true });
+          };
+          seg.append(b);
+          buttons.push({ val: String(v), btn: b });
+        }
+        sync(value);
+        row.append(seg);
+        controls.set(opt.key, { opt, sync });
+      }
+    } else if (opt.type === "file") {
+      const r = el("div", "file-row");
+      const input = /** @type {HTMLInputElement} */ (el("input", "field"));
+      input.name = opt.key;
+      input.id = idPrefix + opt.key;
+      input.spellcheck = false;
+      input.placeholder = "未选择";
+      lbl.htmlFor = input.id;
+      const sync = (val, cfg) => {
+        if (cfg?.skipFocused && document.activeElement === input) return;
+        const text = val || "";
+        input.value = text;
+        input.title = text;
+        if (text) requestAnimationFrame(() => { input.scrollLeft = input.scrollWidth; });
+      };
+      sync(value);
+      input.onchange = () => {
+        const v = input.value.trim();
+        input.title = v;
+        emit(v, { immediate: true });
+      };
+      input.onkeydown = e => {
+        if (e.key === "Enter" && !e.isComposing) {
+          e.preventDefault();
+          const v = input.value.trim();
+          input.title = v;
+          emit(v, { immediate: true });
+        }
+      };
+      const pick = /** @type {HTMLButtonElement} */ (el("button", "pill", "选择…"));
+      pick.type = "button";
+      const accepts = Array.isArray(opt.accept) ? opt.accept.map(x => String(x).toLowerCase()) : [];
+      const hasVideo = accepts.some(x => VIDEO_EXT_SET.has(x));
+      const images = !accepts.length || accepts.some(x => ["jpg", "png", "gif", "webp"].includes(x));
+      pick.onclick = async () => {
+        let p = null;
+        if (hasVideo && window.neos.pickMedia) p = await window.neos.pickMedia();
+        else if (images) p = await window.neos.pickImage();
+        else p = await window.neos.pickFile(accepts);
+        if (p) {
+          input.value = p;
+          input.title = p;
+          input.scrollLeft = input.scrollWidth;
+          emit(p, { immediate: true });
+        }
+      };
+      r.append(input, pick);
+      row.append(r);
+      controls.set(opt.key, { opt, sync });
+    } else {
+      const isNum = opt.type === "number";
+      if (isPairedNumber) row.classList.add("opt-num-pair");
+      else if (inline && isNum) row.classList.add("opt-num-single");
+      else if (inline && shortLabel) row.classList.add("opt-inline");
+      const input = /** @type {HTMLInputElement} */ (el("input", isNum && inline ? "field opt-num-input" : "field"));
+      input.type = isNum ? "number" : "text";
+      if (isNum) input.inputMode = "decimal";
+      else input.spellcheck = false;
+      input.name = opt.key;
+      input.id = idPrefix + opt.key;
+      input.placeholder = opt.default != null ? String(opt.default) : "";
+      lbl.htmlFor = input.id;
+      const sync = (val, cfg) => {
+        if (cfg?.skipFocused && document.activeElement === input) return;
+        input.value = val || "";
+      };
+      sync(value);
+      if (inline) {
+        input.oninput = () => emit(input.value.trim(), { immediate: false });
+        input.onkeydown = e => {
+          if (e.key === "Enter" && !e.isComposing) {
+            e.preventDefault();
+            emit(input.value.trim(), { immediate: true });
+          }
+        };
+      }
+      input.onchange = () => emit(input.value.trim(), { immediate: true });
+      row.append(input);
+      controls.set(opt.key, { opt, sync });
+    }
+    return row;
+  });
+  return { rows, controls };
+}
+
+function syncScreenOptionControls(draft, options, cfg) {
+  if (!draft || !draft.controls) return;
+  for (const [key, ctl] of draft.controls.entries()) {
+    ctl.sync(options ? options[key] : undefined, cfg);
+  }
+}
+
+async function commitScreenOptions(draft) {
+  if (!draft) return;
+  if (draft.timer) { clearTimeout(draft.timer); draft.timer = null; }
+  draft.dirty = false;
+  if (draft.sending) { draft.queued = true; return; }
+  const target = S.pages[draft.index];
+  if (!target || target.name !== draft.name) return;
+  const nextEntry = joinEntry(draft.name, draft.options);
+  if (nextEntry === target.entry) return;
+  draft.sending = true;
+  let ok = false;
+  try {
+    ok = !!(await setPagesFrom(api("POST", "/api/pages/replace", { index: draft.index, entry: nextEntry })));
+    if (ok && S.drawer && S.drawer.mode === "edit" && S.drawer.index === draft.index) {
+      S.drawer.options = { ...(S.pages[draft.index]?.options || draft.options) };
+      renderOptions();
+      updateDrawerPreview(true);
+    }
+  } finally {
+    draft.sending = false;
+  }
+  if (draft.queued) {
+    draft.queued = false;
+    void commitScreenOptions(draft);
+    return;
+  }
+  if (S.screenOpt === draft && !draft.dirty) {
+    const fresh = S.pages[draft.index];
+    if (fresh && fresh.name === draft.name) {
+      draft.options = { ...(fresh.options || {}) };
+      syncScreenOptionControls(draft, draft.options, { skipFocused: ok });
+    }
+  }
+}
+
+function renderScreenOptions() {
+  const host = $("#screen-options");
   if (!host) return;
   const r = S.status && S.status.runner;
   const shown = !!(r && r.state === "running" && r.visible !== false && Number.isInteger(r.page_index));
   const idx = shown ? r.page_index : -1;
   const page = idx >= 0 ? S.pages[idx] : null;
   const w = page ? widget(page.name) : null;
-  const variants = w && Array.isArray(w.variants) ? w.variants : [];
-  if (!page || variants.length < 2) {
+  const options = w && Array.isArray(w.options) ? w.options : [];
+  if (!page || !options.length) {
+    if (S.screenOpt && (S.screenOpt.timer || S.screenOpt.dirty)) void commitScreenOptions(S.screenOpt);
     host.classList.add("hidden");
-    S.screenVariantsKey = "";
+    if (S.screenOpt) {
+      host.replaceChildren();
+      S.screenOpt = null;
+    }
     return;
   }
-  const activeIdx = activeVariantIndex(page.options || {}, w);
-  const key = JSON.stringify([idx, page.entry, activeIdx, variants]);
+  const key = JSON.stringify([idx, page.name, options]);
   host.classList.remove("hidden");
-  if (key === S.screenVariantsKey) return;
-  S.screenVariantsKey = key;
-
-  const pills = el("div", "sv-pills");
-  variants.forEach((v, vIdx) => {
-    const btn = el("button", `pill${vIdx === activeIdx ? " active" : ""}`, v.label);
-    btn.type = "button";
-    btn.setAttribute("aria-pressed", vIdx === activeIdx ? "true" : "false");
-    btn.onclick = async () => {
-      const nextOpts = applyVariantOptions(page.options || {}, v, w);
-      const nextEntry = joinEntry(page.name, nextOpts);
-      if (nextEntry === page.entry) return;
-      const ok = await setPagesFrom(api("POST", "/api/pages/replace", { index: idx, entry: nextEntry }));
-      if (ok && S.drawer && S.drawer.mode === "edit" && S.drawer.index === idx) {
-        S.drawer.options = { ...nextOpts };
-        renderOptions();
-        updateDrawerPreview(true);
+  if (S.screenOpt && S.screenOpt.key === key) {
+    if (!S.screenOpt.sending && !S.screenOpt.dirty && !S.screenOpt.timer) {
+      S.screenOpt.options = { ...(page.options || {}) };
+      syncScreenOptionControls(S.screenOpt, S.screenOpt.options, { skipFocused: true });
+    }
+    return;
+  }
+  if (S.screenOpt && (S.screenOpt.timer || S.screenOpt.dirty)) void commitScreenOptions(S.screenOpt);
+  const draft = {
+    key,
+    index: idx,
+    name: page.name,
+    options: { ...(page.options || {}) },
+    controls: null,
+    timer: null,
+    sending: false,
+    queued: false,
+    dirty: false,
+  };
+  const { rows, controls } = buildOptionRows({
+    options,
+    values: draft.options,
+    idPrefix: "screen-opt-",
+    inline: true,
+    onChange: (opt, val, meta) => {
+      setOptionValue(draft.options, opt, val);
+      if (meta && meta.immediate === false) {
+        draft.dirty = true;
+        if (draft.timer) clearTimeout(draft.timer);
+        draft.timer = setTimeout(() => { void commitScreenOptions(draft); }, 450);
+      } else {
+        void commitScreenOptions(draft);
       }
-    };
-    pills.append(btn);
+    },
   });
-  host.replaceChildren(el("span", "sv-lbl", "样式"), pills);
+  draft.controls = controls;
+  S.screenOpt = draft;
+  host.replaceChildren(...rows);
+}
+
+function hasNativeInterestFor() {
+  return typeof HTMLButtonElement !== "undefined" && "interestForElement" in HTMLButtonElement.prototype;
+}
+
+function ensureScreenBindingData() {
+  if (!S.base || typeof KB === "undefined") return;
+  if (!KB.knobs && typeof loadKnobs === "function") void loadKnobs();
+  if (!KB.state && !KB.loading && !S.screenKbProbed && typeof loadKeyboard === "function") {
+    S.screenKbProbed = true;
+    void loadKeyboard();
+  }
+}
+
+function resolveScreenActionTooltip(action) {
+  const triggers = Array.isArray(action?.triggers) ? action.triggers : [];
+  if (typeof screenActionBindings === "function") {
+    return screenActionBindings(
+      triggers,
+      typeof KB !== "undefined" ? KB.state : null,
+      typeof KB !== "undefined" ? KB.knobs : null,
+      { kbLoading: typeof KB !== "undefined" && !!KB.loading },
+    );
+  }
+  return {
+    slots: [],
+    bindings: [],
+    state: triggers.length ? "unavailable" : "click_only",
+    hint: triggers.length ? "未读到键盘键位" : "仅点击触发",
+    summary: triggers.length ? "未读到键盘键位" : "仅点击触发",
+  };
+}
+
+function applyScreenActionTooltip(tip, btn, info) {
+  if (hasNativeInterestFor()) {
+    if (btn.title) btn.title = "";
+  } else {
+    btn.title = info.summary;
+  }
+  if (info.state === "bound") {
+    const wrap = el("span", "tip-bindings");
+    info.bindings.forEach((b, idx) => {
+      if (idx > 0) wrap.append(el("span", "tip-sep", "或"));
+      const chord = el("span", "tip-chord");
+      b.parts.forEach((part, pIdx) => {
+        if (pIdx > 0) chord.append(el("span", "tip-plus", "+"));
+        chord.append(el("kbd", null, part));
+      });
+      wrap.append(chord);
+    });
+    tip.replaceChildren(el("span", "visually-hidden", "当前绑定键位："), wrap);
+  } else {
+    tip.replaceChildren(el("span", "tip-empty", info.hint));
+  }
+}
+
+function renderScreenActions() {
+  const host = $("#screen-actions");
+  if (!host) return;
+  const r = S.status && S.status.runner;
+  const shown = !!(r && r.state === "running" && r.visible !== false && Number.isInteger(r.page_index));
+  const idx = shown ? r.page_index : -1;
+  const page = idx >= 0 ? S.pages[idx] : null;
+  const w = page ? widget(page.name) : null;
+  const actions = w && Array.isArray(w.actions)
+    ? w.actions.filter(a => a && typeof a.id === "string" && a.id)
+    : [];
+  if (!page || !actions.length) {
+    host.classList.add("hidden");
+    if (S.screenActKey || S.screenActTipKey || host.children.length) {
+      host.replaceChildren();
+      S.screenActKey = "";
+      S.screenActTipKey = "";
+      S.screenActItems = [];
+    }
+    return;
+  }
+  const key = JSON.stringify([idx, page.name, actions.map(a => [a.id, a.label || a.id, a.triggers || []])]);
+  const infos = actions.map(a => resolveScreenActionTooltip(a));
+  const tipKey = JSON.stringify([key, hasNativeInterestFor(), infos.map(i => [i.state, i.summary])]);
+  host.classList.remove("hidden");
+  if (S.screenActKey === key) {
+    if (S.screenActTipKey === tipKey) return;
+    S.screenActTipKey = tipKey;
+    S.screenActItems.forEach((item, i) => {
+      if (infos[i]) applyScreenActionTooltip(item.tip, item.btn, infos[i]);
+    });
+    return;
+  }
+  S.screenActKey = key;
+  S.screenActTipKey = tipKey;
+  const items = [];
+  const nodes = [];
+  actions.forEach((a, i) => {
+    const label = a.label || a.id;
+    const tipId = `screen-act-tip-${i}`;
+    const btn = /** @type {HTMLButtonElement} */ (el("button", i === 0 ? "pill screen-action-main" : "pill", label));
+    btn.type = "button";
+    btn.dataset.action = a.id;
+    btn.setAttribute("interestfor", tipId);
+    btn.setAttribute("aria-describedby", tipId);
+    btn.onclick = () => { void act(() => api("POST", "/api/screen/action", { action: a.id })); };
+    const tip = el("div", "screen-action-tip");
+    tip.id = tipId;
+    tip.setAttribute("popover", "hint");
+    tip.setAttribute("role", "tooltip");
+    applyScreenActionTooltip(tip, btn, infos[i]);
+    items.push({ btn, tip, action: a });
+    nodes.push(btn, tip);
+  });
+  S.screenActItems = items;
+  host.replaceChildren(...nodes);
 }
 
 function highlightCurrent() {
@@ -951,64 +1337,94 @@ function removePage(i) {
 // --- library ---------------------------------------------------------------------------------------------
 // Keep thumbnails through filtering and reordering. Reloading the catalog gives us fresh widget objects.
 const libraryThumbs = new WeakMap();
+function setLibraryFilter(filter) {
+  const valid = filter === "all" || Boolean(CATEGORY[filter]);
+  S.filter = valid ? filter : "all";
+  $$("#filters .pill").forEach(x => {
+    const active = x.dataset.filter === S.filter;
+    x.classList.toggle("active", active);
+    x.setAttribute("aria-pressed", String(active));
+  });
+  renderLibrary();
+}
+function buildLibraryCard(w, used, full) {
+  const card = el("div", "card");
+  card.dataset.name = w.name;
+  const mediaCard = isMediaWidget(w);
+  card.draggable = true;
+  const preview = el("button", "card-preview");
+  preview.type = "button";
+  preview.setAttribute("aria-label", `预览 ${w.title}`);
+  let image = libraryThumbs.get(w);
+  if (!image || image.querySelector(".failed")) {
+    image = thumb(previewUrl(w.name, "Page 7", 240));
+    libraryThumbs.set(w, image);
+  }
+  preview.append(image);
+  card.append(preview);
+  const title = el("div", "title");
+  title.append(el("span", null, w.title));
+  const add = el("button", "pill add", mediaCard ? "选择文件" : "添加");
+  add.type = "button";
+  add.setAttribute("aria-label", mediaCard ? "选择媒体文件" : `添加 ${w.title}`);
+  add.disabled = !mediaCard && full;
+  add.title = mediaCard
+    ? "选择本地图片、动图或视频，添加到旋钮或存入离线 Page 5"
+    : (full ? "旋钮循环已满（8 个）" : "添加到旋钮循环末尾");
+  add.onclick = e => {
+    e.stopPropagation();
+    if (mediaCard) { pickFileAndOpenDrawer(w); return; }
+    setPagesFrom(api("POST", "/api/pages/add", { entry: w.name }), `已添加到 ${labelOf(S.pages.length)}`);
+  };
+  title.append(add);
+  const chips = el("div", "chips");
+  for (const label of used.get(w.name) || []) chips.append(el("span", "chip on", `在 ${label}`));
+  card.append(title, chips);
+  card.title = w.description || w.title;
+  card.onclick = () => openDrawer({ mode: "add", name: w.name });
+  dragSource(card, "entry", w.name);
+  return card;
+}
 function renderLibrary() {
   const query = $("#library-search").value.trim().toLowerCase();
   const used = new Map();
   S.pages.forEach(p => { if (!used.has(p.name)) used.set(p.name, []); used.get(p.name).push(p.label); });
   const hasUnifiedMedia = S.widgets.some(w => w.name === "neos_media");
-  const items = S.widgets
-    .filter(w => {
-      if (S.filter !== "all" && w.group !== S.filter) return false;
-      if (query && ![w.title, w.name, w.description].some(s => s?.toLowerCase().includes(query))) return false;
-      // Hide legacy duplicate neos_photo card when unified neos_media exists (unless already in cycle).
-      if (hasUnifiedMedia && w.name === "neos_photo" && !used.has("neos_photo")) return false;
-      return true;
-    })
-    .sort((a, b) => (a.name === "neos_media" ? -1 : b.name === "neos_media" ? 1 : 0));
-  const full = S.pages.length >= MAX_PAGES;
-  const cards = items.map(w => {
-    const card = el("div", "card");
-    card.dataset.name = w.name;
-    const mediaCard = isMediaWidget(w);
-    card.draggable = true;
-    const preview = el("button", "card-preview");
-    preview.setAttribute("aria-label", `预览 ${w.title}`);
-    let image = libraryThumbs.get(w);
-    if (!image || image.querySelector(".failed")) {
-      image = thumb(previewUrl(w.name, "Page 7", 240));
-      libraryThumbs.set(w, image);
+  const items = S.widgets.filter(w => {
+    const cat = widgetCategory(w);
+    if (S.filter === "custom") {
+      if (w.group !== "custom" && w.group !== "extra" && cat !== "custom") return false;
+    } else if (S.filter !== "all" && cat !== S.filter) {
+      return false;
     }
-    preview.append(image);
-    card.append(preview);
-    const title = el("div", "title");
-    title.append(el("span", null, w.title));
-    const add = el("button", "pill add", mediaCard ? "选择文件" : "添加");
-    add.setAttribute("aria-label", mediaCard ? "选择媒体文件" : `添加 ${w.title}`);
-    add.disabled = !mediaCard && full;
-    add.title = mediaCard
-      ? "选择本地图片、动图或视频，添加到旋钮或存入离线 Page 5"
-      : (full ? "旋钮循环已满（8 个）" : "添加到旋钮循环末尾");
-    add.onclick = e => {
-      e.stopPropagation();
-      if (mediaCard) { pickFileAndOpenDrawer(w); return; }
-      setPagesFrom(api("POST", "/api/pages/add", { entry: w.name }), `已添加到 ${labelOf(S.pages.length)}`);
-    };
-    title.append(add);
-    const chips = el("div", "chips");
-    for (const label of used.get(w.name) || []) chips.append(el("span", "chip on", `在 ${label}`));
-    card.append(title, chips);
-    card.title = w.description || w.title;
-    card.onclick = () => openDrawer({ mode: "add", name: w.name });
-    dragSource(card, "entry", w.name);
-    return card;
+    if (query) {
+      const catLabel = w.category_label || CATEGORY[cat] || "";
+      const grpLabel = GROUP[w.group] || "";
+      if (![w.title, w.name, w.description, catLabel, grpLabel].some(s => s?.toLowerCase().includes(query))) return false;
+    }
+    // Hide legacy duplicate neos_photo card when unified neos_media exists (unless already in cycle).
+    if (hasUnifiedMedia && w.name === "neos_photo" && !used.has("neos_photo")) return false;
+    return true;
   });
-  if (!cards.length) {
+  const full = S.pages.length >= MAX_PAGES;
+  const host = $("#library");
+  if (!items.length) {
+    host.classList.remove("grouped");
     if (query) {
       const box = el("div", "empty-library-box");
+      const acts = el("div", "empty-library-actions");
+      if (S.filter !== "all") {
+        const allBtn = el("button", "pill", "查看全部分类");
+        allBtn.type = "button";
+        allBtn.onclick = () => setLibraryFilter("all");
+        acts.append(allBtn);
+      }
       const reset = el("button", "pill", "清空搜索");
+      reset.type = "button";
       reset.onclick = () => { $("#library-search").value = ""; renderLibrary(); $("#library-search").focus(); };
-      box.append(el("span", "dim", "当前分类没有匹配的页面"), reset);
-      cards.push(box);
+      acts.append(reset);
+      box.append(el("span", "dim", "当前分类没有匹配的页面"), acts);
+      host.replaceChildren(box);
     } else if (S.filter === "custom") {
       const box = el("div", "empty-library-box");
       box.append(el("div", "dim", "导入 HTML 文件，或将它拖到这里。"));
@@ -1024,15 +1440,96 @@ function renderLibrary() {
         acts.append(dirBtn);
       }
       box.append(acts);
-      cards.push(box);
+      host.replaceChildren(box);
     } else {
-      cards.push(el("div", "dim", "没有页面"));
+      host.replaceChildren(el("div", "dim", "没有页面"));
     }
+    return;
   }
-  $("#library").replaceChildren(...cards);
+  if (S.filter === "all") {
+    host.classList.add("grouped");
+    const buckets = new Map(CATEGORIES.map(c => [c.id, []]));
+    for (const w of items) {
+      const cat = widgetCategory(w);
+      if (!buckets.has(cat)) buckets.set(cat, []);
+      buckets.get(cat).push(w);
+    }
+    const sections = [];
+    for (const c of CATEGORIES) {
+      const list = buckets.get(c.id);
+      if (!list || !list.length) continue;
+      const groupEl = el("div", "library-group");
+      groupEl.dataset.category = c.id;
+      const head = el("div", "library-group-head");
+      head.append(el("h4", null, c.label), el("span", "library-group-count", String(list.length)));
+      const grid = el("div", "library-grid");
+      grid.append(...list.map(w => buildLibraryCard(w, used, full)));
+      groupEl.append(head, grid);
+      sections.push(groupEl);
+    }
+    host.replaceChildren(...sections);
+    return;
+  }
+  host.classList.remove("grouped");
+  const grid = el("div", "library-grid");
+  grid.append(...items.map(w => buildLibraryCard(w, used, full)));
+  host.replaceChildren(grid);
 }
 
 // --- drawer: one page, its options and preview ------------------------------------------------------------
+/** @param {unknown} rawUrl */
+function sanitizeCreditUrl(rawUrl) {
+  if (typeof rawUrl !== "string") return "";
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 512 || /[\s\u0000-\u001f]/.test(trimmed)) return "";
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" || !parsed.hostname || parsed.username || parsed.password) return "";
+    return parsed.toString();
+  } catch {
+    return "";
+  }
+}
+
+/** @param {unknown} rawUrl */
+function openSafeExternalUrl(rawUrl) {
+  const safe = sanitizeCreditUrl(rawUrl);
+  if (safe) window.neos?.openExternalUrl?.(safe);
+}
+
+/** @param {Array<{ label?: string, text?: string, url?: string }> | undefined} credits */
+function renderDrawerCredits(credits) {
+  const box = $("#d-credits");
+  if (!box) return;
+  const list = Array.isArray(credits) ? credits.filter(c => c && typeof c.text === "string" && c.text.trim()) : [];
+  if (!list.length) {
+    box.replaceChildren();
+    box.classList.add("hidden");
+    return;
+  }
+  const nodes = list.map(item => {
+    const li = el("li", "d-credit-item");
+    if (typeof item.label === "string" && item.label.trim()) {
+      li.append(el("span", "d-credit-label", item.label.trim()));
+    }
+    const text = String(item.text).trim();
+    const safeUrl = sanitizeCreditUrl(item.url);
+    if (safeUrl) {
+      const btn = /** @type {HTMLButtonElement} */ (el("button", "d-credit-link"));
+      btn.type = "button";
+      btn.append(document.createTextNode(text), el("span", "d-credit-ext", "↗"));
+      btn.lastElementChild?.setAttribute("aria-hidden", "true");
+      btn.onclick = () => openSafeExternalUrl(safeUrl);
+      li.append(btn);
+    } else {
+      li.append(el("span", "d-credit-text", text));
+    }
+    return li;
+  });
+  box.replaceChildren(...nodes);
+  box.classList.remove("hidden");
+}
+
 let drawerOrigin = null;
 function openDrawer(spec) {
   let name, options, label;
@@ -1055,13 +1552,18 @@ function openDrawer(spec) {
   $("#d-label").textContent = spec.mode === "edit" ? label : `将成为 ${label}`;
   $("#d-title").textContent = w.title;
   $("#d-desc").textContent = w.description;
+  renderDrawerCredits(w.credits);
   const meta = $("#d-meta");
   let fps = `${w.fps} fps`;
   if (w.adaptive) {
     fps = w.max_fps ? `自适应 · 最高 ${w.max_fps} fps` : "自适应帧率";
   }
-  meta.replaceChildren(el("span", "chip", GROUP[w.group] || w.group), el("span", "chip", fps),
-                       el("span", "chip", w.status_bar ? "原厂状态栏" : "无状态栏"), el("span", "chip", `${name}.html`));
+  const catId = widgetCategory(w);
+  const metaChips = [el("span", "chip", w.category_label || CATEGORY[catId] || GROUP[w.group] || w.group)];
+  if (w.group === "classic") metaChips.push(el("span", "chip", "经典"));
+  else if ((w.group === "custom" || w.group === "extra") && catId !== "custom") metaChips.push(el("span", "chip", GROUP[w.group] || w.group));
+  metaChips.push(el("span", "chip", fps), el("span", "chip", w.status_bar ? "原厂状态栏" : "无状态栏"), el("span", "chip", `${name}.html`));
+  meta.replaceChildren(...metaChips);
   renderDrawerVariants();
   renderOptions();
   const primary = $("#d-primary");
@@ -1524,82 +2026,16 @@ function renderDrawerVariants() {
 function renderOptions() {
   const d = S.drawer, form = $("#d-options");
   syncDrawerVariants();
-  const rows = d.widget.options.map(opt => {
-    const row = el("div", "opt");
-    const lbl = el("label", "lbl", opt.label || opt.key);
-    row.append(lbl);
-    const set = value => {
-      if (opt.key === "src" && value !== d.options.src) {
-        delete d.options.zoom;
-        delete d.options.cx;
-        delete d.options.cy;
-      }
-      const isChoice = opt.type === "bool" || opt.type === "select";
-      if (value === "" || (isChoice && String(value) === optionDefault(opt))) delete d.options[opt.key];
-      else d.options[opt.key] = String(value);
+  const { rows } = buildOptionRows({
+    options: d.widget.options,
+    values: d.options,
+    idPrefix: "option-",
+    inline: false,
+    onChange: (opt, val) => {
+      setOptionValue(d.options, opt, val);
       syncDrawerVariants();
       updateDrawerPreview();
-    };
-    const value = d.options[opt.key];
-    if (opt.type === "bool") {
-      lbl.className = "";
-      row.style.cssText = "display:flex;align-items:center;justify-content:space-between";
-      const sw = el("label", "switch");
-      const input = el("input"); input.type = "checkbox";
-      input.checked = optionValue(opt, value) === String(opt.on ?? "1");
-      input.onchange = () => set(input.checked ? (opt.on ?? "1") : (opt.off ?? ""));
-      sw.append(input, el("i"));
-      row.append(sw);
-    } else if (opt.type === "select") {
-      const seg = el("div", "seg");
-      const current = optionValue(opt, value);
-      for (const [v, text] of opt.choices || []) {
-        const selected = String(v) === current;
-        const b = el("button", `pill${selected ? " active" : ""}`, text);
-        b.type = "button";
-        b.setAttribute("aria-pressed", String(selected));
-        b.onclick = () => {
-          set(v);
-          for (const choice of seg.children) {
-            choice.classList.toggle("active", choice === b);
-            choice.setAttribute("aria-pressed", String(choice === b));
-          }
-        };
-        seg.append(b);
-      }
-      row.append(seg);
-    } else if (opt.type === "file") {
-      const r = el("div", "file-row");
-      const input = el("input", "field"); input.value = value || ""; input.title = value || ""; input.placeholder = "未选择";
-      input.onchange = () => { const v = input.value.trim(); input.title = v; set(v); };
-      const pick = el("button", "pill", "选择…"); pick.type = "button";
-      const accepts = Array.isArray(opt.accept) ? opt.accept.map(x => String(x).toLowerCase()) : [];
-      const hasVideo = accepts.some(x => VIDEO_EXT_SET.has(x));
-      const images = !accepts.length || accepts.some(x => ["jpg", "png", "gif", "webp"].includes(x));
-      pick.onclick = async () => {
-        let p = null;
-        if (hasVideo && window.neos.pickMedia) p = await window.neos.pickMedia();
-        else if (images) p = await window.neos.pickImage();
-        else p = await window.neos.pickFile(accepts);
-        if (p) { input.value = p; input.title = p; input.scrollLeft = input.scrollWidth; set(p); }
-      };
-      r.append(input, pick);
-      row.append(r);
-      if (value) requestAnimationFrame(() => { input.scrollLeft = input.scrollWidth; });
-    } else {
-      const input = el("input", "field");
-      input.type = opt.type === "number" ? "number" : "text";
-      input.value = value || "";
-      input.placeholder = opt.default != null ? String(opt.default) : "";
-      input.onchange = () => set(input.value.trim());
-      row.append(input);
-    }
-    const field = row.querySelector("input");
-    if (field) {
-      field.id = "option-" + opt.key;
-      lbl.htmlFor = field.id;
-    }
-    return row;
+    },
   });
   form.replaceChildren(...rows);
 }
@@ -2552,12 +2988,276 @@ async function refreshMacPermissions({ retryDenied = false } = {}) {
   }
 }
 
+function setCapChip(node, text, tone = "", title = "") {
+  if (!node) return;
+  if (!text) {
+    node.className = "chip hidden";
+    node.textContent = "";
+    node.title = "";
+    return;
+  }
+  node.className = tone ? `chip ${tone}` : "chip";
+  node.textContent = text;
+  node.title = title;
+}
+
+function syncCapInput(input, value) {
+  if (!input || document.activeElement === input) return;
+  const text = String(value ?? "");
+  if (input.value !== text) input.value = text;
+  input.title = text;
+}
+
+function renderCapabilities() {
+  const panel = $("#s-capabilities");
+  if (!panel) return;
+  const caps = S.capabilities || {};
+
+  // Weather
+  const weather = caps.weather;
+  syncCapInput(/** @type {HTMLInputElement | null} */ ($("#cap-weather-city")), weather?.config?.city ?? "");
+  if (weather?.state === "stale") setCapChip($("#cap-weather-state"), "使用缓存", "warn", weather.error || "");
+  else if (weather?.state === "error") setCapChip($("#cap-weather-state"), "更新失败", "warn", weather.error || "");
+  else if (weather?.state === "ready") setCapChip($("#cap-weather-state"), "已更新", "on");
+  else setCapChip($("#cap-weather-state"), "");
+
+  // Calendar (system calendar first, optional ICS URL & quiet local .ics fallback)
+  const cal = caps.calendar;
+  const calSrcRaw = cal?.config?.source;
+  const calSrc = calSrcRaw === "system" || calSrcRaw === "ics" ? calSrcRaw : "auto";
+  for (const btn of $$("#cap-calendar-source button[data-source]")) {
+    const active = btn.dataset.source === calSrc;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-checked", String(active));
+  }
+  const icsBox = $("#cap-calendar-ics-box");
+  if (icsBox) icsBox.classList.toggle("hidden", calSrc === "system");
+  syncCapInput(/** @type {HTMLInputElement | null} */ ($("#cap-calendar-url")), cal?.config?.ics_url ?? "");
+  const icsPath = String(cal?.config?.ics_path ?? "");
+  syncCapInput(/** @type {HTMLInputElement | null} */ ($("#cap-calendar-path")), icsPath);
+  const clearPathBtn = $("#cap-calendar-path-clear");
+  if (clearPathBtn) clearPathBtn.classList.toggle("hidden", !icsPath);
+  const localFold = /** @type {HTMLDetailsElement | null} */ ($("#cap-calendar-local-fold"));
+  if (localFold && icsPath) localFold.open = true;
+
+  const calDesc = $("#cap-calendar-desc");
+  if (cal?.state === "permission_required") {
+    setCapChip($("#cap-calendar-state"), "需日历权限", "warn", cal.error || "");
+    if (calDesc) {
+      calDesc.textContent = window.neos?.platform === "darwin"
+        ? "请在系统「隐私与安全性 → 日历」中允许访问，或改用下方订阅链接。"
+        : "系统未开放日历访问，可在下方填写订阅链接。";
+    }
+  } else if (cal?.state === "ready") {
+    const backendLabel = cal.backend === "system" || calSrc === "system"
+      ? "系统日历"
+      : cal.backend === "ics_url" ? "订阅日历"
+      : cal.backend === "ics_path" ? "本地文件"
+      : "已连接";
+    setCapChip($("#cap-calendar-state"), backendLabel, "on");
+    if (calDesc) calDesc.textContent = "优先读取本机系统日历，无需手动导出；也可补充订阅链接。";
+  } else if (cal?.state === "stale") {
+    setCapChip($("#cap-calendar-state"), "使用缓存", "warn", cal.error || "");
+    if (calDesc) calDesc.textContent = "暂时无法刷新远端日历，当前显示最近一次缓存。";
+  } else if (cal?.state === "error") {
+    setCapChip($("#cap-calendar-state"), "读取失败", "warn", cal.error || "");
+    if (calDesc) calDesc.textContent = cal.error ? `读取失败：${cal.error}` : "未能读取日历，请检查订阅链接或本机日历账号。";
+  } else if (cal?.state === "empty") {
+    setCapChip($("#cap-calendar-state"), calSrc === "system" ? "未检测到日历" : "", calSrc === "system" ? "warn" : "");
+    if (calDesc) {
+      calDesc.textContent = calSrc === "system"
+        ? "未检测到本机系统日历账号；可切回「自动」并填写订阅链接。"
+        : "未检测到系统日历；可在下方填写 ICS 订阅链接。";
+    }
+  } else {
+    setCapChip($("#cap-calendar-state"), "");
+    if (calDesc) calDesc.textContent = "优先读取本机系统日历，无需手动导出；也可补充订阅链接。";
+  }
+
+  // Lyrics
+  const lyrics = caps.lyrics;
+  const lyricsOnline = /** @type {HTMLInputElement | null} */ ($("#cap-lyrics-online"));
+  if (lyricsOnline) lyricsOnline.checked = lyrics?.config?.online !== false;
+  const lyricsDir = String(lyrics?.config?.lyrics_dir ?? "");
+  syncCapInput(/** @type {HTMLInputElement | null} */ ($("#cap-lyrics-dir")), lyricsDir);
+  const lyricsClear = $("#cap-lyrics-clear");
+  if (lyricsClear) lyricsClear.classList.toggle("hidden", !lyricsDir);
+  if (lyrics?.state === "ready") setCapChip($("#cap-lyrics-state"), "已就绪", "on");
+  else if (lyrics?.state === "error") setCapChip($("#cap-lyrics-state"), "查词受限", "warn", lyrics.error || "");
+  else setCapChip($("#cap-lyrics-state"), "");
+
+  // Media history (default on, configurable TTL & manual clear)
+  const history = caps.media_history;
+  const historyEnabled = history ? Boolean(history.enabled ?? history.config?.enabled ?? true) : true;
+  const historyCount = Number(history?.count ?? 0) || 0;
+  const historyTtlRaw = history?.config?.ttl_hours;
+  const historyTtl = typeof historyTtlRaw === "number" ? historyTtlRaw : 168;
+  const historySwitch = /** @type {HTMLInputElement | null} */ ($("#cap-history-enabled"));
+  if (historySwitch) historySwitch.checked = historyEnabled;
+  if (!historyEnabled) {
+    setCapChip($("#cap-history-state"), "已关闭", "", historyCount > 0 ? `已保留 ${historyCount} 条历史记录` : "");
+  } else if (historyCount > 0) {
+    setCapChip($("#cap-history-state"), `已缓存 ${historyCount} 条`, "on");
+  } else {
+    setCapChip($("#cap-history-state"), "");
+  }
+  for (const btn of /** @type {HTMLButtonElement[]} */ ($$("#cap-history-ttl button[data-ttl]"))) {
+    const active = Number(btn.dataset.ttl) === historyTtl;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-checked", String(active));
+    btn.disabled = !historyEnabled;
+  }
+  const historyClear = /** @type {HTMLButtonElement | null} */ ($("#cap-history-clear"));
+  if (historyClear && historyClear.textContent !== "清空中…") {
+    historyClear.disabled = historyCount <= 0;
+  }
+
+  // Typing cadence (opt-in, default off)
+  const typing = caps.typing;
+  const typingEnabled = Boolean(typing?.enabled ?? typing?.config?.enabled ?? false);
+  const typingSwitch = /** @type {HTMLInputElement | null} */ ($("#cap-typing-enabled"));
+  if (typingSwitch) typingSwitch.checked = typingEnabled;
+  setCapChip($("#cap-typing-state"), typingEnabled ? "已开启" : "", typingEnabled ? "on" : "");
+}
+
+async function loadCapabilities() {
+  if (!S.base) {
+    renderCapabilities();
+    return S.capabilities;
+  }
+  const data = await api("GET", "/api/capabilities").catch(() => null);
+  if (data && Array.isArray(data.capabilities)) {
+    /** @type {Record<string, any>} */
+    const next = {};
+    for (const item of data.capabilities) {
+      if (item && typeof item.name === "string") next[item.name] = item;
+    }
+    S.capabilities = next;
+  }
+  renderCapabilities();
+  return S.capabilities;
+}
+
+async function saveCapability(name, changes, done = "已保存") {
+  const res = await act(() => api("PUT", `/api/capabilities/${encodeURIComponent(name)}`, changes), done);
+  if (res && typeof res === "object") {
+    S.capabilities[name] = res;
+  }
+  renderCapabilities();
+  return res;
+}
+
+async function runCapabilityPost(name, verb, btnSelector, { busy, idle, done, reenable = true }) {
+  const btn = /** @type {HTMLButtonElement | null} */ ($(btnSelector));
+  if (btn && btn.disabled) return null;
+  if (btn) { btn.disabled = true; btn.textContent = busy; }
+  try {
+    const res = await act(() => api("POST", `/api/capabilities/${encodeURIComponent(name)}/${verb}`), done);
+    if (res && typeof res === "object") S.capabilities[name] = res;
+    return res;
+  } finally {
+    if (btn) {
+      if (reenable) btn.disabled = false;
+      btn.textContent = idle;
+    }
+    renderCapabilities();
+  }
+}
+
+const refreshCapability = (name, btnSelector, label) =>
+  runCapabilityPost(name, "refresh", btnSelector, { busy: "刷新中…", idle: "立即刷新", done: `已刷新${label}` });
+
+const clearCapability = (name, btnSelector, label) =>
+  runCapabilityPost(name, "clear", btnSelector, { busy: "清空中…", idle: "清空历史", done: `已清空${label}`, reenable: false });
+
+function wireCapabilities() {
+  const onEnter = (input, fn) => {
+    if (!input) return;
+    input.onkeydown = e => {
+      if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); void fn(); }
+    };
+  };
+  const wireText = (inputSel, saveSel, name, field, done) => {
+    const input = /** @type {HTMLInputElement | null} */ ($(inputSel));
+    const saveBtn = /** @type {HTMLButtonElement | null} */ ($(saveSel));
+    const commit = () => input ? saveCapability(name, { [field]: input.value.trim() }, done) : Promise.resolve(null);
+    if (saveBtn) saveBtn.onclick = () => { void commit(); };
+    onEnter(input, commit);
+    return input;
+  };
+  const wirePath = (inputSel, pickSel, clearSel, name, field, pickFn, setMsg, clearMsg) => {
+    const input = /** @type {HTMLInputElement | null} */ ($(inputSel));
+    const pick = /** @type {HTMLButtonElement | null} */ ($(pickSel));
+    const clear = /** @type {HTMLButtonElement | null} */ ($(clearSel));
+    const commit = v => saveCapability(name, { [field]: String(v || "").trim() }, v ? setMsg : clearMsg);
+    if (input) {
+      input.onchange = () => { void commit(input.value); };
+      onEnter(input, () => commit(input.value));
+    }
+    if (pick) pick.onclick = async () => { const chosen = await pickFn(); if (chosen) await commit(chosen); };
+    if (clear) clear.onclick = () => { void commit(""); };
+  };
+  const wireRefresh = (btnSel, input, name, field, label) => {
+    const btn = /** @type {HTMLButtonElement | null} */ ($(btnSel));
+    if (!btn) return;
+    btn.onclick = async () => {
+      const savedVal = String(S.capabilities[name]?.config?.[field] ?? "");
+      if (input && input.value.trim() !== savedVal) {
+        if (!await saveCapability(name, { [field]: input.value.trim() }, null)) return;
+      }
+      await refreshCapability(name, btnSel, label);
+    };
+  };
+  const wireSwitch = (sel, name, field, onMsg, offMsg) => {
+    const sw = /** @type {HTMLInputElement | null} */ ($(sel));
+    if (sw) sw.onchange = () => { void saveCapability(name, { [field]: sw.checked }, sw.checked ? onMsg : offMsg); };
+  };
+
+  const weatherCity = wireText("#cap-weather-city", "#cap-weather-save", "weather", "city", "已保存默认城市");
+  wireRefresh("#cap-weather-refresh", weatherCity, "weather", "city", "逐时天气");
+
+  for (const btn of $$("#cap-calendar-source button[data-source]")) {
+    btn.onclick = () => {
+      const source = btn.dataset.source;
+      if ((source === "auto" || source === "system" || source === "ics") && (S.capabilities.calendar?.config?.source || "auto") !== source) {
+        void saveCapability("calendar", { source }, "已切换日历来源");
+      }
+    };
+  }
+  const calUrl = wireText("#cap-calendar-url", "#cap-calendar-url-save", "calendar", "ics_url", "已保存日历订阅链接");
+  wirePath("#cap-calendar-path", "#cap-calendar-pick", "#cap-calendar-path-clear", "calendar", "ics_path",
+    () => window.neos?.pickFile?.(["ics"]), "已设置本地日历文件", "已清除本地日历文件");
+  wireRefresh("#cap-calendar-refresh", calUrl, "calendar", "ics_url", "日程日历");
+
+  wireSwitch("#cap-lyrics-online", "lyrics", "online", "已允许联网查词", "已仅使用本地歌词");
+  wirePath("#cap-lyrics-dir", "#cap-lyrics-pick", "#cap-lyrics-clear", "lyrics", "lyrics_dir",
+    () => window.neos?.pickFolder?.(), "已设置本地歌词目录", "已清除本地歌词目录");
+
+  wireSwitch("#cap-history-enabled", "media_history", "enabled", "已开启播放历史", "已关闭播放历史");
+  const ttlLabels = { 24: "24 小时", 168: "7 天", 720: "30 天", 0: "永久" };
+  for (const btn of /** @type {HTMLButtonElement[]} */ ($$("#cap-history-ttl button[data-ttl]"))) {
+    btn.onclick = () => {
+      const ttl = Number(btn.dataset.ttl);
+      const curRaw = S.capabilities.media_history?.config?.ttl_hours;
+      if (Number.isInteger(ttl) && ttl >= 0 && (typeof curRaw === "number" ? curRaw : 168) !== ttl) {
+        void saveCapability("media_history", { ttl_hours: ttl }, `保留时长已设为${ttlLabels[ttl] || `${ttl} 小时`}`);
+      }
+    };
+  }
+  const historyClear = /** @type {HTMLButtonElement | null} */ ($("#cap-history-clear"));
+  if (historyClear) historyClear.onclick = async () => { await clearCapability("media_history", "#cap-history-clear", "播放历史"); };
+
+  wireSwitch("#cap-typing-enabled", "typing", "enabled", "已开启打字节奏统计（仅统计频次）", "已关闭打字节奏统计");
+}
+
 function selectSettings(group) {
   for (const button of $$("#settings-nav button")) {
     const active = button.dataset.settings === group;
     button.setAttribute("aria-pressed", String(active));
-    document.getElementById(button.getAttribute("aria-controls")).hidden = !active;
+    const target = document.getElementById(button.getAttribute("aria-controls"));
+    if (target) target.hidden = !active;
   }
+  if (group === "capabilities" && S.base) void loadCapabilities();
 }
 
 function syncHideDockControl() {
@@ -2577,6 +3277,7 @@ function syncHideDockControl() {
 
 async function openSettings() {
   void refreshMacPermissions();
+  void loadCapabilities();
   const [settings, appSettings] = await Promise.all([api("GET", "/api/settings"), window.neos.appSettings()]);
   S.appSettings = appSettings;
   if (appSettings.theme && appSettings.theme !== S.themePref) applyTheme(appSettings.theme, { persist: false });
@@ -3378,6 +4079,7 @@ function showView(name) {
   if (name !== "screen") closeDrawer();
   if (KB_VIEWS[name]) showKbView(name);
   else stopRecording();
+  if (name === "screen") { ensureScreenBindingData(); renderScreenActions(); }
   if (name === "firmware") refreshFirmwareStatus().catch(e => toast(e.message, true));
   if (name === "settings") openSettings().catch(e => toast(e.message, true));
   if (name === "faq") renderFaqView();
@@ -3401,6 +4103,14 @@ function connectEvents() {
         break;
       case "runner": case "device": case "settings":
         reloadStatus();
+        break;
+      case "capability":
+        if (e.name && e.capability && typeof e.capability === "object") {
+          S.capabilities[e.name] = e.capability;
+          renderCapabilities();
+        } else if (S.view === "settings") {
+          void loadCapabilities();
+        }
         break;
       case "keyboard":
         if (s) { s.keyboard = e; renderStatus(); }
@@ -3456,7 +4166,8 @@ function connectEvents() {
 async function loadWidgets() {
   S.widgets = await api("GET", "/api/widgets");
   renderLibrary();
-  renderScreenVariants();
+  renderScreenActions();
+  renderScreenOptions();
 }
 
 // --- wiring ----------------------------------------------------------------------------------------------
@@ -3476,13 +4187,9 @@ function wire() {
   $("#filters").onclick = e => {
     const b = e.target.closest("[data-filter]");
     if (!b) return;
-    S.filter = b.dataset.filter;
-    $$("#filters .pill").forEach(x => {
-      x.classList.toggle("active", x === b);
-      x.setAttribute("aria-pressed", String(x === b));
-    });
-    renderLibrary();
+    setLibraryFilter(b.dataset.filter);
   };
+  $("#screen-options").onsubmit = e => { e.preventDefault(); void commitScreenOptions(S.screenOpt); };
   $("#d-options").onsubmit = e => { e.preventDefault(); $("#d-primary").click(); };
   $("#d-close").onclick = closeDrawer;
   $("#scrim").onclick = closeDrawer;
@@ -3553,13 +4260,19 @@ function wire() {
   $(".nav-foot").onclick = () => showView("screen");
   $("#tb-status").onclick = () => showView("device");
   for (const btn of $$("#settings-nav button")) btn.onclick = () => selectSettings(btn.dataset.settings);
+  document.addEventListener("click", e => {
+    const target = /** @type {HTMLElement | null} */ (e.target);
+    const btn = /** @type {HTMLButtonElement | null} */ (target?.closest?.("button[data-external-url]"));
+    if (!btn) return;
+    openSafeExternalUrl(btn.dataset.externalUrl);
+  });
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && S.frameWanted != null && S.frameWanted !== S.frameVersion) refreshMirror(S.frameWanted);
   });
   document.addEventListener("keydown", e => {
     if (e.key !== "Escape" || e.isComposing || KB.recording || $("dialog[open]")) return;
     if (!$("#drawer").classList.contains("hidden")) { closeDrawer(); return; }
-    const cancel = $(".view.active .kb-picker-head .round");
+    const cancel = $(".view.active .kb-picker-head .round, .view.active .swap-cancel");
     if (cancel) cancel.click();
   });
   $("#s-autostart").onchange = async e => { S.appSettings = await window.neos.setAppSettings({ autostart: e.target.checked }); toast(S.appSettings.autostart ? "已设为开机启动" : "已取消开机启动"); };
@@ -3624,6 +4337,7 @@ function wire() {
   $("#s-run").onchange = e => saveSetting({ run_on_start: e.target.checked });
   $("#s-interval").onchange = e => saveSetting({ interval: Number(e.target.value) });
   $("#s-quality").onchange = e => saveSetting({ quality: Number(e.target.value) });
+  wireCapabilities();
   $("#s-mac-refresh").onclick = () => { void refreshMacPermissions({ retryDenied: true }); };
   $("#s-mac-guide").onclick = () => openMacSetupDialog();
   wireMacSetupDialog();
@@ -3652,6 +4366,10 @@ function wire() {
   if (window.neos.onUpdateStatus) window.neos.onUpdateStatus(info => renderUpdateState(info));
   if (window.neos.onUpdateProgress) window.neos.onUpdateProgress(prog => renderUpdateProgress(prog));
   if (window.neos.onOpenUpdateView) window.neos.onOpenUpdateView(() => jumpToUpdateSection());
+  $("#manual-open").onclick = async () => {
+    const opened = await window.neos.openManual().catch(() => false);
+    if (!opened) toast("无法打开说明书，请检查默认浏览器设置。", true);
+  };
   $("#faq-copy-diag").addEventListener("click", () => copyDiagnosticReport());
   $("#faq-goto-log").addEventListener("click", () => showView("log"));
   $("#faq-search").addEventListener("input", e => {
@@ -3735,6 +4453,11 @@ window.__shots = {
     return !!KB.state;
   },
   selectKey: (row, col) => { KB.target = { kind: "key", row, col, code: KB.state.keymap[KB.layer][row][col] }; renderKb(); },
+  bindingSearch: query => {
+    const input = $(".key-find");
+    input.value = query;
+    input.dispatchEvent(new Event("input"));
+  },
   selectKnob: (knob, gesture, tab) => { KB.target = { kind: "knob", knob, gesture, tab }; renderKb(); },
   demoMacro: () => {
     KB.macroDraft = structuredClone(KB.state.macros);
@@ -3743,8 +4466,9 @@ window.__shots = {
     renderKb();
   },
   openSettings: () => showView("settings"),
+  selectSettings: group => selectSettings(group),
   setTheme: theme => applyTheme(theme, { persist: false }),
-  closeAll: () => { closeDrawer(); KB.target = KB.tdTarget = KB.macroPick = null; },
+  closeAll: () => { closeDrawer(); KB.target = KB.tdTarget = KB.macroPick = null; KB.layer = 0; KB.bindingQuery = ""; },
   scrollLibrary: () => { showView("screen"); $("#library-section").scrollIntoView(); },
 };
 
