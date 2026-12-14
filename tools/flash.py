@@ -15,11 +15,15 @@ import struct
 import time
 
 if __package__:
-    from . import dfu_ops
+    from . import dfu_ops, fw_bundle
 else:
     import dfu_ops
+    import fw_bundle
 
 BASE, LIMIT, SECTOR = 0x8000, 0x7F000, 0x1000
+# External SPI NOR XIP flash is 0x70000000..0x70FFFFFF (4096*4Kg in MEMORY_NAME).
+# 0x70000000..0x7007FFFF holds user Page 5 media; official UI resource packs live strictly at 0x70080000+.
+EXT_UI_BASE, EXT_UI_LIMIT = 0x70080000, 0x71000000
 # The stock-firmware backup of this keyboard: the folder in NEOS75_BACKUP, else ~/Tools/aula_neos75_backup.
 BACKUP = Path(os.environ.get('NEOS75_BACKUP') or Path.home() / 'Tools' / 'aula_neos75_backup') / 'app_8000_7F000.bin'
 BACKUP_SHA = '66679ff2cb06ab5a5e47673f679e14e68bf2082fb6401b3808ca58d7f2e1a40c'
@@ -40,6 +44,9 @@ def require(condition, message):
 
 
 class Plan:
+    kind = 'internal_app'
+    base = BASE
+
     def __init__(self, image: bytes):
         require(8 <= len(image) <= LIMIT - BASE, 'Image length outside app region')
         sp, reset = struct.unpack_from('<II', image)
@@ -55,6 +62,33 @@ class Plan:
     def sector(self, address):
         require(type(address) is int and address in self.sectors, 'Sector not in image allow-list')
         offset = address - BASE
+        return self.padded[offset:offset + SECTOR]
+
+
+class ExternalUiPlan:
+    """Constrained external SPI flash UI resource pack plan (0x70080000..0x70FFFFFF)."""
+    kind = 'external_ui'
+    base = EXT_UI_BASE
+
+    def __init__(self, image: bytes):
+        payload, suffix = fw_bundle.strip_dfu_suffix(bytes(image), require_valid_crc=True)
+        if suffix is not None:
+            require((suffix.id_vendor, suffix.id_product) == (0x5542, 0x1000),
+                    f'UI pack DFU target mismatch: {suffix.vid_pid}')
+        require(0 < len(payload) <= EXT_UI_LIMIT - EXT_UI_BASE, 'UI pack length outside external UI region')
+        header = fw_bundle.parse_ui_pack_header(payload)
+        require(header is not None, 'Invalid Neos75 external UI pack header')
+        self.banner = header.banner
+        self.image = payload
+        self.padded = payload + b'\xff' * (-len(payload) % SECTOR)
+        self.end = EXT_UI_BASE + len(self.padded)
+        require(self.end <= EXT_UI_LIMIT, 'UI pack overlaps external flash limit')
+        self.sectors = tuple(range(EXT_UI_BASE, self.end, SECTOR))
+        self.sha256 = hashlib.sha256(payload).hexdigest()
+
+    def sector(self, address):
+        require(type(address) is int and address in self.sectors, 'Sector not in image allow-list')
+        offset = address - EXT_UI_BASE
         return self.padded[offset:offset + SECTOR]
 
 
@@ -81,11 +115,23 @@ def verify_bootloader_compatible(device_boot: bytes, ref_boot: bytes) -> None:
 
 class Gate:
     """Validate every explicit USB transfer before the backend is called."""
-    def __init__(self, plan=None, *, allow_config_prepare=False):
+    def __init__(self, plan=None, *, extra_plans=(), allow_ext_ui_read=False, allow_config_prepare=False):
         self.plan = plan
+        self.extra_plans = tuple(extra_plans)
+        for extra in self.extra_plans:
+            require(isinstance(extra, ExternalUiPlan), 'Extra DFU plans must be validated ExternalUiPlan instances')
+        # Write external UI first, then internal app (which arms the bootloader trial flag).
+        self.write_plans = tuple(p for p in (*self.extra_plans, self.plan) if p is not None)
+        seen_sectors: set[int] = set()
+        for p in self.write_plans:
+            overlap = seen_sectors.intersection(p.sectors)
+            require(not overlap, 'Overlapping DFU plan sectors')
+            seen_sectors.update(p.sectors)
+        self.allow_ext_ui_read = bool(allow_ext_ui_read or self.extra_plans)
         self.address = None
         self.upload_next = None
         self.verified = False
+        self._verified_plans: set[int] = set()
         self.descriptors_ok = False
         self.erased = set()
         self.write_address = None
@@ -93,6 +139,27 @@ class Gate:
         self.manifest_attempted = False
         self.initializing = allow_config_prepare
         self.config_prepared = False
+
+    def read_range_allowed(self, addr: int, length: int) -> bool:
+        if length <= 0:
+            return False
+        end = addr + length
+        if 0 <= addr < end <= 0x80000:
+            return True
+        if self.allow_ext_ui_read and EXT_UI_BASE <= addr < end <= EXT_UI_LIMIT:
+            return True
+        return False
+
+    def _address_allowed(self, addr: int) -> bool:
+        if 0 <= addr < 0x80000:
+            return True
+        return self.allow_ext_ui_read and EXT_UI_BASE <= addr < EXT_UI_LIMIT
+
+    def _plan_for_sector(self, addr: int):
+        for p in self.write_plans:
+            if addr in p.sectors:
+                return p
+        raise ValueError('Sector not in image allow-list')
 
     def prepare_configuration(self, current):
         """Consume the single authorization before SET_CONFIGURATION can reach the backend."""
@@ -116,8 +183,8 @@ class Gate:
                 require(self.descriptors_ok and self.address is not None
                         and value == self.upload_next and value >= 2, 'UPLOAD sequence denied')
                 addr = self.address + (value - 2) * SECTOR
-                require(0 < payload <= SECTOR and 0 <= addr < addr + payload <= 0x80000,
-                        'Read outside internal flash')
+                require(0 < payload <= SECTOR and self.read_range_allowed(addr, payload),
+                        'Read outside allowed flash region')
             else:
                 require(value == 0 and payload == (6 if request == 3 else 1), 'Status denied')
             return 0xA1, 0
@@ -126,20 +193,21 @@ class Gate:
         if request == 6:
             require(value == 0 and not payload, 'ABORT denied')
         elif not payload:
-            require(value == 0 and self.verified and self.plan is not None,
+            require(value == 0 and self.verified and bool(self.write_plans),
                     'Exit requires exact image readback')
         elif value == 0 and len(payload) == 5 and payload[0] == 0x21:
             addr = struct.unpack_from('<I', payload, 1)[0]
-            require(self.descriptors_ok and 0 <= addr < 0x80000, 'SET_ADDRESS denied')
+            require(self.descriptors_ok and self._address_allowed(addr), 'SET_ADDRESS denied')
         elif value == 0 and len(payload) == 5 and payload[0] == 0x41:
-            require(self.descriptors_ok and self.plan is not None, 'Read-only session')
-            self.plan.sector(struct.unpack_from('<I', payload, 1)[0])
+            require(self.descriptors_ok and bool(self.write_plans), 'Read-only session')
+            self._plan_for_sector(struct.unpack_from('<I', payload, 1)[0])
         else:
-            require(self.descriptors_ok and self.plan is not None and value == 2
+            require(self.descriptors_ok and bool(self.write_plans) and value == 2
                     and len(payload) == SECTOR and self.address is not None
                     and self.address in self.erased and self.write_address == self.address,
                     'DATA sequence denied')
-            require(payload == self.plan.sector(self.address), 'DATA differs from approved image')
+            target_plan = self._plan_for_sector(self.address)
+            require(payload == target_plan.sector(self.address), 'DATA differs from approved image')
         return 0x21, 0
 
     def completed(self, incoming, request, value, payload, descriptor=False):
@@ -153,25 +221,38 @@ class Gate:
                 self.upload_next = 2
                 self.write_address = self.address if self.address in self.erased else None
             elif value == 0 and payload[0] == 0x41:
-                self.erased.add(struct.unpack_from('<I', payload, 1)[0])
+                addr = struct.unpack_from('<I', payload, 1)[0]
+                self.erased.add(addr)
                 self.address = self.upload_next = self.write_address = None
+                self._verified_plans.discard(id(self._plan_for_sector(addr)))
                 self.verified = False
             else:
-                self.erased.discard(self.address)
+                addr = self.address
+                self.erased.discard(addr)
                 self.upload_next = self.write_address = None
+                if addr is not None:
+                    self._verified_plans.discard(id(self._plan_for_sector(addr)))
                 self.verified = False
 
-    def verify(self, data):
+    def verify(self, data, plan=None):
+        target_plan = self.plan if plan is None else plan
         self.verified = False
-        require(self.plan is not None and data == self.plan.padded, 'Readback mismatch; remain in DFU')
-        self.verified = True
+        if target_plan is None or target_plan not in self.write_plans:
+            raise ValueError('Readback mismatch; remain in DFU')
+        if data != target_plan.padded:
+            self._verified_plans.discard(id(target_plan))
+            raise ValueError('Readback mismatch; remain in DFU')
+        self._verified_plans.add(id(target_plan))
+        self.verified = bool(self.write_plans) and len(self._verified_plans) == len(self.write_plans)
 
 
 class Session:
-    def __init__(self, backend, device, plan=None, *, allow_config_prepare: bool = False,
-                 require_configured: bool = False):
+    def __init__(self, backend, device, plan=None, *, extra_plans=(), allow_ext_ui_read: bool = False,
+                 allow_config_prepare: bool = False, require_configured: bool = False):
         require((device.idVendor, device.idProduct) == (0x5542, 0x1000), 'Wrong DFU device')
-        self.backend, self.device, self.gate = backend, device, Gate(plan, allow_config_prepare=allow_config_prepare)
+        self.backend, self.device = backend, device
+        self.gate = Gate(plan, extra_plans=extra_plans, allow_ext_ui_read=allow_ext_ui_read,
+                         allow_config_prepare=allow_config_prepare)
         self.handle = backend.open_device(device._ctx.dev)
         try:
             if require_configured:
@@ -289,7 +370,7 @@ class Session:
         self.poll()
 
     def read(self, address, length):
-        require(0 < length and 0 <= address < address + length <= 0x80000, 'Read denied')
+        require(self.gate.read_range_allowed(address, length), 'Read denied')
         self.set_address(address)
         self.idle()
         out = bytearray()
@@ -298,29 +379,45 @@ class Session:
         self.idle()
         return bytes(out)
 
+    def read_external_ui_header(self) -> str | None:
+        """Read the first 4 KiB of external SPI flash UI partition (0x70080000) and return its banner."""
+        head = self.read(EXT_UI_BASE, SECTOR)
+        if not head.startswith(fw_bundle.UI_PACK_MAGIC):
+            return None
+        return head[:fw_bundle.UI_PACK_HEADER_SIZE].split(b'\x00', 1)[0].decode('ascii', errors='replace').strip()
+
     def write(self, on_progress=None):
-        plan = self.gate.plan
-        require(plan is not None, 'Read-only session')
-        total = len(plan.sectors)
-        for idx, address in enumerate(plan.sectors, 1):
-            self.idle()
-            self.ctrl(False, 1, 0, b'\x41' + struct.pack('<I', address))
-            self.poll()
-            self.set_address(address)
-            self.ctrl(False, 1, 2, plan.sector(address))
-            self.poll()
-            print(f'Written 0x{address:05X}', flush=True)
-            if on_progress is not None:
-                on_progress('write', idx, total, address)
+        plans = self.gate.write_plans
+        require(bool(plans), 'Read-only session')
+        total = sum(len(p.sectors) for p in plans)
+        done = 0
+        for plan in plans:
+            for address in plan.sectors:
+                done += 1
+                self.idle()
+                self.ctrl(False, 1, 0, b'\x41' + struct.pack('<I', address))
+                self.poll()
+                self.set_address(address)
+                self.ctrl(False, 1, 2, plan.sector(address))
+                self.poll()
+                print(f'Written 0x{address:05X}', flush=True)
+                if on_progress is not None:
+                    on_progress('write', done, total, address)
         if on_progress is not None:
             on_progress('readback', total, total, None)
-        readback = self.read(BASE, len(plan.padded))
-        require(readback == plan.padded, 'Readback mismatch; remain in DFU')
-        # The bootloader, not this tool, sets the trial flag during app erase.
-        require(self.read(0x7F00, 4) == struct.pack('<I', 0x55AAAA55),
-                'Trial flag mismatch; remain in DFU')
-        self.gate.verify(readback)
-        print('Exact readback verified: ' + plan.sha256, flush=True)
+        has_internal_app = any(getattr(p, 'kind', 'internal_app') == 'internal_app' for p in plans)
+        readbacks: list[tuple[object, bytes]] = []
+        for plan in plans:
+            readback = self.read(plan.base, len(plan.padded))
+            require(readback == plan.padded, 'Readback mismatch; remain in DFU')
+            readbacks.append((plan, readback))
+        if has_internal_app:
+            # The bootloader, not this tool, sets the trial flag during app erase.
+            require(self.read(0x7F00, 4) == struct.pack('<I', 0x55AAAA55),
+                    'Trial flag mismatch; remain in DFU')
+        for plan, readback in readbacks:
+            self.gate.verify(readback, plan)
+            print('Exact readback verified: ' + plan.sha256, flush=True)
         if on_progress is not None:
             on_progress('manifest', total, total, None)
         self.idle()

@@ -144,3 +144,171 @@ def test_complete_dfu_sequence_with_fake_memory(corrupt,flag_set,monkeypatch,tmp
     if flag_set: expected_boot[0x7f00:0x7f04]=struct.pack('<I',0x55aaaa55)
     assert s.backend.memory[:0x8000]==expected_boot
     assert s.backend.memory[0xa000:]==b'\x55'*(0x80000-0xa000)
+
+
+def _dfu_suffix(payload: bytes, vid: int = 0x5542, pid: int = 0x1000, *, corrupt_crc: bool = False) -> bytes:
+    import zlib
+    head = struct.pack('<HHHH3sB', 0xFFFF, pid, vid, 0x0100, b'UFD', 16)
+    crc = (zlib.crc32(payload + head) ^ 0xFFFFFFFF) & 0xFFFFFFFF
+    if corrupt_crc:
+        crc ^= 1
+    return head + struct.pack('<I', crc)
+
+
+def _fake_ui_pack(banner: str = 'LVGL ALL BIN VER NEOS 480*360       V1.0.1 2026-11-11 22:29:50',
+                  body_size: int = 0x1020, *, with_suffix: bool = True,
+                  corrupt_crc: bool = False, vid: int = 0x5542, pid: int = 0x1000) -> bytes:
+    hdr = bytearray(0x174)
+    b = banner.encode('ascii')
+    hdr[:len(b)] = b
+    struct.pack_into('<I', hdr, 0x40, 1)
+    struct.pack_into('<III', hdr, 0x44, 0, 0x174, body_size)
+    name = b'/mergeFontHeaderBinFile.bin'
+    hdr[0x50:0x50 + len(name)] = name
+    payload = bytes(hdr) + (b'\xAB' * body_size)
+    if not with_suffix:
+        return payload
+    return payload + _dfu_suffix(payload, vid=vid, pid=pid, corrupt_crc=corrupt_crc)
+
+
+def test_external_ui_plan_validation_and_dfu_suffix():
+    raw = _fake_ui_pack(body_size=0x1200, with_suffix=True)
+    plan = flash.ExternalUiPlan(raw)
+    assert plan.base == flash.EXT_UI_BASE == 0x70080000
+    assert plan.sectors == (0x70080000, 0x70081000)
+    assert plan.image == raw[:-16]
+    assert '2026-11-11' in plan.banner
+
+    # Plain stripped payload without suffix also accepted
+    stripped_plan = flash.ExternalUiPlan(raw[:-16])
+    assert stripped_plan.sha256 == plan.sha256
+
+    # Reject corrupt DFU CRC, wrong VID:PID, or non-UI payload
+    with pytest.raises(ValueError, match='CRC-32'):
+        flash.ExternalUiPlan(_fake_ui_pack(corrupt_crc=True))
+    with pytest.raises(ValueError, match='target mismatch'):
+        flash.ExternalUiPlan(_fake_ui_pack(vid=0x2E3C, pid=0xDF11))
+    with pytest.raises(ValueError, match='UI pack header'):
+        flash.ExternalUiPlan(b'\x00' * 0x200)
+
+
+def test_gate_external_ui_isolation_and_multi_region_verify():
+    app_plan = flash.Plan(image())
+    ui_plan = flash.ExternalUiPlan(_fake_ui_pack(body_size=0x200))
+
+    # Default Gate(app_plan) MUST still reject all external flash addresses
+    default_gate = ready(app_plan)
+    for addr in (0x70000000, 0x7007F000, 0x70080000):
+        with pytest.raises(ValueError):
+            default_gate.authorize(False, 1, 0, b'\x21' + struct.pack('<I', addr))
+        with pytest.raises(ValueError):
+            default_gate.authorize(False, 1, 0, b'\x41' + struct.pack('<I', addr))
+
+    # Multi-region Gate allows exact UI + App sectors, STILL blocks Page 5 (0x70000000..0x7007FFFF) and bootloader/config
+    g = flash.Gate(app_plan, extra_plans=(ui_plan,))
+    g.descriptors_ok = True
+    for forbidden in (0x0000, 0x7000, 0x7F000, 0x80000, 0x70000000, 0x70001000, 0x7007F000, 0x70081000, 0x71000000):
+        with pytest.raises(ValueError):
+            g.authorize(False, 1, 0, b'\x41' + struct.pack('<I', forbidden))
+    # Page 5 custom image region is also unreadable
+    with pytest.raises(ValueError):
+        g.authorize(False, 1, 0, b'\x21' + struct.pack('<I', 0x70001000))
+
+    # Manifest requires BOTH plans to be verified
+    g.verify(ui_plan.padded, ui_plan)
+    assert not g.verified
+    with pytest.raises(ValueError, match='Exit requires exact image readback'):
+        g.authorize(False, 1, 0, b'')
+    g.verify(app_plan.padded, app_plan)
+    assert g.verified
+    g.authorize(False, 1, 0, b'')
+
+
+@pytest.mark.parametrize('corrupt_ui', [False, True])
+def test_multi_region_session_write_and_header_read(corrupt_ui, monkeypatch, tmp_path):
+    monkeypatch.setenv("NEOS75_HOME", str(tmp_path))
+    monkeypatch.setattr(flash.dfu_ops, 'record_reboot_silence', lambda _s: None)
+    app_plan = flash.Plan(image())
+    ui_raw = _fake_ui_pack(body_size=0x200)
+    ui_plan = flash.ExternalUiPlan(ui_raw)
+
+    class DualMemBackend:
+        def __init__(self):
+            self.internal = bytearray(b'\x55' * 0x80000)
+            self.external = bytearray(b'\xFF' * 0x4000)  # mapped at 0x70080000..0x70083FFF
+            self.state = 2
+            self.address = 0
+            self.erased_order = []
+            self.exits = 0
+
+        def _slice(self, addr, length):
+            if 0 <= addr < addr + length <= 0x80000:
+                return self.internal, addr
+            if flash.EXT_UI_BASE <= addr < addr + length <= flash.EXT_UI_BASE + len(self.external):
+                return self.external, addr - flash.EXT_UI_BASE
+            raise AssertionError(f'Out-of-bounds memory access {addr:#x}..{addr + length:#x}')
+
+        def ctrl_transfer(self, handle, kind, request, value, index, buf, timeout):
+            if kind == 0xa1 and request == 3:
+                buf[:] = __import__('array').array('B', [0, 0, 0, 0, self.state, 0])
+            elif kind == 0xa1 and request == 2:
+                addr = self.address + (value - 2) * 4096
+                mem, off = self._slice(addr, len(buf))
+                data = bytearray(mem[off:off + len(buf)])
+                if corrupt_ui and addr >= flash.EXT_UI_BASE:
+                    data[0] ^= 0xFF
+                buf[:] = __import__('array').array('B', data)
+                self.state = 9
+            elif request == 6:
+                self.state = 2
+            elif request == 1:
+                if not buf:
+                    self.exits += 1
+                    self.state = 8
+                elif value == 0 and buf[0] == 0x41:
+                    addr = struct.unpack_from('<I', buf, 1)[0]
+                    self.erased_order.append(addr)
+                    mem, off = self._slice(addr, 4096)
+                    mem[off:off + 4096] = b'\xff' * 4096
+                    if addr < 0x80000:
+                        self.internal[0x7f00:0x7f04] = struct.pack('<I', 0x55aaaa55)
+                    self.state = 5
+                elif value == 0 and buf[0] == 0x21:
+                    self.address = struct.unpack_from('<I', buf, 1)[0]
+                    self.state = 5
+                elif value == 2:
+                    mem, off = self._slice(self.address, 4096)
+                    mem[off:off + 4096] = bytes(buf)
+                    self.state = 5
+                else:
+                    raise AssertionError('Unexpected DFU request')
+            else:
+                raise AssertionError('Unexpected USB request')
+            return len(buf)
+
+    s = flash.Session.__new__(flash.Session)
+    s.device = type('Device',(),{'idVendor':0x5542,'idProduct':0x1000})()
+    s.backend = DualMemBackend()
+    s.gate = flash.Gate(app_plan, extra_plans=(ui_plan,))
+    s.gate.descriptors_ok = True
+    s.handle = None
+
+    # Before write: external UI header is blank FF -> returns None
+    assert s.read_external_ui_header() is None
+
+    if corrupt_ui:
+        with pytest.raises(ValueError, match='Readback mismatch'):
+            s.write()
+        assert s.backend.exits == 0
+    else:
+        s.write()
+        assert s.backend.exits == 1
+        # External UI sectors were erased BEFORE internal App sectors
+        assert s.backend.erased_order[0] == flash.EXT_UI_BASE
+        assert s.backend.erased_order[-1] == 0x9000
+        assert bytes(s.backend.external[:len(ui_plan.padded)]) == ui_plan.padded
+        assert bytes(s.backend.internal[0x8000:0xa000]) == app_plan.padded
+        # In a fresh DFU session (state=2 / dfuIDLE), the new external UI header is readable
+        s.backend.state = 2
+        assert s.read_external_ui_header() == ui_plan.banner
+

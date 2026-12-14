@@ -58,6 +58,7 @@ from dfu_ops import (acquire_win_mutex as _acquire_win_mutex, aula_hub_running a
                      release_win_mutex as _release_win_mutex)
 from enter_dfu import enter_dfu_via_hid, unique_screen_path
 import flash as dfu_flash  # noqa: E402
+import fw_bundle  # noqa: E402
 import make_patch  # noqa: E402
 
 LATEST_FLAGS = 127
@@ -551,6 +552,8 @@ def run_probe_json(backup_dir: Path) -> int:
                 'sha256': t.sha256,
                 'approved_release_sha256': t.approved_release_sha256,
                 'cdn_ready': bool(t.cdn_url),
+                'ui_pack': t.ui_pack,
+                'ui_cdn_ready': bool((ui := t.paired_ui_pack()) is not None and ui.cdn_url),
                 'hw_verified': t.name in ('factory_20260906_2318', 'beta_20261111_0021'),
             }
             for t in make_patch.TARGETS
@@ -1347,6 +1350,93 @@ def _cloud_stock_cache_path(target_name: str | None = None) -> Path:
     return dfu_ops.data_dir() / 'cache' / f'{target_name or OFFICIAL_CLOUD_STOCK_TARGET}.bin'
 
 
+def _ui_pack_cache_path(pack_name: str) -> Path:
+    return dfu_ops.data_dir() / 'cache' / f'{pack_name}.bin'
+
+
+def download_official_ui_pack(pack_name: str, *, cache_path: Path | None = None,
+                              url: str | None = None) -> tuple[make_patch.UiPack, bytes]:
+    """Fetch an official external SPI flash UI resource pack and verify its exact SHA-256."""
+    pack = make_patch.ui_pack_by_name(pack_name)
+    fetch_url = url or pack.cdn_url
+    dfu_flash.require(bool(fetch_url), f'官方屏幕 UI 资源包 {pack.name} 尚未配置官网 CDN 下载地址。')
+    cache_file = cache_path or _ui_pack_cache_path(pack.name)
+    print(f'  正在准备官方屏幕 UI 资源包（{pack.label}）…', flush=True)
+    raw = fw_bundle.download_verified_asset(
+        str(fetch_url),
+        pack.raw_sha256,
+        cache_file,
+        max_bytes=dfu_flash.EXT_UI_LIMIT - dfu_flash.EXT_UI_BASE + fw_bundle.DFU_SUFFIX_LEN,
+        timeout=120.0,
+        label=f'官方屏幕 UI 资源包（{pack.name}）',
+        check_cancelled=_check_cancelled,
+    )
+    payload, _ = fw_bundle.strip_dfu_suffix(raw, require_valid_crc=True)
+    dfu_flash.require(digest(payload) == pack.payload_sha256,
+                      f'官方屏幕 UI 资源包 {pack.name} 载荷校验失败，已安全中止写入。')
+    return pack, raw
+
+
+def resolve_external_ui_plan(
+    target: make_patch.Target,
+    *,
+    device_ui_banner: str | None = None,
+    ui_image_path: Path | None = None,
+    bundle_path: Path | None = None,
+    allow_cdn: bool = True,
+) -> tuple[dfu_flash.ExternalUiPlan | None, str]:
+    """Resolve whether an external UI resource pack should be flashed alongside `target`.
+
+    Returns `(plan_or_none, reason)` where `reason` is one of:
+      - `'none'`: target has no paired UI pack and no explicit UI image was given
+      - `'up_to_date'`: device's external UI banner already matches `target`'s paired UI pack
+      - `'local_file'`: verified from `ui_image_path`
+      - `'local_bundle'`: verified from `bundle_path` (.zip or folder)
+      - `'official_cdn'`: downloaded and verified from `UiPack.cdn_url`
+    """
+    paired = target.paired_ui_pack()
+    raw: bytes | None = None
+    reason = 'none'
+
+    if ui_image_path is not None:
+        if not ui_image_path.is_file():
+            raise FileNotFoundError(f'未找到屏幕 UI 固件文件：{ui_image_path}')
+        raw = ui_image_path.read_bytes()
+        reason = 'local_file'
+    elif bundle_path is not None:
+        report = fw_bundle.inspect_bundle(bundle_path)
+        uis = report.by_kind('screen_ui')
+        if len(uis) > 1:
+            raise ValueError(f'固件包 {bundle_path} 中包含多个屏幕 UI 文件，请明确指定其中一个。')
+        if len(uis) == 1:
+            raw = fw_bundle.load_bundle_bytes(bundle_path)[uis[0].source]
+            reason = 'local_bundle'
+
+    if raw is not None:
+        plan = dfu_flash.ExternalUiPlan(raw)
+        if paired is not None:
+            dfu_flash.require(
+                plan.sha256 == paired.payload_sha256,
+                f'所选屏幕 UI 资源包（{plan.banner} / {plan.sha256[:16]}…）与目标 {target.name} 配套的 '
+                f'{paired.name}（{paired.payload_sha256[:16]}…）不匹配，已拒绝混刷。',
+            )
+        if device_ui_banner and device_ui_banner.strip() == plan.banner.strip():
+            return None, 'up_to_date'
+        return plan, reason
+
+    if paired is None:
+        return None, 'none'
+    if device_ui_banner and device_ui_banner.strip() == paired.banner.strip():
+        return None, 'up_to_date'
+    if allow_cdn and paired.cdn_url:
+        _, cdn_raw = download_official_ui_pack(paired.name)
+        return dfu_flash.ExternalUiPlan(cdn_raw), 'official_cdn'
+    raise ValueError(
+        f'目标固件 {target.name} 需要配套的外部 UI 资源包 {paired.name}（{paired.banner}），'
+        '但当前设备 UI 版本不同且官方尚未公开其 CDN 下载地址；请通过 `--ui-image` 或本地官方固件包提供配套 UI 文件。'
+    )
+
+
 def download_official_cloud_stock(cache_path: Path | None = None,
                                   *, url: str | None = None,
                                   target_name: str | None = None) -> tuple[make_patch.Target, bytes]:
@@ -1852,29 +1942,34 @@ def open_dfu_with_driver_help(wait_s: float = DFU_WAIT_S):  # noqa: ANN201
         raise
 
 
-def _write_session(backend, dev, plan):
+def _write_session(backend, dev, plan, *, extra_plans=()):
+    kwargs = {}
+    if extra_plans:
+        kwargs['extra_plans'] = extra_plans
     if sys.platform == 'darwin':
-        return dfu_flash.Session(backend, dev, plan, require_configured=True)
-    return dfu_flash.Session(backend, dev, plan)
+        kwargs['require_configured'] = True
+    return dfu_flash.Session(backend, dev, plan, **kwargs)
 
 
 def write_image_with_recovery(backend, dev, image: bytes, stock_backup: bytes,
-                              ref_bootloader: bytes, backup_dir: Path) -> FlashOutcome:  # noqa: ANN001
-    """Flash `image` using `flash.Session`; auto-restore `stock_backup` ONLY if an erase was actually
-    attempted AND readback was not yet verified.
+                              ref_bootloader: bytes, backup_dir: Path,
+                              *, extra_plans=()) -> FlashOutcome:  # noqa: ANN001
+    """Flash `image` (and optional validated `extra_plans`, e.g. ExternalUiPlan) using `flash.Session`;
+    auto-restore `stock_backup` ONLY if an erase was actually attempted AND readback was not yet verified.
 
     Rollback first tries the SAME already-open USB session; if it must reopen, it requires matching
     physical USB identity AND compatible bootloader readback before issuing any erase.
     """
     dev_ident = _dfu_identity(dev)
     plan = dfu_flash.Plan(image)
-    session = _write_session(backend, dev, plan)
+    session = _write_session(backend, dev, plan, extra_plans=extra_plans)
     outcome = FlashOutcome()
     session_closed = False
     def _on_flash_progress(stage: str, idx: int, total: int, addr: int | None) -> None:
         if stage == 'write':
             pct = idx * 85.0 / max(1, total)
-            _emit_progress('flash', pct, f'正在安全写入 App 扇区 {idx} / {total}（0x{addr:05X}）…')
+            region = 'UI' if (addr is not None and addr >= dfu_flash.EXT_UI_BASE) else 'App'
+            _emit_progress('flash', pct, f'正在安全写入 {region} 扇区 {idx} / {total}（0x{addr:05X}）…')
         elif stage == 'readback':
             _emit_progress('flash', 90.0, '正在逐字节全量回读校验…')
         elif stage == 'manifest':
@@ -2060,7 +2155,8 @@ def wait_and_verify_boot(silence_deadline: float, expect_realtime: bool, backup_
 
 
 def run_dry(input_path: Path | None, backup_dir: Path, restore: bool,
-            *, restore_source: str = 'auto', allow_unapproved: bool = False) -> int:
+            *, restore_source: str = 'auto', allow_unapproved: bool = False,
+            ui_image_path: Path | None = None) -> int:
     src = input_path or (backup_dir / 'app_8000_7F000.bin')
     if not src.is_file():
         raise FileNotFoundError(f'未找到固件备份文件：{src}')
@@ -2103,7 +2199,7 @@ def run_dry(input_path: Path | None, backup_dir: Path, restore: bool,
             f'构建产物 SHA-256（{actual_sha}）与已验收发布摘要（{target.approved_release_sha256}）不一致。'
         )
     plan = dfu_flash.Plan(image)
-    print(json.dumps({
+    summary: dict[str, object] = {
         'mode': 'patch',
         'target': target.name,
         'build_string': target.build_string,
@@ -2112,7 +2208,20 @@ def run_dry(input_path: Path | None, backup_dir: Path, restore: bool,
         'patched_bytes': len(image),
         'erase_write_sectors': len(plan.sectors),
         'range': f'0x{plan.sectors[0]:05X}..0x{plan.end - 1:05X}',
-    }, ensure_ascii=False, indent=2))
+    }
+    if ui_image_path is not None:
+        ui_plan, ui_reason = resolve_external_ui_plan(target, ui_image_path=ui_image_path, allow_cdn=False)
+        if ui_plan is not None:
+            summary['ui_pack'] = {
+                'name': target.ui_pack,
+                'source': ui_reason,
+                'banner': ui_plan.banner,
+                'sha256': ui_plan.sha256,
+                'bytes': len(ui_plan.image),
+                'erase_write_sectors': len(ui_plan.sectors),
+                'range': f'0x{ui_plan.sectors[0]:08X}..0x{ui_plan.end - 1:08X}',
+            }
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -2142,6 +2251,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--probe-json', action='store_true', help='快速只读探测本机备份、编译工具链与 DFU 状态（JSON）')
     ap.add_argument('--gui-json', action='store_true', help='桌面端结构化 JSON 事件流交互模式')
     ap.add_argument('--input', type=Path, help='配合 --dry-run 指定测试用的固件文件')
+    ap.add_argument('--ui-image', type=Path, help='配合 --dry-run 验证配套的外部屏幕 UI 资源包（0x70080000）')
     ap.add_argument('--backup', type=Path, default=DEFAULT_BACKUP_DIR,
                     help=f'原厂备份目录（默认 {DEFAULT_BACKUP_DIR}）')
     ap.add_argument('--force', action='store_true', help='即使屏幕已报告 flags=127（或已是原厂）也重新刷写')
@@ -2157,6 +2267,8 @@ def main(argv: list[str] | None = None) -> int:
         ap.error('--restore-source backup / unpatch 仅可配合 --restore 使用。')
     if args.input is not None and not args.dry_run:
         ap.error('--input 仅可配合 --dry-run 使用；真机刷写始终从键盘闪存直接读取并识别。')
+    if args.ui_image is not None and not args.dry_run:
+        ap.error('--ui-image 当前仅配合 --dry-run 验证使用；真机联动刷写将在官方正式 CDN 公布后启用。')
     args.backup = args.backup.expanduser().resolve()
 
     if sys.stdout is not None and hasattr(sys.stdout, 'reconfigure'):
@@ -2177,7 +2289,7 @@ def main(argv: list[str] | None = None) -> int:
         print('=== AULA Neos75 屏幕固件一键刷写工具（支持出厂版、官方云端版与 2026-11 内测版）===', flush=True)
         if args.dry_run:
             return run_dry(args.input, args.backup, args.restore, restore_source=args.restore_source,
-                           allow_unapproved=args.allow_unapproved_build)
+                           allow_unapproved=args.allow_unapproved_build, ui_image_path=args.ui_image)
 
         total_steps = 5 if args.restore else 6
         use_prebuilt = (not args.restore) and (not args.allow_unapproved_build) and make_patch.prebuilt_ready()

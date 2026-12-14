@@ -727,7 +727,66 @@ def test_seamless_cdn_base_upgrade_for_old_stock_and_patched_users(tmp_path: Pat
     by_name = {t['name']: t for t in probe['supported_targets']}
     assert by_name['beta_20261111_0021']['label'] == '2026-11 内测版'
     assert by_name['beta_20261111_0021']['cdn_ready'] is True
+    assert by_name['beta_20261111_0021']['ui_pack'] == 'ui_20261111'
+    assert by_name['beta_20261111_0021']['ui_cdn_ready'] is False
     assert by_name['factory_20260906_2318']['cdn_ready'] is False
+    assert by_name['factory_20260906_2318']['ui_pack'] == 'ui_20260615'
+    assert by_name['factory_20260906_2318']['ui_cdn_ready'] is True
+
+
+def test_resolve_external_ui_plan_skip_local_mismatch_and_cdn(tmp_path: Path, monkeypatch):
+    import zlib
+    import dataclasses
+
+    def _build_ui(banner: str, body: bytes) -> bytes:
+        hdr = bytearray(0x174)
+        hdr[:len(banner)] = banner.encode('ascii')
+        struct.pack_into('<I', hdr, 0x40, 1)
+        struct.pack_into('<III', hdr, 0x44, 0, 0x174, len(body))
+        hdr[0x50:0x50 + 27] = b'/mergeFontHeaderBinFile.bin'
+        payload = bytes(hdr) + body
+        head = struct.pack('<HHHH3sB', 0xFFFF, 0x1000, 0x5542, 0x0100, b'UFD', 16)
+        crc = (zlib.crc32(payload + head) ^ 0xFFFFFFFF) & 0xFFFFFFFF
+        return payload + head + struct.pack('<I', crc)
+
+    raw_a = _build_ui('LVGL ALL BIN VER NEOS 480*360       V1.0.1 2026-11-11 22:29:50', b'\x11' * 64)
+    raw_b = _build_ui('LVGL ALL BIN VER NEOS 480*360       V1.0.1 2026-06-15 22:05:24', b'\x22' * 64)
+    pack_a = patch.UiPack(
+        name='ui_test_a', label='Test UI A',
+        banner='LVGL ALL BIN VER NEOS 480*360       V1.0.1 2026-11-11 22:29:50',
+        raw_sha256=patch.digest(raw_a), payload_sha256=patch.digest(raw_a[:-16]),
+        payload_bytes=len(raw_a) - 16, cdn_url=None,
+    )
+    monkeypatch.setattr(patch, 'UI_PACKS', (pack_a,))
+    tgt = dataclasses.replace(patch.target_by_name('beta_20261111_0021'), ui_pack='ui_test_a')
+
+    # 1. Matching device UI banner skips flashing completely
+    plan, reason = patch_screen.resolve_external_ui_plan(tgt, device_ui_banner=pack_a.banner)
+    assert plan is None and reason == 'up_to_date'
+
+    # 2. Local matching UI file resolves to ExternalUiPlan
+    ui_file = tmp_path / 'ui_a.bin'
+    ui_file.write_bytes(raw_a)
+    plan2, reason2 = patch_screen.resolve_external_ui_plan(tgt, device_ui_banner='OLD', ui_image_path=ui_file)
+    assert plan2 is not None and reason2 == 'local_file' and plan2.sha256 == pack_a.payload_sha256
+
+    # 3. Local mismatched UI file is rejected
+    ui_wrong = tmp_path / 'ui_b.bin'
+    ui_wrong.write_bytes(raw_b)
+    with pytest.raises(ValueError, match='不匹配'):
+        patch_screen.resolve_external_ui_plan(tgt, ui_image_path=ui_wrong)
+
+    # 4. Different device banner + no CDN configured fails closed safely
+    with pytest.raises(ValueError, match='尚未公开其 CDN'):
+        patch_screen.resolve_external_ui_plan(tgt, device_ui_banner='OLD')
+
+    # 5. Zip bundle lookup succeeds
+    import zipfile
+    zpath = tmp_path / 'official.zip'
+    with zipfile.ZipFile(zpath, 'w') as zf:
+        zf.writestr('fw/ui.bin', raw_a)
+    plan3, reason3 = patch_screen.resolve_external_ui_plan(tgt, device_ui_banner='OLD', bundle_path=zpath)
+    assert plan3 is not None and reason3 == 'local_bundle' and plan3.sha256 == pack_a.payload_sha256
 
 
 def test_patch_screen_cli_guards_and_dry_run(tmp_path, monkeypatch):

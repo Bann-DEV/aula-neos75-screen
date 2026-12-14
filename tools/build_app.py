@@ -109,6 +109,7 @@ FLASHER_FILES = (
     ("firmware/runtime.c", "flasher/firmware/runtime.c"),
     ("firmware/runtime.ld", "flasher/firmware/runtime.ld"),
     ("tools/dfu_ops.py", "flasher/tools/dfu_ops.py"),
+    ("tools/fw_bundle.py", "flasher/tools/fw_bundle.py"),
     ("tools/flash.py", "flasher/tools/flash.py"),
     ("tools/enter_dfu.py", "flasher/tools/enter_dfu.py"),
     ("tools/patch_screen.py", "flasher/tools/patch_screen.py"),

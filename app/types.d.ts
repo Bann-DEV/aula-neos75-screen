@@ -223,6 +223,8 @@ interface FirmwareTargetInfo {
   sha256?: string;
   approved_release_sha256?: string;
   cdn_ready?: boolean;
+  ui_pack?: string | null;
+  ui_cdn_ready?: boolean;
   hw_verified: boolean;
 }
 

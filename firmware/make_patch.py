@@ -40,6 +40,7 @@ class Target:
     alt_stock_sha256: str | None = None          # Optional alternate 0x77000 SHA-256 (e.g. dfu-util stripped 16-byte DFU suffix)
     alt_content_end: int | None = None           # Content end VA for `alt_stock_sha256` (defaults to `content_end`)
     alt_approved_release_sha256: str | None = None  # Approved release SHA-256 when built on `alt_stock_sha256`
+    ui_pack: str | None = None                   # Paired external SPI flash UI pack name in `UI_PACKS`
 
     @property
     def stock_shas(self) -> tuple[str, ...]:
@@ -55,6 +56,51 @@ class Target:
         if self.alt_stock_sha256 and digest(padded_stock) == self.alt_stock_sha256:
             return self.alt_content_end or self.content_end
         return self.content_end
+
+    def paired_ui_pack(self) -> UiPack | None:
+        return ui_pack_by_name(self.ui_pack) if self.ui_pack else None
+
+
+@dataclass(frozen=True)
+class UiPack:
+    """Official external SPI NOR UI resource pack (flashed at 0x70080000 via screen DFU)."""
+    name: str
+    label: str
+    banner: str                                  # 64-byte header banner stripped of trailing NULs/whitespace
+    raw_sha256: str                              # SHA-256 of official downloadable .bin (including 16-byte DFU suffix)
+    payload_sha256: str                          # SHA-256 of payload written to flash (DFU suffix stripped)
+    payload_bytes: int
+    address: int = 0x70080000
+    cdn_url: str | None = None
+
+
+UI_PACKS: tuple[UiPack, ...] = (
+    UiPack(
+        name='ui_20260615',
+        label='官方出厂/云端 UI 资源包（ID 419）',
+        banner='LVGL ALL BIN VER NEOS 480*360       V1.0.1 2026-06-15 22:05:24',
+        raw_sha256='5da483d3b31f48e9dc6c64ca66487aa6b7d7c84492d05726ac99feff337d94dc',
+        payload_sha256='c0b85d975877dab3e3112bc3207b7ae03288ce9a8c6ced6d42e8ba177d005f2e',
+        payload_bytes=2441500,
+        cdn_url='https://hubapi.aulacn.com/user/BIN/getFile/419',
+    ),
+    UiPack(
+        name='ui_20261111',
+        label='2026-11 内测 UI 资源包',
+        banner='LVGL ALL BIN VER NEOS 480*360       V1.0.1 2026-11-11 22:29:50',
+        raw_sha256='efb754728c085a5bf78a812e9b18e8065a35e01e0bfc9025b482856ecf1c2e3c',
+        payload_sha256='1d7c6acf484c9d14383892ee4311830a55068f79b6d856394fca16722eb60cb3',
+        payload_bytes=2415336,
+        cdn_url=None,
+    ),
+)
+
+
+def ui_pack_by_name(name: str) -> UiPack:
+    for pack in UI_PACKS:
+        if pack.name == name:
+            return pack
+    raise ValueError(f'Unknown UI pack: {name}')
 
 
 FACTORY_BOOTLOADER_STABLE_SHA = 'ae48c2571957ae42b9569fc96bcd959acafaa18a3e37be181a4c55b8e106b38e'
@@ -141,6 +187,7 @@ TARGETS: tuple[Target, ...] = (
         },
         code_addr=0x4ab00,
         label='出厂预装版',
+        ui_pack='ui_20260615',
     ),
     Target(
         name='cloud_20260906_2047',
@@ -220,6 +267,7 @@ TARGETS: tuple[Target, ...] = (
         code_addr=0x4ab00,
         label='官方云端版（ID 420）',
         cdn_url='https://hubapi.aulacn.com/user/BIN/getFile/420',
+        ui_pack='ui_20260615',
     ),
     Target(
         name='beta_20261111_0021',
@@ -310,6 +358,7 @@ TARGETS: tuple[Target, ...] = (
         alt_stock_sha256='c9ee32bb7ba8a75d92153420c7b4108f909c2499fc09d312830bd681e8c10376',
         alt_content_end=0x687cc,
         alt_approved_release_sha256='01b7e7acf69ffaf88d2a4826d979735a78c609239dec42cfebae6c4f65aa244e',
+        ui_pack='ui_20261111',
     ),
 )
 
