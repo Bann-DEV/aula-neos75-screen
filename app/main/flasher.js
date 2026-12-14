@@ -165,6 +165,7 @@ function createFlasher(deps) {
         supported_targets: [
           { name: "factory_20260906_2318", build_string: "V1.0.3 Sep  6 2026 23:18:16", hw_verified: true },
           { name: "cloud_20260906_2047", build_string: "V1.0.3 Sep  6 2026 20:47:09", hw_verified: false },
+          { name: "beta_20261111_0021", label: "2026-11 内测版", build_string: "V1.0.3 Nov 11 2026 00:21:02", cdn_ready: false, hw_verified: true },
         ],
       });
     }

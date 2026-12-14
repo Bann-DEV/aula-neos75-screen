@@ -128,6 +128,7 @@ irm https://raw.githubusercontent.com/Tsukumi233/aula-neos75-screen/main/tools/b
 |---|---|---|---|
 | 出厂预装版 | `V1.0.3 Sep  6 2026 23:18:16` | `66679ff2cb06ab5a5e47673f679e14e68bf2082fb6401b3808ca58d7f2e1a40c` | ✅ 真机验收 |
 | Aula Hub 云端版（ID 420） | `V1.0.3 Sep  6 2026 20:47:09` | `74f2fa47a76206526ade19dc66c398fa18dbfecf779c008b4470cf63706a726b` | ✅ 模拟器校验 |
+| 2026-11 内测版 | `V1.0.3 Nov 11 2026 00:21:02` | `04f51db018753ea54293b880d8f15790afa4c504e2d5b1bc9e4fc29c2f014cc8`（或工具箱刷写 `c9ee32bb…`） | ✅ 真机验收 |
 
 技术文档：[`firmware/README.md`](firmware/README.md) · [`docs/PROTOCOL.md`](docs/PROTOCOL.md) · [`docs/DESIGN.md`](docs/DESIGN.md) · [`docs/FIRMWARE.md`](docs/FIRMWARE.md) · [`sdk/README.md`](sdk/README.md) · [`API.md`](sdk/src/neos75screen/service/API.md) · [`SKILL.md`](.claude/skills/neos75-screen/SKILL.md)
 

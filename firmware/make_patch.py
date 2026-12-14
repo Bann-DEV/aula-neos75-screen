@@ -34,6 +34,27 @@ class Target:
     init_table: tuple[int, str]
     calls: tuple[tuple[str, int, str, str], ...]
     addrs: dict[str, int]
+    code_addr: int = CODE                        # Flash VA where appended runtime (.text) begins (must be >= content_end)
+    label: str = ''                              # Human-readable target display name for UI/CLI
+    cdn_url: str | None = None                   # Optional official AULA CDN URL for verified stock download
+    alt_stock_sha256: str | None = None          # Optional alternate 0x77000 SHA-256 (e.g. dfu-util stripped 16-byte DFU suffix)
+    alt_content_end: int | None = None           # Content end VA for `alt_stock_sha256` (defaults to `content_end`)
+    alt_approved_release_sha256: str | None = None  # Approved release SHA-256 when built on `alt_stock_sha256`
+
+    @property
+    def stock_shas(self) -> tuple[str, ...]:
+        return (self.sha256, self.alt_stock_sha256) if self.alt_stock_sha256 else (self.sha256,)
+
+    @property
+    def approved_release_shas(self) -> tuple[str, ...]:
+        if self.alt_approved_release_sha256:
+            return (self.approved_release_sha256, self.alt_approved_release_sha256)
+        return (self.approved_release_sha256,)
+
+    def stock_content_end(self, padded_stock: bytes) -> int:
+        if self.alt_stock_sha256 and digest(padded_stock) == self.alt_stock_sha256:
+            return self.alt_content_end or self.content_end
+        return self.content_end
 
 
 FACTORY_BOOTLOADER_STABLE_SHA = 'ae48c2571957ae42b9569fc96bcd959acafaa18a3e37be181a4c55b8e106b38e'
@@ -118,6 +139,8 @@ TARGETS: tuple[Target, ...] = (
             'FN_TRIAL_CONFIRM': 0x2e010,
             'FN_POLL_ACTIVE': 0x33fa4,
         },
+        code_addr=0x4ab00,
+        label='出厂预装版',
     ),
     Target(
         name='cloud_20260906_2047',
@@ -194,6 +217,99 @@ TARGETS: tuple[Target, ...] = (
             'FN_TRIAL_CONFIRM': 0x2df34,
             'FN_POLL_ACTIVE': 0x33de8,
         },
+        code_addr=0x4ab00,
+        label='官方云端版（ID 420）',
+        cdn_url='https://hubapi.aulacn.com/user/BIN/getFile/420',
+    ),
+    Target(
+        name='beta_20261111_0021',
+        build_string='V1.0.3 Nov 11 2026 00:21:02',
+        sha256='04f51db018753ea54293b880d8f15790afa4c504e2d5b1bc9e4fc29c2f014cc8',
+        raw_sha256='8c35d5d73bb041713bd7f1df8e3b19b0c58c9e7a52213ed709bbf606e41ef87c',
+        content_end=0x687dc,
+        approved_release_sha256='594f7971888d7d8ad94031e8190adb41fe1ce8d5390d02d6dc089ca55f0e16b8',
+        known_patch_images=(
+            # v4 release on full-DFU-suffix stock (GCC 14.3.1, code_addr 0x68800, 6840 B)
+            (402104, '594f7971888d7d8ad94031e8190adb41fe1ce8d5390d02d6dc089ca55f0e16b8'),
+            # v4 release on dfu-util-stripped stock (ubest_toolbox strips trailing 16-byte DFU 1.1 suffix)
+            (402104, '01b7e7acf69ffaf88d2a4826d979735a78c609239dec42cfebae6c4f65aa244e'),
+            # v4 dev on full-DFU-suffix stock (GCC 14.3.1, code_addr 0x68800, 6792 B)
+            (402056, '79bb98df08a4ebe6df5364288867d0c5c45b926b16bdf4eaf93ed472d2c2042b'),
+            # v4 dev on dfu-util-stripped stock
+            (402056, '24134eee53a64537af63c3f8c2e98e330ebbd8b4cbd463c38395eabdef6058d0'),
+        ),
+        known_bootloader_stable_shas=(FACTORY_BOOTLOADER_STABLE_SHA,),
+        hooks=(
+            ('ba', 0x32588, 'b0b582b0', 'rt_ba', 'stock_ba'),
+            ('usb', 0x1d0fc, '2de9f041', 'rt_usb', 'stock_usb'),
+            ('gui_timer', 0x35068, 'f0b581b0', 'rt_gui', 'stock_poll'),
+            ('static_image', 0x11be0, '2de9f041', 'rt_static', 'stock_static'),
+            ('animation', 0x34640, '2de9f047', 'rt_anim', 'stock_anim'),
+            ('resource_jpeg', 0x32a4c, '2de9f04f', 'rt_resource', 'stock_resource'),
+            ('page_switch', 0x3d228, '2de9f047', 'rt_page', 'stock_page'),
+        ),
+        init_table=(0x65f6c, '95e60200'),
+        calls=(
+            ('heap_reserve_call', 0x26aa6, '06f033fa', 'rt_heap'),
+            ('status_save_call', 0x34520, 'e3f7f4fb', 'rt_status_save'),
+            ('key_gui_call', 0x1d612, 'fff7effe', 'rt_key'),
+            ('a5_route_call', 0x4029e, 'cff761ff', 'rt_usb_a5'),
+        ),
+        addrs={
+            'ADDR_RX': 0x800d4200,
+            'ADDR_RGB_BASE': 0x800fe604,
+            'ADDR_TICKS': 0x20003a54,
+            'ADDR_UPLOAD_BUSY1': 0x20004798,
+            'ADDR_UPLOAD_BUSY2': 0x200047a8,
+            'ADDR_CUR_PAGE': 0x200044b1,
+            'ADDR_PAGE_BUSY': 0x200044b2,
+            'ADDR_RES_COOKIE': 0x2000c9f4,
+            'ADDR_GUI_CTX': 0x2000349c,
+            'ADDR_PAGE_GATE': 0x2000cc17,
+            'ADDR_STATUS_SAVE_BUF': 0x20004695,
+            'ADDR_KB_TELEMETRY': 0x20004688,
+            'ADDR_JPEG_DONE': 0x2000365a,
+            'OFF_ANIM3_SCR': 0xdc,
+            'OFF_ANIM3_TMR': 0xfc,
+            'FN_HEAP_INIT': 0x2cf10,
+            'FN_LV_OBJ_CREATE': 0x27328,
+            'FN_LV_OBJ_SET_SIZE': 0x2ad0c,
+            'FN_LV_CLEAR_INSETS': 0x2afbc,
+            'FN_LV_SET_SCROLLBAR': 0x2ace0,
+            'FN_LV_SET_BG_OPA': 0x2af30,
+            'FN_LV_SET_BG_COLOR': 0x2af10,
+            'FN_LV_SET_BG_GRAD': 0x2af20,
+            'FN_LV_IMG_CREATE': 0x244c0,
+            'FN_LV_OBJ_SET_POS': 0x2ac84,
+            'FN_LV_OBJ_ADD_FLAG': 0x26cec,
+            'FN_LV_OBJ_CLEAR_FLAG': 0x2720c,
+            'FN_LV_SCR_ACT': 0x2b798,
+            'FN_LV_SCR_LOAD': 0x2b7a4,
+            'FN_LV_OBJ_INVAL': 0x29af4,
+            'FN_LV_OBJ_INVAL_AREA': 0x29b40,
+            'FN_LV_CACHE_INVAL': 0x24334,
+            'FN_CLOSE_COOKIE': 0x23968,
+            'FN_LV_IMG_SET_SRC': 0x2520c,
+            'FN_STOP_ANIM1': 0x34d90,
+            'FN_STOP_ANIM2': 0x34dac,
+            'FN_STOP_ANIM3': 0x34db4,
+            'FN_STOCK_KEY': 0x1d3f4,
+            'FN_STATIC_SAVE': 0x17d50,
+            'FN_STATUS_SAVE': 0x17d0c,
+            'FN_KEY_PUSH': 0x1d0ac,
+            'FN_JPEG_DECODE': 0x1cee8,
+            'FN_USB_SEND': 0x32774,
+            'FN_TRIAL_CONFIRM': 0x2e694,
+            'FN_POLL_ACTIVE': 0x34dd0,
+            'FN_A5_ROUTE': 0x10164,
+        },
+        code_addr=0x68800,
+        label='2026-11 内测版',
+        cdn_url=None,
+        # Official ubest_toolbox (dfu-util) strips the 16-byte USB DFU 1.1 suffix before writing to flash.
+        alt_stock_sha256='c9ee32bb7ba8a75d92153420c7b4108f909c2499fc09d312830bd681e8c10376',
+        alt_content_end=0x687cc,
+        alt_approved_release_sha256='01b7e7acf69ffaf88d2a4826d979735a78c609239dec42cfebae6c4f65aa244e',
     ),
 )
 
@@ -201,7 +317,7 @@ TARGETS: tuple[Target, ...] = (
 SHA256 = TARGETS[0].sha256
 CONTENT_END = TARGETS[0].content_end
 HOOKS = TARGETS[0].hooks
-SUPPORTED_SHAS = {t.sha256: t for t in TARGETS}
+SUPPORTED_SHAS = {sha: t for t in TARGETS for sha in t.stock_shas}
 
 
 def target_by_name(name: str) -> Target:
@@ -225,8 +341,8 @@ def detect_target(data: bytes) -> tuple[Target, bytes]:
     Returns `(target, padded_0x77000_bytes)`; raises ValueError for any unknown image."""
     h = digest(data)
     for i, t in enumerate(TARGETS):
-        expected_sha = SHA256 if i == 0 else t.sha256
-        if len(data) == APP_SIZE and h == expected_sha:
+        expected_shas = (SHA256,) if i == 0 else t.stock_shas
+        if len(data) == APP_SIZE and h in expected_shas:
             return t, data
         if t.raw_sha256 and len(data) == t.content_end - BASE and h == t.raw_sha256:
             padded = data + b'\xff' * (APP_SIZE - len(data))
@@ -238,7 +354,8 @@ def detect_target(data: bytes) -> tuple[Target, bytes]:
 
 def check_input(data) -> tuple[Target, bytes]:
     target, padded = detect_target(data)
-    require(all(x == 255 for x in padded[target.content_end-BASE:]), 'Unexpected data after installed image')
+    end = target.stock_content_end(padded)
+    require(all(x == 255 for x in padded[end-BASE:]), 'Unexpected data after installed image')
     for name, address, expected, *_ in target.hooks:
         check_bytes(padded, address, bytes.fromhex(expected), name)
     check_bytes(padded, target.init_table[0], bytes.fromhex(target.init_table[1]), 'init_table')
@@ -255,11 +372,12 @@ def check_bytes(data, address, expected, name):
 def unpatch_to_stock(device_app: bytes) -> tuple[Target, bytes, str]:
     """Recover only the known patch slots and runtime area of a full DFU snapshot."""
     require(len(device_app) == APP_SIZE, '需要完整的 0x77000 字节 App 闪存快照')
-    code_off = CODE - BASE
-    erased_tail = b'\xff' * (APP_SIZE - code_off)
-    has_tail = device_app[code_off:] != erased_tail
     for target in TARGETS:
-        gap = device_app[target.content_end - BASE:code_off]
+        code_off = target.code_addr - BASE
+        erased_tail = b'\xff' * (APP_SIZE - code_off)
+        has_tail = device_app[code_off:] != erased_tail
+        max_end = max(target.content_end, target.alt_content_end or target.content_end)
+        gap = device_app[max_end - BASE:code_off]
         if gap != b'\xff' * len(gap):
             continue
         candidate = bytearray(device_app)
@@ -273,7 +391,7 @@ def unpatch_to_stock(device_app: bytes) -> tuple[Target, bytes, str]:
                 candidate[off:off + 4] = expected
                 slots_changed = True
         candidate[code_off:] = erased_tail
-        if digest(candidate) == target.sha256:
+        if digest(candidate) in target.stock_shas:
             _, stock = check_input(bytes(candidate))
             kind = 'patched' if slots_changed else ('stock_with_tail' if has_tail else 'stock')
             return target, stock, kind
@@ -370,7 +488,9 @@ def _compile_runtime_artifacts(target: Target, variant: str, workdir: Path) -> t
                '-fno-builtin', '-fno-common', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
                '-fno-stack-protector', '-fstack-usage', '-Wall', '-Wextra', '-Werror',
                '-I', str(workdir),
-               '-nostdlib', '-Wl,--build-id=none', '-Wl,-T,runtime.ld',
+               '-nostdlib', '-Wl,--build-id=none',
+               f'-Wl,--defsym=CODE_ADDR=0x{target.code_addr:x}',
+               '-Wl,-T,runtime.ld',
                '-Wl,-Map,'+str(map_file),
                '-o', str(elf), 'runtime.c', str(tramp)]
     if variant == 'release':
@@ -383,7 +503,8 @@ def _compile_runtime_artifacts(target: Target, variant: str, workdir: Path) -> t
     subprocess.run([str(gcc.with_name(tool_name('objcopy'))), '-O', 'binary',
                     '-j', '.text', str(elf), str(binary)], env=env, check=True, capture_output=True)
     code = binary.read_bytes()
-    require(CODE + len(code) <= 0x7f000, 'Patch exceeds app region')
+    require(target.code_addr >= target.content_end and target.code_addr + len(code) <= 0x7f000,
+            'Patch exceeds app region')
     su_file = workdir / f'rt_{variant}.elf-runtime.su'
     return code, symbols, elf.read_bytes(), map_file.read_bytes(), (su_file if su_file.is_file() else None)
 
@@ -407,7 +528,7 @@ def compile_runtime(target: Target, variant: str = 'release', outdir: Path | Non
         'patch_version': PATCH_VERSION,
         'input_sha256': target.sha256,
         'approved_release_sha256': target.approved_release_sha256,
-        'code_addr': f'0x{CODE:08x}',
+        'code_addr': f'0x{target.code_addr:08x}',
         'code_bytes': len(code),
         'code_sha256': digest(code),
         'symbols': {k: f'0x{v:08x}' for k, v in symbols.items()},
@@ -443,10 +564,11 @@ def load_prebuilt(target: Target, base_dir: Path | None = None) -> tuple[bytes, 
     require(manifest.get('input_sha256') == target.sha256, f'Prebuilt input SHA-256 mismatch for {target.name}')
     require(manifest.get('approved_release_sha256') == target.approved_release_sha256,
             f'Prebuilt approved SHA-256 mismatch for {target.name}')
-    require(int(str(manifest.get('code_addr', '0')), 16) == CODE, f'Prebuilt code_addr mismatch for {target.name}')
+    require(int(str(manifest.get('code_addr', '0')), 16) == target.code_addr,
+            f'Prebuilt code_addr mismatch for {target.name}')
     code = code_path.read_bytes()
-    expected_size = target.known_patch_images[0][0] - (CODE - BASE)
-    require(len(code) == manifest.get('code_bytes') == expected_size and CODE + len(code) <= 0x7f000,
+    expected_size = target.known_patch_images[0][0] - (target.code_addr - BASE)
+    require(len(code) == manifest.get('code_bytes') == expected_size and target.code_addr + len(code) <= 0x7f000,
             f'Prebuilt runtime size mismatch for {target.name}')
     require(digest(code) == manifest.get('code_sha256'), f'Prebuilt runtime SHA-256 mismatch for {target.name}')
     raw_patches = manifest.get('patches')
@@ -457,7 +579,7 @@ def load_prebuilt(target: Target, base_dir: Path | None = None) -> tuple[bytes, 
     for name in required:
         address = int(str(symbols[name]), 16)
         # nm emits instruction addresses, without the Thumb bit used in function pointers.
-        require(CODE <= address < CODE + len(code) and address % 2 == 0,
+        require(target.code_addr <= address < target.code_addr + len(code) and address % 2 == 0,
                 f'Invalid prebuilt Thumb symbol {name}')
         parsed[name] = address
     validated_patches = _compute_patch_entries(target, parsed)
@@ -490,7 +612,7 @@ def build_prebuilt_bundle(dest_dir: Path, variant: str = 'release') -> list[dict
 
     def _build_one(target: Target) -> dict:
         code, _, _, manifest = compile_runtime(target, variant, dest_dir / target.name)
-        expected_code_len = target.known_patch_images[0][0] - (CODE - BASE)
+        expected_code_len = target.known_patch_images[0][0] - (target.code_addr - BASE)
         require(len(code) == expected_code_len,
                 f'Prebuilt runtime length mismatch for {target.name}: {len(code)} != {expected_code_len}')
         loaded = load_prebuilt(target, dest_dir)
@@ -519,7 +641,7 @@ def _publish_patch_outputs(outdir: Path, target: Target, variant: str, padded: b
     metadata = dict(variant=variant, target=target.name, build_string=target.build_string,
                     proto_version=2, patch_version=PATCH_VERSION, source=source,
                     sha256=digest(image), input_sha256=target.sha256, bytes=len(image),
-                    appended_start=f'0x{CODE:08x}', appended_bytes=len(code), hooks=changes,
+                    appended_start=f'0x{target.code_addr:08x}', appended_bytes=len(code), hooks=changes,
                     addrs={k: f'0x{v:08x}' for k, v in target.addrs.items()},
                     symbols=symbols,
                     qualification='OFFLINE EXPERIMENTAL; NOT HARDWARE VALIDATED')
@@ -534,7 +656,7 @@ def apply_prebuilt(data: bytes, outdir: Path | None = None, *, base_dir: Path | 
     loaded = load_prebuilt(target, base_dir)
     require(loaded is not None, f'未找到 {target.name} 的内置预编译补丁包')
     code, patches, manifest = loaded
-    image = bytearray(padded[:CODE-BASE] + code)
+    image = bytearray(padded[:target.code_addr-BASE] + code)
     for entry in patches:
         address = int(entry['address'], 16)
         expected = bytes.fromhex(entry['original'])
@@ -544,7 +666,7 @@ def apply_prebuilt(data: bytes, outdir: Path | None = None, *, base_dir: Path | 
         image[address-BASE:address-BASE+len(new)] = new
     product_bytes = bytes(image)
     actual_sha = digest(product_bytes)
-    require(actual_sha == target.approved_release_sha256,
+    require(actual_sha in target.approved_release_shas,
             f'内置预编译补丁生成摘要（{actual_sha}）与 {target.name} 的已验收发布摘要'
             f'（{target.approved_release_sha256}）不一致')
     symbols = {str(k): str(v) for k, v in (manifest.get('symbols') or {}).items()}
@@ -555,7 +677,7 @@ def apply_prebuilt(data: bytes, outdir: Path | None = None, *, base_dir: Path | 
         metadata = dict(variant='release', target=target.name, build_string=target.build_string,
                         proto_version=2, patch_version=PATCH_VERSION, source='prebuilt',
                         sha256=actual_sha, input_sha256=target.sha256, bytes=len(product_bytes),
-                        appended_start=f'0x{CODE:08x}', appended_bytes=len(code), hooks=patches,
+                        appended_start=f'0x{target.code_addr:08x}', appended_bytes=len(code), hooks=patches,
                         addrs={k: f'0x{v:08x}' for k, v in target.addrs.items()},
                         symbols=symbols,
                         qualification='OFFLINE EXPERIMENTAL; NOT HARDWARE VALIDATED')
@@ -591,7 +713,7 @@ def build(data, variant, outdir):
     with tempfile.TemporaryDirectory(dir=outdir, prefix=f'.work_{target.name}_{variant}_') as tmp_str:
         workdir = Path(tmp_str)
         code, symbols, elf_bytes, map_bytes, su_file = _compile_runtime_artifacts(target, variant, workdir)
-        image = bytearray(padded[:CODE-BASE] + code)
+        image = bytearray(padded[:target.code_addr-BASE] + code)
         changes = _compute_patch_entries(target, symbols)
         for entry in changes:
             address = int(entry['address'], 16)

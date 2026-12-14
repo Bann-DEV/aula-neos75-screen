@@ -446,13 +446,13 @@ def test_toolchain_resolution(tmp_path, monkeypatch, platform, extension):
 
 def synthetic_prebuilt(directory):
     for target in make_patch.TARGETS:
-        size = target.known_patch_images[0][0] - (make_patch.CODE - make_patch.BASE)
+        size = target.known_patch_images[0][0] - (target.code_addr - make_patch.BASE)
         code = bytes.fromhex('00bf') * (size // 2)
         names = ['rt_init', *(h[3] for h in target.hooks), *(c[3] for c in target.calls)]
-        symbols = {name: make_patch.CODE + 2 * i for i, name in enumerate(names)}
+        symbols = {name: target.code_addr + 2 * i for i, name in enumerate(names)}
         manifest = dict(format=1, variant='release', target=target.name, build_string=target.build_string,
                         input_sha256=target.sha256, approved_release_sha256=target.approved_release_sha256,
-                        code_addr=hex(make_patch.CODE), code_bytes=len(code), code_sha256=make_patch.digest(code),
+                        code_addr=hex(target.code_addr), code_bytes=len(code), code_sha256=make_patch.digest(code),
                         symbols={name: hex(addr) for name, addr in symbols.items()},
                         patches=make_patch._compute_patch_entries(target, symbols))
         folder = directory / target.name
@@ -708,7 +708,7 @@ def test_build_rejects_invalid_prebuilt(tmp_path, damage):
         del manifest['symbols']['rt_init']
     else:
         offset = {'changed-symbol': 4, 'odd': 1, 'out-of-range': manifest['code_bytes']}[damage]
-        manifest['symbols']['rt_init'] = hex(make_patch.CODE + offset)
+        manifest['symbols']['rt_init'] = hex(make_patch.TARGETS[0].code_addr + offset)
     path.write_text(json.dumps(manifest))
     with pytest.raises(ValueError):
         build_app.load_prebuilt_bundle(tmp_path)

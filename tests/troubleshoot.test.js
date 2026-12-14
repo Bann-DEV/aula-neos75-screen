@@ -311,6 +311,30 @@ test("getFirmwareUpgradeInfo detects older patch_version/flags, ignores latest/s
   assert.ok(flagsUp);
   assert.equal(flagsUp.reason, "flags");
 
+  // Official CDN base upgrade configured in probe -> detects older base build even on latest v4 patch!
+  const baseProbe = {
+    latest_patch_version: 4,
+    latest_flags: 127,
+    upgrade_target: {
+      name: "beta_20261111_0021",
+      label: "2026-11 内测版",
+      build_string: "V1.0.3 Nov 11 2026 00:21:02",
+    },
+  };
+  const baseUp = ts.getFirmwareUpgradeInfo({
+    service: { fake: false },
+    device: { state: "connected", realtime: true, build: "V1.0.3 Sep  6 2026 23:18:16", capabilities: { patch_version: 4, flags: 127 } },
+  }, baseProbe);
+  assert.ok(baseUp);
+  assert.equal(baseUp.reason, "base");
+  assert.equal(baseUp.targetBuild, "V1.0.3 Nov 11 2026 00:21:02");
+  assert.equal(baseUp.targetLabel, "2026-11 内测版");
+  // Already on the target base build -> null!
+  assert.equal(ts.getFirmwareUpgradeInfo({
+    service: { fake: false },
+    device: { state: "connected", realtime: true, build: "V1.0.3 Nov 11 2026 00:21:02", capabilities: { patch_version: 4, flags: 127 } },
+  }, baseProbe), null);
+
   // Fake mode, stock firmware, or disconnected -> never show upgrade banner.
   assert.equal(ts.getFirmwareUpgradeInfo({
     service: { fake: true },

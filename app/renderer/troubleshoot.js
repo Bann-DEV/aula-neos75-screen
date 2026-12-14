@@ -28,8 +28,10 @@ const LATEST_FIRMWARE_FLAGS = 127;
  *   latestVersion: number,
  *   currentFlags: number | null,
  *   latestFlags: number,
- *   reason: "version" | "flags",
+ *   reason: "version" | "flags" | "base",
  *   build: string | null,
+ *   targetBuild?: string | null,
+ *   targetLabel?: string | null,
  * }} FirmwareUpgradeInfo
  */
 
@@ -78,6 +80,19 @@ function getFirmwareUpgradeInfo(status, probe, info) {
       latestFlags,
       reason: "flags",
       build: d.build ? String(d.build) : null,
+    };
+  }
+  const up = probe && probe.upgrade_target;
+  if (up && up.build_string && d.build && String(d.build).trim() !== String(up.build_string).trim()) {
+    return {
+      currentVersion: curVer,
+      latestVersion: latestVer,
+      currentFlags: hasFlags ? caps.flags : null,
+      latestFlags,
+      reason: "base",
+      build: String(d.build),
+      targetBuild: String(up.build_string),
+      targetLabel: up.label || up.name || null,
     };
   }
   return null;

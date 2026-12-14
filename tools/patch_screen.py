@@ -64,7 +64,19 @@ LATEST_FLAGS = 127
 LATEST_PATCH_VERSION = make_patch.PATCH_VERSION
 OFFICIAL_CLOUD_STOCK_TARGET = 'cloud_20260906_2047'
 OFFICIAL_CLOUD_STOCK_URL = 'https://hubapi.aulacn.com/user/BIN/getFile/420'
+# When AULA publishes a newer screen firmware on official CDN (with `Target.cdn_url` populated),
+# setting `OFFICIAL_UPGRADE_TARGET` enables seamless one-click base upgrade for older-firmware users
+# (both stock and already-patched) while preserving their original stock backup for rollback.
+OFFICIAL_UPGRADE_TARGET: str | None = None
 OFFICIAL_CLOUD_MAX_BYTES = 1024 * 1024
+
+
+def active_upgrade_target() -> make_patch.Target | None:
+    """Return the configured CDN base-upgrade target when both enabled and carrying a CDN URL."""
+    if not OFFICIAL_UPGRADE_TARGET:
+        return None
+    target = make_patch.target_by_name(OFFICIAL_UPGRADE_TARGET)
+    return target if target.cdn_url else None
 BOOT_WAIT_S = 20
 DFU_WAIT_S = 30 if sys.platform == 'win32' else 15
 DEFAULT_BACKUP_DIR = Path(os.environ.get('NEOS75_BACKUP') or Path.home() / 'Tools' / 'aula_neos75_backup')
@@ -527,13 +539,19 @@ def run_probe_json(backup_dir: Path) -> int:
         'dfu_problem': dfu_problem,
         'dfu_error': dfu_error,
         'aula_hub_running': _aula_hub_running(),
+        'upgrade_target': (
+            {'name': up.name, 'label': up.label or up.name, 'build_string': up.build_string}
+            if (up := active_upgrade_target()) is not None else None
+        ),
         'supported_targets': [
             {
                 'name': t.name,
+                'label': t.label or t.name,
                 'build_string': t.build_string,
                 'sha256': t.sha256,
                 'approved_release_sha256': t.approved_release_sha256,
-                'hw_verified': t.name == 'factory_20260906_2318',
+                'cdn_ready': bool(t.cdn_url),
+                'hw_verified': t.name in ('factory_20260906_2318', 'beta_20261111_0021'),
             }
             for t in make_patch.TARGETS
         ],
@@ -588,8 +606,49 @@ def verify_bootloader_matches_backup(device_bootloader: bytes, backup_dir: Path)
 
 
 _BUILD_BANNER_RE = re.compile(rb'V\d+\.\d+\.\d+ [A-Z][a-z]{2} [ \d]\d 20\d\d \d\d:\d\d:\d\d')
+_BUILD_PARTS_RE = re.compile(
+    r'^V(\d+)\.(\d+)\.(\d+)\s+([A-Z][a-z]{2})\s+(\d{1,2})\s+(20\d\d)\s+(\d\d):(\d\d):(\d\d)$'
+)
+_MONTHS = {
+    'Jan': 1, 'Feb': 2, 'Mar': 3, 'Apr': 4, 'May': 5, 'Jun': 6,
+    'Jul': 7, 'Aug': 8, 'Sep': 9, 'Oct': 10, 'Nov': 11, 'Dec': 12,
+}
 _RUNTIME_MAGIC = struct.pack('<I', 0x3154534E)  # b'NST1' embedded in rt_init/rt_ba/rt_gui literal pool
 _DFU_SUFFIX_PREFIX = bytes.fromhex('ffff00104255000155464410')  # USB DFU 1.1 suffix for VID 5542 PID 1000 ("UFD", len 16)
+
+
+def parse_build_string(build_str: str) -> tuple[tuple[int, int, int], datetime] | None:
+    """Parse an AULA build banner like `V1.0.3 Sep  6 2026 20:47:09` into `(version_tuple, datetime)`."""
+    m = _BUILD_PARTS_RE.match(build_str.strip())
+    if not m:
+        return None
+    month = _MONTHS.get(m.group(4))
+    if month is None:
+        return None
+    try:
+        ver = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        dt = datetime(int(m.group(6)), month, int(m.group(5)),
+                      int(m.group(7)), int(m.group(8)), int(m.group(9)))
+        return ver, dt
+    except ValueError:
+        return None
+
+
+def is_newer_than_baseline(device_build: str, baseline_build: str) -> bool:
+    """Return True if `device_build` is newer than `baseline_build` (or unparseable — fail closed).
+
+    Same version on the same calendar day (e.g. factory 23:18 vs cloud 20:47) is treated as
+    same-generation (False); any higher version or later calendar date is treated as newer (True).
+    """
+    dev = parse_build_string(device_build)
+    base = parse_build_string(baseline_build)
+    if dev is None or base is None:
+        return True
+    dev_ver, dev_dt = dev
+    base_ver, base_dt = base
+    if dev_ver != base_ver:
+        return dev_ver > base_ver
+    return dev_dt.date() > base_dt.date()
 
 
 def _custom_stock_registry_path() -> Path:
@@ -742,7 +801,7 @@ def verify_custom_stock_app(app: bytes) -> str:
         '设备 App 区向量表异常（不像是有效的 Neos75 屏幕原厂固件），已安全中止写入。',
     )
     dfu_flash.require(any(b != 0xFF for b in app[:0x1000]), '设备 App 区为空（全 0xFF），已安全中止写入。')
-    code_off = make_patch.CODE - make_patch.BASE
+    code_off = min(t.code_addr for t in make_patch.TARGETS) - make_patch.BASE
     dfu_flash.require(
         _RUNTIME_MAGIC not in app[code_off:],
         '设备闪存尾部包含实时补丁运行库特征，但未能匹配已登记官方补丁（可能已损坏或为未登记自编译版本），拒绝当作原厂固件备份。',
@@ -985,10 +1044,11 @@ class RestorePlanInfo:
     stock_app: bytes
     source_kind: str
     source_label: str
-    backup_dir: Path
+    backup_dir: Path | None
     device_state: str
     backup_saved_new: bool
     build_string: str = ''
+    device_build_string: str = ''
 
 
 def resolve_restore_source(device_app: bytes, bootloader: bytes, backup_dir: Path, *,
@@ -1004,21 +1064,68 @@ def resolve_restore_source(device_app: bytes, bootloader: bytes, backup_dir: Pat
         reconstructed = None
         state = 'patched' if cur_target else 'unknown'
 
+    cur_custom_build: str | None = None
+    if cur_target is None:
+        try:
+            cur_custom_build = verify_custom_stock_app(device_app)
+            state = 'custom_stock'
+        except ValueError:
+            cur_custom_build = None
+
+    cur_build_string = (
+        cur_target.build_string if cur_target is not None
+        else (cur_custom_build or extract_build_string(device_app))
+    )
+
     def local_backup(directory: Path, *, allow_custom_stock: bool) -> RestorePlanInfo:
         target, ref_boot, stock, _bak_cfg, build_str = verify_backup_dir_any(
             directory, expected_bootloader=bootloader, expected_serial=dev_serial,
             allow_custom_stock=allow_custom_stock)
+        # Never overwrite an already-intact unpatched custom stock firmware (e.g. a newer official build
+        # not yet in TARGETS) with a backup of a different version — App-only downgrade mismatches
+        # external SPI flash UI resources / keyboard MCU.
+        if state == 'custom_stock':
+            if digest(stock) != digest(device_app):
+                raise ValueError(
+                    f'设备当前已运行完整未修改的原厂固件（{cur_custom_build}），'
+                    f'而备份 {directory} 为不同版本（{build_str}）。\n'
+                    '屏幕 DFU 仅覆盖片内 App，已拒绝跨版本覆盖，避免与外部 UI 资源包或键盘主控版本错配。'
+                )
+            ref_target = target or make_patch.target_by_name(OFFICIAL_CLOUD_STOCK_TARGET)
+            verify_bootloader_sanity(bootloader, ref_target, allow_unknown=allow_unknown_bootloader)
+            label = '已校验的本机原厂备份' if target is not None else '已校验的本机原厂备份（自定义原厂版本）'
+            return RestorePlanInfo(target, ref_boot, stock, 'local_backup', label,
+                                   directory, state, False, build_str, cur_build_string)
+
         if target is not None:
             if cur_target is not None and cur_target != target:
-                raise ValueError(f'设备为 {cur_target.name}，备份 {directory} 为 {target.name}。'
+                raise ValueError(f'设备为 {cur_target.name}（{cur_target.build_string}），'
+                                 f'备份 {directory} 为 {target.name}（{target.build_string}）。'
                                  '已拒绝跨构建恢复，请选择与设备匹配的原厂备份。')
+            # Even when flash is corrupted/unknown, refuse an official backup whose build string contradicts
+            # a readable build banner still present in flash.
+            if cur_target is None and cur_build_string != '未知原厂版本' and cur_build_string != target.build_string:
+                raise ValueError(
+                    f'设备闪存内构建标识为 {cur_build_string}，'
+                    f'而备份 {directory} 为 {target.name}（{target.build_string}）。\n'
+                    '已拒绝跨版本恢复，避免片内 App 与外部 UI 资源包或键盘主控版本错配。'
+                )
             verify_bootloader_sanity(bootloader, target, allow_unknown=allow_unknown_bootloader)
             return RestorePlanInfo(target, ref_boot, stock, 'local_backup', '已校验的本机原厂备份',
-                                   directory, state, False, target.build_string)
+                                   directory, state, False, target.build_string, cur_build_string)
+
+        # Backup is a verified `custom_stock` backup (target is None):
+        # Refuse overwriting a device that is already running a known official stock build.
+        if state in ('stock', 'stock_with_tail') and cur_target is not None:
+            raise ValueError(
+                f'设备当前已是官方原厂固件 {cur_target.name}（{cur_target.build_string}），'
+                f'而备份 {directory} 为自定义原厂版本（{build_str}）。'
+                '已拒绝跨构建恢复，请选择与设备匹配的原厂备份。'
+            )
         ref_target = make_patch.target_by_name(OFFICIAL_CLOUD_STOCK_TARGET)
         verify_bootloader_sanity(bootloader, ref_target, allow_unknown=allow_unknown_bootloader)
         return RestorePlanInfo(None, ref_boot, stock, 'local_backup', '已校验的本机原厂备份（自定义原厂版本）',
-                               directory, state, False, build_str)
+                               directory, state, False, build_str, cur_build_string)
 
     if source_mode == 'backup':
         try:
@@ -1027,6 +1134,23 @@ def resolve_restore_source(device_app: bytes, bootloader: bytes, backup_dir: Pat
             raise ValueError(f'无法使用所选原厂备份 {backup_dir}：{exc}') from exc
 
     if source_mode == 'auto':
+        if state == 'custom_stock':
+            if backup_dir != default_backup_dir:
+                try:
+                    return local_backup(backup_dir, allow_custom_stock=True)
+                except (OSError, ValueError) as exc:
+                    raise ValueError(f'无法使用所选原厂备份 {backup_dir}：{exc}') from exc
+            return RestorePlanInfo(
+                None, bootloader, device_app, 'device_stock',
+                f'设备当前已是完整原厂固件（{cur_custom_build}）',
+                None, 'custom_stock', False, cur_custom_build or '', cur_build_string,
+            )
+        if state == 'unknown':
+            banner_note = f'（检测到构建标识：{cur_build_string}）' if cur_build_string != '未知原厂版本' else ''
+            raise ValueError(
+                f'无法识别设备当前固件版本{banner_note}，为防止自动模式误选旧版备份造成跨版本错配，已安全中止。\n'
+                '请核对版本后使用 `--restore-source backup --backup <目录>`（或在界面下拉框中手动选择对应的「本机备份」）恢复原厂备份。'
+            )
         if backup_dir != default_backup_dir:
             try:
                 chosen = local_backup(backup_dir, allow_custom_stock=True)
@@ -1038,7 +1162,7 @@ def resolve_restore_source(device_app: bytes, bootloader: bytes, backup_dir: Pat
                 f'目录 {backup_dir} 为自定义原厂备份（{chosen.build_string}），'
                 '但 DFU 模式下的通用序列号无法在自动模式中唯一确认其归属当前物理键盘。\n'
                 f'如确认还原该自定义原厂固件，请显式执行 `--restore --restore-source backup --backup "{backup_dir}"`；'
-                '如需还原官方云端原厂基线，请执行 `--restore --restore-source unpatch`。'
+                f'仅当确认设备原本即为 {cur_build_string} 时，才可执行 `--restore --restore-source unpatch` 还原官方基线。'
             )
         # Auto mode on the default backup directory: collect ALL compatible candidates (default + siblings)
         # BEFORE choosing, so a default-dir backup from Keyboard A never silently overrides Keyboard B.
@@ -1068,8 +1192,8 @@ def resolve_restore_source(device_app: bytes, bootloader: bytes, backup_dir: Pat
             raise ValueError(
                 f'发现自定义原厂备份，但 DFU 模式下的通用序列号无法在自动模式中唯一确认其归属当前物理键盘：\n{paths}\n'
                 '为防止跨键盘误刷，自动模式不会静默选择自定义原厂备份。\n'
-                '请使用 `--restore-source backup --backup <目录>`（或在界面下拉框中直接选择对应「本机备份」）明确还原自定义原厂固件，\n'
-                '或选择 `--restore-source unpatch`（在界面选择「强制从键盘闪存无损剥离」）还原当前设备的官方原厂基线。'
+                '请使用 `--restore-source backup --backup <目录>`（或在界面下拉框中直接选择对应「本机备份」）明确还原自定义原厂固件；\n'
+                f'仅当确认设备原本就是 {cur_build_string} 时，才使用 `--restore-source unpatch` 还原当前官方基线。'
             )
         if official_matches:
             distinct_shas = {digest(m.stock_app) for m in official_matches}
@@ -1081,17 +1205,23 @@ def resolve_restore_source(device_app: bytes, bootloader: bytes, backup_dir: Pat
                 '请使用 `--restore-source backup --backup <目录>`（或在界面下拉框中）明确指定对应这把键盘的原厂备份。'
             )
 
+    if state == 'custom_stock':
+        return RestorePlanInfo(
+            None, bootloader, device_app, 'device_stock',
+            f'设备当前已是完整原厂固件（{cur_custom_build}）',
+            None, 'custom_stock', False, cur_custom_build or '', cur_build_string,
+        )
     if reconstructed is None or cur_target is None:
         raise ValueError('无法从设备快照还原已知原厂 SHA-256。请用 --restore-source backup --backup '
                          '指定这台设备的有效原厂备份，再尝试恢复。')
     verify_bootloader_sanity(bootloader, cur_target, allow_unknown=allow_unknown_bootloader)
-    dfu_flash.require(digest(reconstructed) == cur_target.sha256, '重建的原厂 App 摘要不匹配')
+    dfu_flash.require(digest(reconstructed) in cur_target.stock_shas, '重建的原厂 App 摘要不匹配')
     directory, created = ensure_verified_backup(backup_dir, bootloader, reconstructed, config,
                                                 cur_target, device_serial=dev_serial)
     return RestorePlanInfo(
         cur_target, bootloader, reconstructed, 'flash_unpatch',
         f'从设备闪存重建的官方原厂基线（{cur_target.name} / {cur_target.build_string}）',
-        directory, state, created, cur_target.build_string,
+        directory, state, created, cur_target.build_string, cur_build_string,
     )
 
 
@@ -1101,8 +1231,8 @@ def _build_restore_image(stock_app: bytes, device_app: bytes, target: make_patch
     sector = dfu_flash.SECTOR
     dfu_flash.require(len(stock_app) == len(device_app) == size, '恢复需要两个完整的 App 区镜像')
     if target is not None:
-        dfu_flash.require(digest(stock_app) == target.sha256, '原厂 App 摘要与目标构建不匹配')
-        content = target.content_end - make_patch.BASE
+        dfu_flash.require(digest(stock_app) in target.stock_shas, '原厂 App 摘要与目标构建不匹配')
+        content = target.stock_content_end(stock_app) - make_patch.BASE
     else:
         verify_custom_stock_app(stock_app)
         content = len(stock_app.rstrip(b'\xff'))
@@ -1127,7 +1257,7 @@ def _is_verified_patch_of(device_app: bytes, stock_app: bytes, target: make_patc
     """
     if len(device_app) != make_patch.APP_SIZE or len(stock_app) != make_patch.APP_SIZE:
         return False
-    code_off = make_patch.CODE - make_patch.BASE
+    code_off = target.code_addr - make_patch.BASE
     allowed_offsets: set[int] = set()
     slot_addrs = [addr for _, addr, *_ in target.hooks] + [target.init_table[0]] + [addr for _, addr, *_ in target.calls]
     for addr in slot_addrs:
@@ -1180,7 +1310,7 @@ def resolve_stock_source(device_app: bytes, device_bootloader: bytes, backup_dir
     if saved_app.is_file():
         bak_target, _bak_boot, bak_padded, _bak_cfg, _ = verify_backup_dir_any(
             backup_dir, expected_bootloader=device_bootloader, allow_custom_stock=True)
-        if bak_target is not None:
+        if bak_target is not None and (unpatched is None or unpatched[0] == bak_target):
             verify_bootloader_sanity(device_bootloader, bak_target, allow_unknown=allow_unknown_bootloader)
             if _is_verified_patch_of(device_app, bak_padded, bak_target, allow_unregistered=allow_unregistered_patch):
                 return bak_target, bak_padded, False
@@ -1213,15 +1343,21 @@ def resolve_stock_source(device_app: bytes, device_bootloader: bytes, backup_dir
     )
 
 
-def _cloud_stock_cache_path() -> Path:
-    return dfu_ops.data_dir() / 'cache' / f'{OFFICIAL_CLOUD_STOCK_TARGET}.bin'
+def _cloud_stock_cache_path(target_name: str | None = None) -> Path:
+    return dfu_ops.data_dir() / 'cache' / f'{target_name or OFFICIAL_CLOUD_STOCK_TARGET}.bin'
 
 
 def download_official_cloud_stock(cache_path: Path | None = None,
-                                  *, url: str = OFFICIAL_CLOUD_STOCK_URL) -> tuple[make_patch.Target, bytes]:
+                                  *, url: str | None = None,
+                                  target_name: str | None = None) -> tuple[make_patch.Target, bytes]:
     """Fetch AULA's official cloud stock firmware and strictly verify its exact SHA-256."""
-    expected_target = make_patch.target_by_name(OFFICIAL_CLOUD_STOCK_TARGET)
-    cache_file = cache_path or _cloud_stock_cache_path()
+    resolved_name = target_name or OFFICIAL_CLOUD_STOCK_TARGET
+    expected_target = make_patch.target_by_name(resolved_name)
+    fetch_url = url or expected_target.cdn_url or (
+        OFFICIAL_CLOUD_STOCK_URL if resolved_name == OFFICIAL_CLOUD_STOCK_TARGET else None
+    )
+    dfu_flash.require(bool(fetch_url), f'官方原厂基线 {expected_target.name} 尚未配置官网 CDN 下载地址。')
+    cache_file = cache_path or _cloud_stock_cache_path(resolved_name)
     if cache_file.is_file():
         try:
             cached = cache_file.read_bytes()
@@ -1234,7 +1370,7 @@ def download_official_cloud_stock(cache_path: Path | None = None,
 
     _check_cancelled()
     print(f'  正在从狼蛛官方服务器下载已验证的兼容原厂基线（{expected_target.build_string}）…', flush=True)
-    req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
+    req = urllib.request.Request(fetch_url, headers={'User-Agent': 'Mozilla/5.0'})
     buf = bytearray()
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
@@ -1265,7 +1401,7 @@ def download_official_cloud_stock(cache_path: Path | None = None,
         f'狼蛛官方服务器返回的原厂文件 SHA-256（{actual_raw_sha}）与已验证基线（{expected_target.raw_sha256}）不一致，已安全中止写入。',
     )
     target, padded = make_patch.check_input(raw)
-    dfu_flash.require(target == expected_target and digest(padded) == expected_target.sha256,
+    dfu_flash.require(target == expected_target and digest(padded) in expected_target.stock_shas,
                       '下载的官方原厂基线校验失败，已安全中止写入。')
     try:
         cache_file.parent.mkdir(parents=True, exist_ok=True)
@@ -1284,7 +1420,7 @@ class PatchSourceInfo:
     rollback_stock_app: bytes    # user's own verified original stock image archived at `backup_dir`
     backup_dir: Path
     rollback_is_custom: bool
-    source_kind: str             # 'device_stock' | 'device_patch' | 'official_cloud_cdn'
+    source_kind: str             # 'device_stock' | 'device_patch' | 'official_cloud_cdn' | 'official_base_upgrade'
     device_build_string: str
     backup_saved_new: bool
 
@@ -1294,6 +1430,7 @@ def resolve_patch_source(device_app: bytes, bootloader: bytes, config: bytes, ba
                          allow_unregistered_patch: bool = False,
                          allow_unknown_bootloader: bool = False,
                          allow_cloud_fallback: bool = True,
+                         allow_base_upgrade: bool = True,
                          hid_was_realtime: bool = False,
                          hid_stock_info: dict | None = None,
                          transient_rollback_dir: Path | None = None) -> PatchSourceInfo:
@@ -1342,6 +1479,15 @@ def resolve_patch_source(device_app: bytes, bootloader: bytes, config: bytes, ba
             bool(hid_build) and hid_build == device_build,
             f'设备开机 HID 构建串（{hid_build or "空"}）缺失或与 DFU 闪存内构建串（{device_build}）不一致，已安全中止写入。',
         )
+        # Refuse downgrading a newer unrecognized official build (e.g. newer beta/release whose external
+        # SPI flash UI pack or keyboard MCU may have changed) to the older cloud baseline.
+        if is_newer_than_baseline(device_build, cloud_target.build_string):
+            raise ValueError(
+                f'检测到更新的未适配官方固件（{device_build}），高于当前云端回退基线（{cloud_target.build_string}）。\n'
+                '为防止仅降级屏幕片内 App 导致与新版外部 UI 资源包或键盘主控不兼容（如旋转旋钮触发重启），'
+                '已安全中止写入（未擦写设备，本次只读快照已保存）。\n'
+                '请更新到支持该固件的最新版 Neos75 屏幕软件，或携带此构建串与 SHA-256 提交「新固件适配」Issue。'
+            )
         saved_dir, saved_new = ensure_verified_backup(
             backup_dir, bootloader, device_app, config, None,
             device_serial=dev_serial, build_string=device_build,
@@ -1360,11 +1506,34 @@ def resolve_patch_source(device_app: bytes, bootloader: bytes, config: bytes, ba
             backup_saved_new=saved_new,
         )
 
+    def _maybe_upgrade_base(info: PatchSourceInfo) -> PatchSourceInfo:
+        up_target = active_upgrade_target() if allow_base_upgrade else None
+        if up_target is None or up_target.name == info.target.name:
+            return info
+        # Seamless official CDN base upgrade strictly requires a verified compatible Bootloader.
+        verify_bootloader_sanity(bootloader, up_target, allow_unknown=False)
+        print(
+            f'  检测到官方新基线版本（{up_target.label or up_target.name} / {up_target.build_string}），'
+            '将自动下载校验并无缝升级（原厂备份已保留）。',
+            flush=True,
+        )
+        up_t, up_padded = download_official_cloud_stock(target_name=up_target.name)
+        return PatchSourceInfo(
+            target=up_t,
+            build_stock_app=up_padded,
+            rollback_stock_app=info.rollback_stock_app,
+            backup_dir=info.backup_dir,
+            rollback_is_custom=info.rollback_is_custom,
+            source_kind='official_base_upgrade',
+            device_build_string=info.device_build_string,
+            backup_saved_new=info.backup_saved_new,
+        )
+
     if device_is_stock:
         saved_dir, saved_new = ensure_verified_backup(
             backup_dir, bootloader, stock_app, config, target, device_serial=dev_serial,
         )
-        return PatchSourceInfo(
+        return _maybe_upgrade_base(PatchSourceInfo(
             target=target,
             build_stock_app=stock_app,
             rollback_stock_app=stock_app,
@@ -1373,7 +1542,7 @@ def resolve_patch_source(device_app: bytes, bootloader: bytes, config: bytes, ba
             source_kind='device_stock',
             device_build_string=target.build_string,
             backup_saved_new=saved_new,
-        )
+        ))
 
     # Upgrading an existing registered patch (`v3 -> v4`, etc.):
     # - If `backup_dir` already holds a verified matching backup of this exact `target`, reuse it directly.
@@ -1389,7 +1558,7 @@ def resolve_patch_source(device_app: bytes, bootloader: bytes, config: bytes, ba
             allow_custom_stock=True,
         )
         if bak_target == target and digest(bak_app) == digest(stock_app):
-            return PatchSourceInfo(
+            return _maybe_upgrade_base(PatchSourceInfo(
                 target=target,
                 build_stock_app=stock_app,
                 rollback_stock_app=bak_app,
@@ -1398,12 +1567,12 @@ def resolve_patch_source(device_app: bytes, bootloader: bytes, config: bytes, ba
                 source_kind='device_patch',
                 device_build_string=target.build_string,
                 backup_saved_new=False,
-            )
+            ))
         if bak_target is None and transient_rollback_dir is not None:
             rb_dir, _ = ensure_verified_backup(
                 transient_rollback_dir, bootloader, stock_app, config, target, device_serial=dev_serial,
             )
-            return PatchSourceInfo(
+            return _maybe_upgrade_base(PatchSourceInfo(
                 target=target,
                 build_stock_app=stock_app,
                 rollback_stock_app=stock_app,
@@ -1412,12 +1581,12 @@ def resolve_patch_source(device_app: bytes, bootloader: bytes, config: bytes, ba
                 source_kind='device_patch',
                 device_build_string=target.build_string,
                 backup_saved_new=False,
-            )
+            ))
 
     saved_dir, saved_new = ensure_verified_backup(
         backup_dir, bootloader, stock_app, config, target, device_serial=dev_serial,
     )
-    return PatchSourceInfo(
+    return _maybe_upgrade_base(PatchSourceInfo(
         target=target,
         build_stock_app=stock_app,
         rollback_stock_app=stock_app,
@@ -1426,7 +1595,7 @@ def resolve_patch_source(device_app: bytes, bootloader: bytes, config: bytes, ba
         source_kind='device_patch',
         device_build_string=target.build_string,
         backup_saved_new=saved_new,
-    )
+    ))
 
 
 def _pad_patch_write_image(image: bytes, device_app: bytes) -> bytes:
@@ -1915,7 +2084,7 @@ def run_dry(input_path: Path | None, backup_dir: Path, restore: bool,
                     _, device = make_patch.check_input(data)
             target, stock, state = make_patch.unpatch_to_stock(device)
         plan = dfu_flash.Plan(_build_restore_image(stock, device, target))
-        stock_sha = target.sha256 if target is not None else digest(stock)
+        stock_sha = digest(stock)
         print(json.dumps({'mode': 'restore', 'target': target.name if target is not None else 'custom_stock',
                           'device_state': state, 'sha256': stock_sha, 'stock_sha256': stock_sha,
                           'write_sha256': plan.sha256, 'sectors': len(plan.sectors)}, ensure_ascii=False, indent=2))
@@ -1929,7 +2098,7 @@ def run_dry(input_path: Path | None, backup_dir: Path, restore: bool,
         make_patch.compiler()
         image, meta = make_patch.build(padded, 'release', outdir)
     actual_sha = digest(image)
-    if not allow_unapproved and actual_sha != target.approved_release_sha256:
+    if not allow_unapproved and actual_sha not in target.approved_release_shas:
         raise ValueError(
             f'构建产物 SHA-256（{actual_sha}）与已验收发布摘要（{target.approved_release_sha256}）不一致。'
         )
@@ -2005,7 +2174,7 @@ def main(argv: list[str] | None = None) -> int:
 
     active_backup_dir = args.backup
     try:
-        print('=== AULA Neos75 屏幕固件一键刷写工具（支持出厂版 & Aula Hub 云端版）===', flush=True)
+        print('=== AULA Neos75 屏幕固件一键刷写工具（支持出厂版、官方云端版与 2026-11 内测版）===', flush=True)
         if args.dry_run:
             return run_dry(args.input, args.backup, args.restore, restore_source=args.restore_source,
                            allow_unapproved=args.allow_unapproved_build)
@@ -2020,7 +2189,7 @@ def main(argv: list[str] | None = None) -> int:
         # Prepare/check patch engine (prebuilt runtime or Arm GCC) BEFORE touching USB/HID so we never enter DFU and fail later.
         if not args.restore:
             if use_prebuilt:
-                print('  已检测到内置预编译固件补丁（支持出厂版 & Aula Hub 云端版，免下载编译工具链）。', flush=True)
+                print('  已检测到内置预编译固件补丁（免下载编译工具链）。', flush=True)
             elif _GUI is not None:
                 ensure_toolchain_ready()
             else:
@@ -2052,9 +2221,15 @@ def main(argv: list[str] | None = None) -> int:
                 if not hid_was_realtime:
                     hid_stock_info = hid_info
                 print(f"  屏幕型号：{hid_info['model']}  当前构建：{hid_info['build']}", flush=True)
+                up_target = active_upgrade_target()
+                base_upgrade_available = (
+                    up_target is not None
+                    and str(hid_info.get('build') or '').strip() != up_target.build_string
+                )
                 if (not args.restore and hid_info['realtime']
                         and (hid_info['flags'] & LATEST_FLAGS) == LATEST_FLAGS
                         and int(hid_info.get('patch_version') or 0) >= LATEST_PATCH_VERSION
+                        and not base_upgrade_available
                         and not args.force):
                     msg = (f"检测到屏幕已运行最新实时补丁（第 {hid_info['patch_version']} 版，flags={LATEST_FLAGS}），"
                            "无需重复刷写。如需强制覆盖重刷，可勾选「强制重新刷写」。")
@@ -2090,21 +2265,32 @@ def main(argv: list[str] | None = None) -> int:
                     dev_serial=dev_serial, allow_unknown_bootloader=args.allow_unknown_bootloader, config=config,
                 )
                 target = restore.target
-                active_backup_dir = restore.backup_dir
-                confirmed_stock_sha = target.sha256 if target is not None else digest(restore.stock_app)
+                if restore.backup_dir is not None:
+                    active_backup_dir = restore.backup_dir
+                confirmed_stock_sha = digest(restore.stock_app)
                 target_label = target.name if target is not None else 'custom_stock'
                 build_label_str = target.build_string if target is not None else restore.build_string
-                details = dict(target=target_label, build_string=build_label_str, backup_dir=str(active_backup_dir),
+                details = dict(target=target_label, build_string=build_label_str,
+                               device_build_string=restore.device_build_string,
+                               backup_dir=str(restore.backup_dir) if restore.backup_dir is not None else None,
                                restore_source=restore.source_kind, restore_source_label=restore.source_label,
                                device_state=restore.device_state, stock_sha256=confirmed_stock_sha,
                                sha256=confirmed_stock_sha, write_sha256=None, sectors=0, range=None)
-                print(f'  恢复来源：{restore.source_label}（{active_backup_dir}）', flush=True)
-                if digest(device_app) == confirmed_stock_sha and not args.force:
-                    msg = f'设备当前 App 区与原厂备份（{target_label}）完全一致，无需擦写。重新插拔键盘 USB 线即可回到正常显示。'
+                if restore.backup_dir is not None:
+                    print(f'  恢复来源：{restore.source_label}（{restore.backup_dir}）', flush=True)
+                else:
+                    print(f'  恢复来源：{restore.source_label}', flush=True)
+                if digest(device_app) == confirmed_stock_sha and (not args.force or restore.source_kind == 'device_stock'):
+                    if restore.source_kind == 'device_stock':
+                        msg = (f'设备当前已运行完整未修改的原厂固件（{build_label_str}），无需恢复。'
+                               '重新插拔键盘 USB 线即可回到正常显示。')
+                    else:
+                        msg = f'设备当前 App 区与原厂备份（{target_label}）完全一致，无需擦写。重新插拔键盘 USB 线即可回到正常显示。'
                     print(f'  校验结果：{msg}')
                     if _GUI is not None:
                         _GUI.done('already_stock', msg, **details)
                     return 0
+                assert restore.backup_dir is not None
                 plan = dfu_flash.Plan(_build_restore_image(restore.stock_app, device_app, target))
                 details.update(write_sha256=plan.sha256, sectors=len(plan.sectors),
                                range=f'0x{plan.sectors[0]:05X}..0x{plan.end - 1:05X}')
@@ -2165,7 +2351,13 @@ def main(argv: list[str] | None = None) -> int:
             stock_app = patch_src.build_stock_app
             active_backup_dir = patch_src.backup_dir
             print(f'  识别成功：{target.name}（{target.build_string}）', flush=True)
-            if patch_src.source_kind == 'official_cloud_cdn':
+            if patch_src.source_kind == 'official_base_upgrade':
+                print(
+                    f'  已验证最新官方基线（{target.build_string}），将从 {patch_src.device_build_string} 无缝升级至新基线 + '
+                    f'第 {LATEST_PATCH_VERSION} 版开源补丁；你的原厂备份保留在：{active_backup_dir}',
+                    flush=True,
+                )
+            elif patch_src.source_kind == 'official_cloud_cdn':
                 print(
                     f'  已验证狼蛛官方云端基线（{target.build_string}），将基于此基线本地生成第 {LATEST_PATCH_VERSION} 版开源补丁；'
                     f'你的原厂备份保存在：{active_backup_dir}',
@@ -2196,7 +2388,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 image, meta = make_patch.build(stock_app, 'release', build_dir)
             actual_sha = digest(image)
-            if not args.allow_unapproved_build and actual_sha != target.approved_release_sha256:
+            if not args.allow_unapproved_build and actual_sha not in target.approved_release_shas:
                 raise ValueError(
                     f'生成补丁产物 SHA-256（{actual_sha}）与 {target.name} 的已验收发布摘要'
                     f'（{target.approved_release_sha256}）不一致，已拒绝刷写。\n'
@@ -2208,7 +2400,13 @@ def main(argv: list[str] | None = None) -> int:
             build_label = '内置补丁核验通过' if use_prebuilt else '编译并核验通过'
             print(f"  {build_label}：{meta['target']} release v{LATEST_PATCH_VERSION}  SHA-256={actual_sha[:16]}… "
                   f"({len(write_image)} 字节，擦写 0x{plan.sectors[0]:05X}..0x{plan.end - 1:05X})", flush=True)
-            if patch_src.source_kind == 'official_cloud_cdn':
+            if patch_src.source_kind == 'official_base_upgrade':
+                confirm_text = (
+                    f'已保留你原有的原厂备份（{patch_src.device_build_string}），'
+                    f'将无缝升级至已校验的最新官方基线（{target.build_string}）+ 第 {LATEST_PATCH_VERSION} 版实时补丁。'
+                    '不动 Bootloader 与 Config，确认写入？'
+                )
+            elif patch_src.source_kind == 'official_cloud_cdn':
                 confirm_text = (
                     f'检测到未单独适配的原厂固件（{patch_src.device_build_string}，Bootloader 兼容），已完整备份你的原厂固件。'
                     f'将基于已校验的狼蛛官方云端基线写入第 {LATEST_PATCH_VERSION} 版实时补丁。'

@@ -32,9 +32,10 @@ firmware/.venv/Scripts/python -B tools/flash.py --restore --dry-run
 原厂固件备份所在的文件夹：环境变量 `NEOS75_BACKUP`，没设则是 `~/Tools/aula_neos75_backup`
 （`tools/flash.py` 和 `tools/dfu_restore.py` 也可用 `--backup <文件夹>` 指定）。
 换一把键盘要用它自己的备份：`hwtest` 刷前预检会把键盘上的各区和备份逐字节比对。
-生成器自动识别并校验两种受支持的原厂固件（均严格校验完整 SHA-256 与全部钩子原字节）：
-- 出厂版 `V1.0.3 Sep  6 2026 23:18:16`（完整 App 区 SHA-256 `66679ff2...`）
-- Aula Hub 云端版 `V1.0.3 Sep  6 2026 20:47:09`（完整 App 区 SHA-256 `74f2fa47...`，也接受未填充的云端原文件 `0deb0afc...`）
+生成器自动识别并校验三种受支持的原厂固件（均严格校验完整 SHA-256 与全部钩子原字节）：
+- 出厂版 `V1.0.3 Sep  6 2026 23:18:16`（完整 App 区 SHA-256 `66679ff2...`，代码区 `0x4AB00`）
+- Aula Hub 云端版 `V1.0.3 Sep  6 2026 20:47:09`（完整 App 区 SHA-256 `74f2fa47...`，也接受未填充的云端原文件 `0deb0afc...`，代码区 `0x4AB00`）
+- 2026-11 内测版 `V1.0.3 Nov 11 2026 00:21:02`（完整 App 区 SHA-256 `04f51db0...`，兼容工具箱 `dfu-util` 剥离 16 B 后缀的 `c9ee32bb...` 及原始文件 `8c35d5d7...`，代码区 `0x68800`）
 
 普通用户可直接运行一键脚本 `powershell -ExecutionPolicy Bypass -File tools/patch_screen.ps1`（恢复原厂加 `--restore`；离线干跑加 `--dry-run`）。`build/neos75_rt_{dev,release}.json` 记录所有钩子、目标地址表和符号；
 `.diff.tsv` 是相对备份的逐字节差异（含 app 偏移和绝对 VA），`.sha256` 是镜像摘要。

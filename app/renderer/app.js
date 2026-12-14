@@ -533,8 +533,10 @@ function renderFirmwareUpgradeChrome() {
     } else if (fwUp) {
       tbTxt.textContent = fwUp.reason === "version"
         ? `屏幕固件第 ${fwUp.latestVersion} 版`
-        : "屏幕固件有更新";
-      tbBtn.title = `当前第 ${fwUp.currentVersion} 版，点击前往升级至第 ${fwUp.latestVersion} 版`;
+        : (fwUp.reason === "base" ? "官方新基线可用" : "屏幕固件有更新");
+      tbBtn.title = fwUp.reason === "base"
+        ? "检测到新版官方屏幕基线固件，点击前往无缝升级"
+        : `当前第 ${fwUp.currentVersion} 版，点击前往升级至第 ${fwUp.latestVersion} 版`;
     } else if (stockScreen) {
       tbTxt.textContent = "启用实时屏幕";
       tbBtn.title = "当前为原厂固件，点击前往启用实时屏幕";
@@ -561,14 +563,16 @@ function renderFirmwareUpgradeChrome() {
   if (banner) {
     banner.classList.toggle("hidden", !showBanner);
     if (showBanner && fwUp) {
-      const key = `${fwUp.currentVersion}|${fwUp.latestVersion}|${fwUp.reason}`;
+      const key = `${fwUp.currentVersion}|${fwUp.latestVersion}|${fwUp.reason}|${fwUp.targetBuild || ""}`;
       if (key !== S.fwBannerKey) {
         S.fwBannerKey = key;
         const title = $("#fw-banner-title"), desc = $("#fw-banner-desc"), cta = $("#fw-banner-cta");
-        if (title) title.textContent = `屏幕固件第 ${fwUp.latestVersion} 版可用`;
+        if (title) title.textContent = fwUp.reason === "base" ? "官方新基线固件可用" : `屏幕固件第 ${fwUp.latestVersion} 版可用`;
         if (desc) desc.textContent = fwUp.reason === "version"
           ? "修复动态花屏并提升切页流畅度，约 1 分钟原地升级。"
-          : "检测到新版本屏幕固件更新，约 1 分钟即可平滑完成。";
+          : (fwUp.reason === "base"
+            ? "将自动同步最新官方屏幕基线并保留全部实时功能，约 1 分钟平滑完成。"
+            : "检测到新版本屏幕固件更新，约 1 分钟即可平滑完成。");
         if (cta) cta.textContent = "前往升级";
       }
     } else if (!fwUp) {
@@ -3382,7 +3386,7 @@ function describeRestoreSelection(val, validBackups) {
     return "默认自动匹配本机备份；若本机无备份，自动从键盘闪存无损还原官方原厂固件。";
   }
   if (val === "unpatch") {
-    return "忽略本机备份，直接从键盘闪存无损还原官方原厂固件。";
+    return "忽略本机备份，直接剥离实时补丁并还原当前基线的官方原厂固件。";
   }
   if (val.startsWith("backup:") || val.startsWith("custom:")) {
     return `已选择：${val.slice(7)}`;
@@ -3448,7 +3452,7 @@ function renderFirmwareView() {
   const hasFlags = typeof caps.flags === "number";
   const hasPatchVer = typeof caps.patch_version === "number" && caps.patch_version > 0;
   const curPatchVer = hasPatchVer ? caps.patch_version : 0;
-  const isPatchedLatest = !sim && dev.state === "connected" && dev.realtime === true
+  const isPatchedLatest = !sim && !fwUp && dev.state === "connected" && dev.realtime === true
     && hasPatchVer && curPatchVer >= latestPatchVer
     && (!hasFlags || (caps.flags & latestFlags) === latestFlags);
   const isPatchUpgradeable = !!fwUp;
@@ -3509,19 +3513,27 @@ function renderFirmwareView() {
     emblemCls = "ok";
     emblemSvg = FW_EMBLEM_SVG.ok;
   } else if (isPatchUpgradeable) {
-    titleText = `屏幕固件第 ${latestPatchVer} 版可用`;
-    descText = `约 1 分钟原地完成升级，自动保留原厂备份，更新期间请勿拔线。`;
-    pillText = `当前第 ${curPatchVer || 3} 版`;
+    const isBaseUpgrade = fwUp && fwUp.reason === "base";
+    titleText = isBaseUpgrade ? "官方新基线固件可用" : `屏幕固件第 ${latestPatchVer} 版可用`;
+    descText = isBaseUpgrade
+      ? "将自动同步最新官方基线并安装实时补丁，原厂备份完整保留，更新期间请勿拔线。"
+      : `约 1 分钟原地完成升级，自动保留原厂备份，更新期间请勿拔线。`;
+    pillText = isBaseUpgrade ? `第 ${curPatchVer} 版 · 可升级基线` : `当前第 ${curPatchVer || 3} 版`;
     pillCls = "accent";
     emblemCls = "accent";
     emblemSvg = FW_EMBLEM_SVG.upgrade;
     ctaText = "立即升级";
     showCta = true;
-    notes = [
-      "优化动态画面传输稳定性，消除画面抖动与花屏并在解码异常时自动恢复",
-      "加快页面缓存写入速度，旋钮切页响应更流畅",
-      "自动保留原厂固件备份，随时可无损恢复出厂状态",
-    ];
+    notes = isBaseUpgrade
+      ? [
+        `同步最新官方屏幕基线（${fwUp.targetLabel || fwUp.targetBuild || "新版"}）并保留全部实时屏幕功能`,
+        "自动保留你原有的原厂固件备份，随时可无损恢复",
+      ]
+      : [
+        "优化动态画面传输稳定性，消除画面抖动与花屏并在解码异常时自动恢复",
+        "加快页面缓存写入速度，旋钮切页响应更流畅",
+        "自动保留原厂固件备份，随时可无损恢复出厂状态",
+      ];
   } else if (isStock) {
     titleText = "启用实时屏幕";
     descText = `安装第 ${latestPatchVer} 版实时固件以解锁自定义屏幕页面，自动备份原厂，随时可还原。`;
@@ -3666,17 +3678,24 @@ function renderFirmwareView() {
         let body = isRestore
           ? "已核验原厂固件完整无误。写入期间屏幕会短暂熄灭并自动重启（约 30 秒），请保持数据线连接。"
           : "原厂固件已安全备份。写入期间屏幕会短暂熄灭并自动重启（约 30 秒），请保持数据线连接。";
-        if (det.source_kind === "official_cloud_cdn") {
-          body = "已完整备份你键盘当前的原厂固件，将基于狼蛛官方云端基线升级至第 4 版；随时可在下方恢复回你原有的原厂版本。";
+        if (isRestore && det.device_build_string && det.build_string && det.device_build_string !== det.build_string) {
+          body = `将从当前基线（${det.device_build_string}）恢复为原厂备份（${det.build_string}）。写入期间屏幕会短暂熄灭并自动重启（约 30 秒），请保持数据线连接。`;
+        } else if (det.source_kind === "official_base_upgrade") {
+          body = `已保留你原有的原厂固件备份，将无缝升级至最新官方基线并安装第 ${det.patch_version || latestPatchVer} 版实时补丁。`;
+        } else if (det.source_kind === "official_cloud_cdn") {
+          body = `已完整备份你键盘当前的原厂固件，将基于狼蛛官方云端基线升级至第 ${det.patch_version || latestPatchVer} 版；随时可在下方恢复回你原有的原厂版本。`;
         }
         children.push(el("h4", null, heading), el("p", null, body));
         const tech = el("details", "fw-tech-details");
         tech.append(el("summary", null, "技术与校验详情"));
         const dl = el("dl", "facts wide fw-confirm-facts");
         const addF = (k, v) => dl.append(el("dt", null, k), el("dd", null, v));
-        if (det.source_kind === "official_cloud_cdn") {
-          if (det.device_build_string) addF("设备原厂", det.device_build_string);
+        if (det.source_kind === "official_cloud_cdn" || det.source_kind === "official_base_upgrade") {
+          if (det.device_build_string) addF(det.source_kind === "official_base_upgrade" ? "当前基线" : "设备原厂", det.device_build_string);
           if (det.build_string) addF("官方基线", det.build_string);
+        } else if (isRestore) {
+          if (det.device_build_string) addF("当前固件", det.device_build_string);
+          if (det.build_string) addF("恢复目标", `${det.target} · ${det.build_string}`);
         } else if (det.build_string) {
           addF("原厂版本", `${det.target} · ${det.build_string}`);
         }
@@ -3762,7 +3781,9 @@ function renderFirmwareView() {
       resBox.setAttribute("role", ok || cancelled ? "status" : "alert");
       resBox.setAttribute("aria-live", ok || cancelled ? "polite" : "assertive");
       const resTitle = ok
-        ? (job.result.mode === "restore" ? "已恢复出厂固件" : "屏幕固件已更新")
+        ? (job.result.mode === "restore" ? "已恢复出厂固件"
+          : job.result.mode === "already_stock" ? "已是原厂固件"
+          : "屏幕固件已更新")
         : cancelled ? "已取消" : "未能完成更新";
       const parts = [el("div", "fw-result-title", resTitle), el("p", null, job.result.summary || job.result.message || "")];
       const btns = el("div", "fw-prompt-actions");
@@ -3838,7 +3859,7 @@ function renderFirmwareView() {
     const targets = (probe && probe.supported_targets) || [];
     tgtList.replaceChildren(...targets.map(t => {
       const row = el("div", "fw-tgt-row");
-      const title = t.name === "factory_20260906_2318" ? "出厂预装版" : "官方云端版（ID 420）";
+      const title = t.label || (t.name === "factory_20260906_2318" ? "出厂预装版" : t.name);
       row.append(
         el("div", null, `${title} · ${t.build_string}`),
         el("span", `chip ${t.hw_verified ? "ok" : ""}`, t.hw_verified ? "真机验证" : "校验通过")

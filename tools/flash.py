@@ -26,6 +26,8 @@ BACKUP_SHA = '66679ff2cb06ab5a5e47673f679e14e68bf2082fb6401b3808ca58d7f2e1a40c'
 BACKUP_SHAS = (
     BACKUP_SHA,                                                           # factory V1.0.3 Sep  6 2026 23:18:16
     '74f2fa47a76206526ade19dc66c398fa18dbfecf779c008b4470cf63706a726b',   # Aula Hub cloud V1.0.3 Sep  6 2026 20:47:09
+    '04f51db018753ea54293b880d8f15790afa4c504e2d5b1bc9e4fc29c2f014cc8',   # official beta V1.0.3 Nov 11 2026 00:21:02 (with DFU suffix)
+    'c9ee32bb7ba8a75d92153420c7b4108f909c2499fc09d312830bd681e8c10376',   # official beta V1.0.3 Nov 11 2026 00:21:02 (ubest_toolbox dfu-util stripped)
 )
 MEMORY_NAME = '@Internal Flash  /0x00000000/8*4Ka,120*4Kg,3583*512Ka,4096*4Kg'
 FUNC = bytes.fromhex('09 21 0b ff 00 00 10 1a 01')

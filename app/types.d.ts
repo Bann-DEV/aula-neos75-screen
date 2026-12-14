@@ -218,10 +218,18 @@ interface FirmwareBackupInfo {
 
 interface FirmwareTargetInfo {
   name: string;
+  label?: string;
   build_string: string;
   sha256?: string;
   approved_release_sha256?: string;
+  cdn_ready?: boolean;
   hw_verified: boolean;
+}
+
+interface FirmwareUpgradeTargetInfo {
+  name: string;
+  label?: string;
+  build_string: string;
 }
 
 interface FirmwareProbe {
@@ -230,6 +238,7 @@ interface FirmwareProbe {
   supports_cloud_fallback?: boolean;
   latest_patch_version?: number;
   latest_flags?: number;
+  upgrade_target?: FirmwareUpgradeTargetInfo | null;
   fake?: boolean;
   platform?: string;
   scriptFound?: boolean;

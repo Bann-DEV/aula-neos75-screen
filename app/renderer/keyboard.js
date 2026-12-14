@@ -1441,7 +1441,7 @@ function renderDevice() {
     const c = d.capabilities;
     const patchNode = el("span", null, c.patch_version ? `第 ${c.patch_version} 版 · 协议 ${c.proto_version}` : d.realtime === false ? "原厂固件（未解锁实时显示）" : "—");
     if (fwUpgrade) {
-      patchNode.append(el("span", "fw-inline-chip", `第 ${fwUpgrade.latestVersion} 版可用`));
+      patchNode.append(el("span", "fw-inline-chip", fwUpgrade.reason === "base" ? "新基线可用" : `第 ${fwUpgrade.latestVersion} 版可用`));
     }
     sf.append(el("dt", null, "实时固件"), el("dd", null, ""));
     sf.lastElementChild.append(patchNode);

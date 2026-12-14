@@ -132,6 +132,18 @@ uint32_t rt_usb(uint32_t context, const uint8_t *p, uint32_t n) {
     }
     return stock_usb(context,p,n);
 }
+#ifdef FN_A5_ROUTE
+/* Nov 11 2026+ vtask_hid fast-paths 0xA5 reports directly to FN_A5_ROUTE (skipping
+ * usb_parse). Intercept A5 3B on that BL in the same HID producer task.
+ */
+uint32_t rt_usb_a5(uint32_t a0, uint32_t a1, uint32_t a2, const uint8_t *p, uint32_t n, uint32_t a5, uint32_t a6) {
+    if (p && n >= 2 && p[0] == 0xa5 && p[1] == 0x3b) {
+        rt.host_tick=ticks();
+        enqueue(p,n); return 0;
+    }
+    return FN(FN_A5_ROUTE,uint32_t (*)(uint32_t,uint32_t,uint32_t,const uint8_t *,uint32_t,uint32_t,uint32_t))(a0,a1,a2,p,n,a5,a6);
+}
+#endif
 
 static uint8_t *new_tx(void) {
     if (rt.tx_head - rt.tx_tail >= TX_RING) return 0;
@@ -461,11 +473,17 @@ static uint32_t leave(void) {
  * timer and create another one: every round trip added a live timer (faster
  * animation, leaked LVGL memory). Hardware 2026-11-07.
  */
+#ifndef OFF_ANIM3_SCR
+#define OFF_ANIM3_SCR 0xe4u
+#endif
+#ifndef OFF_ANIM3_TMR
+#define OFF_ANIM3_TMR 0x104u
+#endif
 static void stop_previous_animation(void) {
     uint32_t prev=rt.previous;
     if (prev && prev==U32(ADDR_GUI_CTX+0x10u) && U32(ADDR_GUI_CTX+0x3cu)) FN(FN_STOP_ANIM1,void (*)(uint32_t))(ADDR_GUI_CTX);
     if (prev && prev==U32(ADDR_GUI_CTX+0xa8u) && U32(ADDR_GUI_CTX+0xc8u)) FN(FN_STOP_ANIM2,void (*)(void))();
-    if (prev && prev==U32(ADDR_GUI_CTX+0xe4u) && U32(ADDR_GUI_CTX+0x104u)) FN(FN_STOP_ANIM3,void (*)(uint32_t))(ADDR_GUI_CTX);
+    if (prev && prev==U32(ADDR_GUI_CTX+OFF_ANIM3_SCR) && U32(ADDR_GUI_CTX+OFF_ANIM3_TMR)) FN(FN_STOP_ANIM3,void (*)(uint32_t))(ADDR_GUI_CTX);
 }
 /* Called only by the original GUI input callback (BL at key_gui_call).
  * UART/GPIO producers continue to use the original bounded key-message queue.

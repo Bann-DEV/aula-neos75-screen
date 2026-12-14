@@ -1,6 +1,6 @@
 ENTRY(rt_init)
 SECTIONS {
-  . = 0x4ab00;
+  . = DEFINED(CODE_ADDR) ? CODE_ADDR : 0x4ab00;
   .text : { *(.text*) *(.rodata*) }
   . = 0x8017cf08;
   .bss (NOLOAD) : { *(.bss*) *(COMMON) }
