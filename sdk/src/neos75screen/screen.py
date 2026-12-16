@@ -17,7 +17,7 @@ from typing import Union
 from . import constants as c
 from . import dual
 from . import protocol as p
-from .errors import FlashWriteWarning, FrameRejected, Neos75Error, ProtocolError, StockFirmware, Timeout
+from .errors import DeviceLost, FlashWriteWarning, FrameRejected, Neos75Error, ProtocolError, StockFirmware, Timeout
 from .events import ButtonCallback, Event, EventHub, Keepalive, KnobCallback, PageCallback, VisibilityCallback
 from .feed import FrameFeed
 from .imaging import (Fit, ImageSource, Subsampling, encode_jpeg, ensure_min_dc_huffman, inspect_jpeg,
@@ -751,6 +751,8 @@ class Screen:
                 pending.append(index == 0)
                 while len(pending) >= window:
                     if not self._ack(pending.pop(0), epochs, ack_timeout=ack_timeout):
+                        if persistent:
+                            raise ProtocolError("Page 5 传输中断，未收到数据块确认")
                         return
                     if on_progress is not None:
                         on_progress(sent_bytes, total)
@@ -1210,6 +1212,23 @@ class Screen:
         """Set the screen clock (A5 38) to `when` (default: now, local time). No flash write is known."""
         self._send(p.build_time_sync(when or datetime.now()))
 
+    def _send_stock_media(self, stream_type: int, stream: bytes, settle_s: float,
+                          on_progress: Callable[[int, int], None] | None = None) -> None:
+        # The last block has no positive ACK. Keep the link exclusive through the
+        # stock GUI's Page 5 reload and catch late rejections before resuming ENTER.
+        def rejected(report: bytes) -> bool:
+            ack = p.parse_ack(report)
+            return ack is not None and not ack.ok
+
+        with self._io:
+            self._send_stream(stream_type, stream, persistent=True, on_progress=on_progress,
+                              ack_timeout=c.PERSISTENT_ACK_TIMEOUT_S)
+            reply = self._wait(rejected, settle_s)
+            if (lost := self._t.lost) is not None:
+                raise DeviceLost(lost)
+            if reply is not None:
+                raise ProtocolError(f"Page 5 写入被拒绝（0x{reply[c.BA_ACK_INDEX]:02X}）")
+
     def upload_wallpaper(self, image: ImageSource, persistent: bool = False, fit: Fit = "contain",
                          quality: int = 90, subsampling: Subsampling = "4:2:0") -> None:
         """Store `image` as the stock static wallpaper through the stock B0 upload.
@@ -1231,9 +1250,7 @@ class Screen:
         space_budget = info.image_space - c.JPEG_STREAM_HEADER_SIZE if info.image_space else None
         budget = min(space_budget, c.STOCK_GIF_MAX_FRAME_BYTES) if space_budget else c.STOCK_GIF_MAX_FRAME_BYTES
         jpeg = encode_jpeg(img, quality, subsampling, budget)
-        self._send_stream(c.STREAM_WALLPAPER, p.build_jpeg_stream(jpeg, *img.size), persistent=True,
-                          ack_timeout=c.PERSISTENT_ACK_TIMEOUT_S)
-        time.sleep(c.WALLPAPER_SETTLE_S)
+        self._send_stock_media(c.STREAM_WALLPAPER, p.build_jpeg_stream(jpeg, *img.size), c.WALLPAPER_SETTLE_S)
 
     def upload_media(self, path: str | os.PathLike, *, persistent: bool = False, fit: Fit = "cover",
                      quality: int = 85, max_frames: int = c.STOCK_GIF_MAX_FRAMES, speed: float = 1.0,
@@ -1279,18 +1296,10 @@ class Screen:
             cx=cx,
             cy=cy,
         )
-        self._send_stream(
-            payload.stream_type,
-            payload.stream,
-            persistent=True,
-            on_progress=on_progress,
-            ack_timeout=c.PERSISTENT_ACK_TIMEOUT_S,
-        )
         wait_s = settle_s if settle_s is not None else (
             c.GIF_SETTLE_S if payload.stream_type == c.STREAM_GIF else c.WALLPAPER_SETTLE_S
         )
-        if wait_s > 0:
-            time.sleep(wait_s)
+        self._send_stock_media(payload.stream_type, payload.stream, wait_s, on_progress)
         space = info.gif_space if payload.stream_type == c.STREAM_GIF else info.image_space
         return payload.summary(space=space)
 

@@ -12,12 +12,13 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageDraw
 
-from conftest import FAST
-from fake_device import FakeScreen
-from neos75screen import FlashWriteWarning, MockTransport, Screen
+from conftest import FAST, Connect, gradient
+from fake_device import FakeScreen, ack
+from neos75screen import FlashWriteWarning, MockTransport, ProtocolError, Screen
 from neos75screen import constants as c
 from neos75screen import media
 from neos75screen import protocol as p
+from neos75screen.errors import DeviceLost
 from neos75screen.imaging import encode_jpeg
 from neos75screen.live import cdp, library, media_source
 from neos75screen.live.runner import WidgetRunner
@@ -199,6 +200,51 @@ def test_video_schedule_and_http_range_server(tmp_path: Path) -> None:
 
 
 # --- Screen.upload_media / upload_gif on FakeScreen ------------------------------------------------
+
+@pytest.mark.parametrize("method", ["upload_media", "upload_wallpaper", "upload_gif"])
+def test_page5_waits_for_stock_reload(connect: Connect, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                      method: str) -> None:
+    screen, fake, transport = connect(profile="v5")
+    src = _save_gif(tmp_path / "loop.gif") if method == "upload_gif" else _save_static(tmp_path / "still.png")
+    waits = []
+    read = transport.read
+
+    def observe(timeout: float) -> bytes | None:
+        if fake.page5_mode and timeout > 0:
+            waits.append(timeout)
+            return None
+        return read(timeout)
+
+    monkeypatch.setattr(transport, "read", observe)
+    with pytest.warns(FlashWriteWarning):
+        getattr(screen, method)(src, persistent=True)
+    assert len(waits) == 1 and 3.0 < waits[0] <= 3.5
+
+
+@pytest.mark.parametrize("disconnect", [False, True])
+def test_page5_final_block_error_is_not_success(connect: Connect, tmp_path: Path, disconnect: bool) -> None:
+    screen, _, transport = connect(profile="v5")
+    src = _save_static(tmp_path / "still.png")
+
+    def finish(sent: int, total: int) -> None:
+        if sent == total:
+            if disconnect:
+                transport.disconnect()
+            else:
+                transport.inject(ack(0xF7))
+
+    with pytest.warns(FlashWriteWarning), pytest.raises(DeviceLost if disconnect else ProtocolError,
+                                                       match="went away" if disconnect else "0xF7"):
+        screen.upload_media(src, persistent=True, on_progress=finish)
+
+
+def test_page5_interrupted_ack_stops_upload(connect: Connect, monkeypatch: pytest.MonkeyPatch) -> None:
+    screen, fake, _ = connect(profile="v5")
+    monkeypatch.setattr(screen, "_ack", lambda *args, **kwargs: False)
+    with pytest.warns(FlashWriteWarning), pytest.raises(ProtocolError, match="传输中断"):
+        screen.upload_wallpaper(gradient(), persistent=True)
+    assert fake.wallpaper is None
+
 
 def test_screen_upload_gif_and_static_on_fake_device(tmp_path: Path) -> None:
     fake = FakeScreen(profile="v2-knob", host_pages=True)
@@ -412,10 +458,17 @@ def test_service_page5_upload_and_flash_lock_guard(tmp_path: Path, monkeypatch: 
         assert "neos_media" in names
 
         gif = _save_gif(tmp_path / "svc.gif", count=3, duration_ms=90)
+        events = engine.bus.subscribe()
         res = api.post("/api/screen/page5", {
             "path": str(gif), "fit": "cover", "quality": 82, "speed": 1.0,
             "zoom": 1.5, "cx": 0.25, "cy": 0.75,
         })
+        engine.bus.unsubscribe(events)
+        progress = [ev for ev in events.queue if ev["type"] == "media_upload"]
+        assert progress[-2]["state"] == "uploading" and progress[-2]["percent"] == 99
+        assert "加载" in progress[-2]["message"]
+        assert all(ev["percent"] < 100 for ev in progress[:-1])
+        assert progress[-1]["state"] == "done" and progress[-1]["percent"] == 100
         assert res["ok"] is True and res["mode"] == "animated" and res["frames"] == 3
         assert (res["width"], res["height"]) == (480, 360)
 

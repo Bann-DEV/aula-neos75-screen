@@ -1289,7 +1289,11 @@ class Engine:
 
         def on_progress(sent: int, total: int) -> None:
             nonlocal last_pct
-            pct = 100 if total <= 0 else min(100, int(sent * 100 / total))
+            if sent >= total:
+                publish("uploading", sent=sent, total=total, percent=99,
+                        message="正在等待键盘加载 Page 5，请保持连接…")
+                return
+            pct = min(98, int(sent * 100 / total))
             if pct != last_pct:
                 last_pct = pct
                 publish("uploading", sent=sent, total=total, percent=pct,
@@ -1319,7 +1323,7 @@ class Engine:
                 cx=float(cx),
                 cy=float(cy),
             )
-            publish("done", percent=100, message="已写入键盘 Page 5", result=result)
+            publish("done", percent=100, message="Page 5 传输完成", result=result)
             self.log(f"Page 5 写入完成：{result['mode']} {result['frames']} 帧，{result['bytes']} 字节")
             return {"ok": True, **result}
         except Exception as exc:  # noqa: BLE001

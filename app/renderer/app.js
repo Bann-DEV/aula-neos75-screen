@@ -2399,15 +2399,16 @@ function renderPage5Progress(evt) {
     wrap.classList.remove("hidden");
     fill.style.width = "100%";
     bar.setAttribute("aria-valuenow", "100");
-    txt.textContent = evt.message || "已写入键盘 Page 5";
+    txt.textContent = evt.message || "Page 5 传输完成";
     pctEl.textContent = "100%";
     if (st && evt.result) {
       const r = evt.result;
       const kb = (Number(r.bytes) || 0) / 1024;
       const sizeText = kb >= 1024 ? `${(kb / 1024).toFixed(2)} MB` : `${kb.toFixed(1)} KB`;
-      st.textContent = r.mode === "animated"
-        ? `写入成功：Page 5 动图（${r.frames} 帧 · ${((r.duration_ms || 0) / 1000).toFixed(1)} 秒 · ${r.width}×${r.height} · 画质 ${r.quality} · ${sizeText}${r.clipped ? " · 已截取片段" : ""}）。转动旋钮到原厂 Page 5 即可离线流畅播放。`
-        : `写入成功：Page 5 静图（${r.width}×${r.height} · ${sizeText}）。转动旋钮到原厂 Page 5 即可离线显示。`;
+      const detail = r.mode === "animated"
+        ? `动图（${r.frames} 帧 · ${((r.duration_ms || 0) / 1000).toFixed(1)} 秒 · ${r.width}×${r.height} · 画质 ${r.quality} · ${sizeText}${r.clipped ? " · 已截取片段" : ""}）`
+        : `静图（${r.width}×${r.height} · ${sizeText}）`;
+      st.textContent = `${detail}。请转到 Page 5 查看。若只有此页白屏，请先断电重启键盘，无需重复写入。`;
       st.className = "p5-status ok";
     }
   } else if (evt.state === "error") {
@@ -2479,8 +2480,8 @@ async function submitPage5Upload() {
   renderPage5Progress({ state: "preparing", percent: 0, message: "正在解码并准备写入 Page 5…" });
   try {
     const res = await api("POST", "/api/screen/page5", payload);
-    renderPage5Progress({ state: "done", percent: 100, message: "已写入键盘 Page 5", result: res });
-    toast(res.mode === "animated" ? `已写入 Page 5 动图（${res.frames} 帧）` : "已写入 Page 5 静图");
+    renderPage5Progress({ state: "done", percent: 100, result: res });
+    toast("Page 5 传输完成");
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     renderPage5Progress({ state: "error", error: msg });

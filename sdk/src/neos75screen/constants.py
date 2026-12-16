@@ -238,6 +238,8 @@ HELLO_TIMEOUT_S = 0.5            # no magic within this time -> stock firmware
 ACK_TIMEOUT_S = 1.5
 PERSISTENT_ACK_TIMEOUT_S = 3.0   # external SPI NOR 4 KiB sector erase + program can take longer than RAM
 FRAME_DONE_TIMEOUT_S = 2.0       # v1 flow control
-WALLPAPER_SETTLE_S = 0.4         # Aula Hub waits this long after the last packet
-GIF_SETTLE_S = 3.5               # stock 0x344F0 commits header and restores Page 5 ~3 s after last data
+# Both B0 and FC use the same Page 5 timer (Sep 0x344F0, Nov 0x35354).
+# It selects the media mode and releases the upload lock 3000 ms after the last data.
+WALLPAPER_SETTLE_S = 3.5
+GIF_SETTLE_S = WALLPAPER_SETTLE_S
 READ_POLL_MS = 100
