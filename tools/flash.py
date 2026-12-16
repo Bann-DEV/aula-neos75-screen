@@ -1,4 +1,4 @@
-"""Constrained app-only DFU writer. Imports USB support only for live operations.
+"""Constrained DFU writer, app-only by default. Imports USB support only for live operations.
 
 Use --dry-run during offline development. Live operations require the screen to
 already be in DFU; this tool never opens HID or requests entry into DFU.
@@ -400,9 +400,17 @@ class Session:
                 self.set_address(address)
                 self.ctrl(False, 1, 2, plan.sector(address))
                 self.poll()
+                if plan.kind == 'external_ui' and address == plan.base:
+                    require(self.read(address, SECTOR) == plan.sector(address),
+                            'Readback mismatch on first external UI sector; remain in DFU')
                 print(f'Written 0x{address:05X}', flush=True)
                 if on_progress is not None:
                     on_progress('write', done, total, address)
+            if plan.kind == 'external_ui' and self.gate.plan is not None:
+                # Check the entire external flash transfer before erasing any internal sectors.
+                # The final readback still covers both regions after writing the App.
+                require(self.read(plan.base, len(plan.padded)) == plan.padded,
+                        'Readback mismatch on external UI; remain in DFU')
         if on_progress is not None:
             on_progress('readback', total, total, None)
         has_internal_app = any(getattr(p, 'kind', 'internal_app') == 'internal_app' for p in plans)

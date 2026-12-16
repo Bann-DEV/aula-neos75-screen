@@ -103,6 +103,8 @@ def test_session_blocks_backend_before_any_bad_write():
 @pytest.mark.parametrize('corrupt,flag_set',[(False,True),(True,True),(False,False)])
 def test_complete_dfu_sequence_with_fake_memory(corrupt,flag_set,monkeypatch,tmp_path):
     monkeypatch.setenv("NEOS75_HOME", str(tmp_path))
+    # The reboot marker is mirrored to the default profile even with NEOS75_HOME set.
+    monkeypatch.setattr(flash.dfu_ops, 'default_data_dir', lambda: tmp_path / 'profile')
     class Backend:
         def __init__(self):
             self.memory=bytearray(b'\x55'*0x80000)

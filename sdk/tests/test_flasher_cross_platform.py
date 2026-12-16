@@ -6,6 +6,7 @@ import io
 import json
 import os
 from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 import struct
 import subprocess
@@ -134,6 +135,137 @@ class USB:
             else:
                 pytest.fail(f'unexpected control transfer {(kind, request, value)}')
         return len(buf)
+
+
+class PairedUSB(USB):
+    """Use the real Gate, Session, readback and rollback paths on two independent byte arrays."""
+    def __init__(self, external, fault=None):
+        super().__init__(1)
+        self.external = bytearray(external)
+        self.fault = fault
+        self.erases = []
+
+    def ctrl_transfer(self, handle, kind, request, value, index, buf, timeout):
+        if (kind, request) == (0x21, 1) and buf and value == 0 and buf[0] == 0x41:
+            addr, = struct.unpack_from('<I', buf, 1)
+            self.erases.append(addr)
+            if addr >= flash.EXT_UI_BASE:
+                offset = addr - flash.EXT_UI_BASE
+                assert 0 <= offset <= len(self.external) - flash.SECTOR
+                self.external[offset:offset + flash.SECTOR] = b'\xff' * flash.SECTOR
+                self.state = 5
+                return len(buf)
+        if (kind, request) == (0x21, 1) and value == 2:
+            if self.fault in ('ui', 'reopen') and self.address == flash.EXT_UI_BASE + flash.SECTOR:
+                self.fault = 'disconnected' if self.fault == 'reopen' else None
+                raise OSError('external write failed')
+            if self.fault == 'app' and self.address == flash.BASE:
+                self.fault = None
+                raise OSError('internal write failed')
+            if self.address >= flash.EXT_UI_BASE:
+                offset = self.address - flash.EXT_UI_BASE
+                self.external[offset:offset + len(buf)] = bytes(buf)
+                self.state = 5
+                return len(buf)
+        if self.fault == 'disconnected':
+            self.fault = None
+            raise OSError('handle lost')
+        if (kind, request) == (0xa1, 2) and self.address >= flash.EXT_UI_BASE:
+            offset = self.address - flash.EXT_UI_BASE + (value - 2) * flash.SECTOR
+            buf[:] = array.array('B', self.external[offset:offset + len(buf)])
+            if self.fault == 'readback' and flash.BASE in self.erases:
+                self.fault = None
+                buf[0] ^= 1
+            self.state = 9
+            return len(buf)
+        return super().ctrl_transfer(handle, kind, request, value, index, buf, timeout)
+
+
+@pytest.mark.parametrize('fault', [None, 'ui', 'app', 'readback', 'reopen', 'tamper', 'unknown_tail', 'changed'])
+def test_public_pair_backups_and_rollback(tmp_path, monkeypatch, fault):
+    sha = patch_screen.digest
+
+    def ui(name, body):
+        source = make_patch.ui_pack_by_name(name)
+        header = bytearray(source.banner.encode().ljust(0x90, b'\0'))
+        struct.pack_into('<IIII', header, 0x40, 1, 0, len(header), len(body))
+        header[0x50:0x54] = b'/bin'
+        data = bytes(header) + body
+        return replace(source, payload_bytes=len(data), payload_sha256=sha(data)), data
+
+    new, public = ui('ui_20260615', b'P' * 6200)
+    old, private = ui('ui_20261111', b'B' * 3200)
+    monkeypatch.setattr(make_patch, 'UI_PACKS', (new, old))
+    plan = flash.ExternalUiPlan(public)
+    snapshot = private.ljust(flash.SECTOR, b'\xff') + plan.padded[flash.SECTOR:]
+    usb = PairedUSB(snapshot, fault)
+    boot = bytearray(flash.BASE)
+    boot[0x7f00:0x7f10] = flash.TRIAL_ROW_CLEARED
+    vector = struct.pack('<II', 0x20001000, flash.BASE + 1)
+    app = (vector + b'public').ljust(make_patch.APP_SIZE, b'\xff')
+    stock = (vector + b'november').ljust(make_patch.APP_SIZE, b'\xff')
+    usb.memory[:flash.LIMIT] = bytes(boot) + stock
+    config = bytes(usb.memory[flash.LIMIT:])
+    targets = [replace(t, sha256=sha(stock if t.name == 'beta_20261111_0021' else app))
+               for t in make_patch.TARGETS]
+    monkeypatch.setattr(make_patch, 'TARGETS', targets)
+    dev = device()
+    reopen = Mock(return_value=(usb, dev))
+    monkeypatch.setattr(patch_screen, 'find_dfu_device', reopen)
+    session = flash.Session(usb, dev, allow_ext_ui_read=True)
+    session.validate()
+    if fault == 'unknown_tail':
+        usb.external[-1] = 1
+        with pytest.raises(ValueError, match='未知数据'):
+            patch_screen.snapshot_public_pair(session, tmp_path, app, plan, old)
+        assert not usb.erases
+        session.close()
+        return
+    pair = patch_screen.snapshot_public_pair(session, tmp_path, app, plan, old)
+    session.close()
+    assert pair.snapshot.read_bytes() == snapshot
+    if fault == 'tamper':
+        pair.snapshot.write_bytes(snapshot[:-1] + b'x')
+    if fault == 'changed':
+        usb.external[-1] ^= 1
+
+    def write():
+        return patch_screen.write_image_with_recovery(usb, dev, app[:4096], stock[:4096], bytes(boot),
+                                                       tmp_path, pair=pair)
+
+    if fault in ('tamper', 'changed'):
+        with pytest.raises(ValueError):
+            write()
+        assert not usb.erases
+        return
+    if fault:
+        with pytest.raises(RuntimeError, match='已自动恢复原厂'):
+            write()
+        assert usb.external == snapshot and usb.memory[flash.BASE:flash.LIMIT] == stock
+    else:
+        assert write().reboot_triggered
+        assert usb.external == plan.padded and usb.memory[flash.BASE:flash.LIMIT] == app
+    assert reopen.call_count == int(fault == 'reopen')
+    assert usb.calls.count('manifest') == 1
+    assert usb.memory[flash.LIMIT:] == config
+    assert set(usb.erases) == {*plan.sectors, flash.BASE}
+
+
+@pytest.mark.parametrize('flag', ['--yes', '--force', '--allow-unknown-bootloader', '--allow-unapproved-build',
+                                  '--allow-unregistered-patch', '--gui-json', '--expect-dfu', '--dry-run'])
+@pytest.mark.parametrize('mode', [('--restore-source', 'public-pair'), ('--return-beta-v6', 'pre')])
+def test_public_pair_requires_live_identification_and_confirmation(flag, mode):
+    with pytest.raises(SystemExit) as result:
+        patch_screen.main(['--restore', *mode, flag])
+    assert result.value.code == 2
+
+
+@pytest.mark.parametrize('args', [[], ['--restore', '--restore-source', 'public-pair'],
+                                   ['--restore', '--release-version', '6']])
+def test_return_beta_requires_explicit_unambiguous_restore(args):
+    with pytest.raises(SystemExit) as result:
+        patch_screen.main([*args, '--return-beta-v6', 'pre'])
+    assert result.value.code == 2
 
 
 @pytest.mark.parametrize('initial', [0, 1])

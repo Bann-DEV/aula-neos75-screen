@@ -33,7 +33,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 import errno
 import hashlib
@@ -1615,6 +1615,119 @@ def _public_baseline() -> bytes:
     return stock
 
 
+@dataclass(frozen=True)
+class PublicPair:
+    """Hardware test only. Both directions must cover exactly the same UI sectors."""
+    stock: bytes
+    ui: dfu_flash.ExternalUiPlan
+    original: dfu_flash.ExternalUiPlan
+    snapshot: Path
+
+    def verify(self) -> None:
+        target = make_patch.target_by_name(OFFICIAL_CLOUD_STOCK_TARGET)
+        old = make_patch.ui_pack_by_name('ui_20261111')
+        paired = target.paired_ui_pack()
+        dfu_flash.require(digest(self.stock) == target.sha256 and paired is not None
+                          and self.ui.sha256 == paired.payload_sha256 and self.ui.banner == paired.banner
+                          and self.ui.base == paired.address == old.address
+                          and self.ui.sectors == self.original.sectors
+                          and self.original.banner == old.banner
+                          and digest(self.original.image[:old.payload_bytes]) == old.payload_sha256
+                          and self.snapshot.read_bytes() == self.original.padded,
+                          '公开版或外部资源备份校验失败，未写入。')
+
+
+def _check_november_ui(data: bytes, ui: dfu_flash.ExternalUiPlan, installed: make_patch.UiPack) -> None:
+    """Verify the November UI and every extra byte within the longer 419 erase span."""
+    dfu_flash.require(installed.name == 'ui_20261111' and installed.address == ui.base
+                      and installed.payload_bytes <= len(ui.padded), '未找到配套的 11 月内测版资源。')
+    size = installed.payload_bytes
+    dfu_flash.require(len(data) == len(ui.padded) and digest(data[:size]) == installed.payload_sha256,
+                      '两次读取的屏幕资源不一致，未写入。')
+    # A previous factory installation may have left intact 419 sectors past the shorter November pack.
+    tail = size
+    if digest(data[:size + fw_bundle.DFU_SUFFIX_LEN]) == installed.raw_sha256:
+        tail += fw_bundle.DFU_SUFFIX_LEN
+    # The test keyboard still had a factory DFU trailer beyond the end of the November UI.
+    # Pin the entire leftover (erased padding, unchanged 419 data, trailer and sector padding).
+    # This is only a snapshot fingerprint. Never treat that obsolete suffix as a valid download.
+    factory_tail_sha = '91bb5b8d307fc1b0566fd5d94098fce52f52a424a6a27369a8252cb26b10dbbf'
+    boundary = tail + (-tail % dfu_flash.SECTOR)
+    known_tail = data[tail:boundary] == b'\xff' * (boundary - tail) and all(
+        data[i:i + dfu_flash.SECTOR] in (b'\xff' * dfu_flash.SECTOR, ui.padded[i:i + dfu_flash.SECTOR])
+        for i in range(boundary, len(data), dfu_flash.SECTOR)
+    )
+    dfu_flash.require(known_tail or digest(data[tail:]) == factory_tail_sha,
+                      '屏幕资源尾部存在未知数据，未写入。')
+
+
+def _save_ui_snapshot(directory: Path, data: bytes) -> Path:
+    path = directory / 'external_ui_70080000.bin'
+    with path.open('xb') as out:
+        out.write(data)
+        out.flush()
+        os.fsync(out.fileno())
+    path.with_suffix('.sha256').write_text(digest(data) + '\n', encoding='ascii')
+    return path
+
+
+def snapshot_public_pair(session, directory: Path, stock: bytes, ui: dfu_flash.ExternalUiPlan,
+                         installed: make_patch.UiPack) -> PublicPair:
+    """Save all bytes about to be erased, including the old pack's padding and the longer 419 tail."""
+    data = session.read(ui.base, len(ui.padded))
+    _check_november_ui(data, ui, installed)
+    path = _save_ui_snapshot(directory, data)
+    pair = PublicPair(stock, ui, dfu_flash.ExternalUiPlan(data), path)
+    pair.verify()
+    return pair
+
+
+@dataclass(frozen=True)
+class BetaV6Pair:
+    """Return a public test device to its own verified November V6 snapshot in one flash."""
+    image: bytes
+    ui: dfu_flash.ExternalUiPlan
+    original: dfu_flash.ExternalUiPlan
+    snapshot: Path
+
+    def verify(self) -> None:
+        target, stock, state = make_patch.unpatch_to_stock(self.image.ljust(make_patch.APP_SIZE, b'\xff'))
+        dfu_flash.require(target.name == 'beta_20261111_0021' and state == 'patched'
+                          and digest(self.image) == make_patch.approved_sha(target, stock, version=6),
+                          '内测版 V6 发布摘要不匹配，未写入。')
+        public = make_patch.target_by_name(OFFICIAL_CLOUD_STOCK_TARGET).paired_ui_pack()
+        dfu_flash.require(self.original.sha256 == public.payload_sha256
+                          and self.original.padded == self.snapshot.read_bytes()
+                          and self.original.sectors == self.ui.sectors,
+                          '公开版资源回滚快照不匹配，未写入。')
+        _check_november_ui(self.ui.image, self.original, target.paired_ui_pack())
+
+
+def _load_beta_v6(directory: Path, backup: Path, public_ui: dfu_flash.ExternalUiPlan,
+                  *, boot=None, serial=None, config=None) -> tuple[bytes, bytes]:
+    """Regenerate the release from verified stock. Never flash an arbitrary snapshot."""
+    target, saved_boot, stock, saved_config = verify_backup_dir(
+        backup, expected_bootloader=boot, expected_serial=serial, require_manifest=True,
+        expected_config_sha=digest(config) if config is not None else None)
+    dfu_flash.require(target.name == 'beta_20261111_0021', '请选择此屏幕的 11 月内测原版备份。')
+    if boot is not None:
+        meta = json.loads((backup / 'backup_meta.json').read_text('utf-8'))
+        dfu_flash.require(meta.get('device_serial') == (serial or '') and boot == saved_boot and config == saved_config,
+                          '当前屏幕序列号、引导程序或配置与内测备份不一致，未写入。')
+    verify_bootloader_sanity(saved_boot, target)
+    with tempfile.TemporaryDirectory() as outdir:
+        image, _ = _build_release(stock, target, Path(outdir), use_prebuilt=True, allow_unapproved=False, version=6)
+    for (name, _), expected in zip(BACKUP_FILES, (saved_boot, image.ljust(make_patch.APP_SIZE, b'\xff'), saved_config)):
+        dfu_flash.require((directory / name).read_bytes() == expected,
+                          f'内测版快照 {name} 与原机备份或正式 V6 不符，未写入。')
+    path = directory / 'external_ui_70080000.bin'
+    data = path.read_bytes()
+    dfu_flash.require(digest(data) == path.with_suffix('.sha256').read_text('ascii').strip(),
+                      '内测版资源快照摘要不一致，未写入。')
+    _check_november_ui(data, public_ui, target.paired_ui_pack())
+    return image, data
+
+
 def _paired_local_stock(directory: Path, target: make_patch.Target, boot: bytes,
                         serial: str | None) -> tuple[Path, bytes]:
     """A damaged private build needs one unambiguous verified original for this device."""
@@ -2200,8 +2313,8 @@ def _write_session(backend, dev, plan, *, extra_plans=()):
 
 def write_image_with_recovery(backend, dev, image: bytes, stock_backup: bytes,
                               ref_bootloader: bytes, backup_dir: Path | None,
-                              *, extra_plans=()) -> FlashOutcome:  # noqa: ANN001
-    """Flash `image` (and optional validated `extra_plans`, e.g. ExternalUiPlan) using `flash.Session`;
+                              *, pair: PublicPair | BetaV6Pair | None = None) -> FlashOutcome:  # noqa: ANN001
+    """Flash `image` (and optionally its verified UI) using `flash.Session`;
     auto-restore `stock_backup` ONLY if an erase was actually attempted AND readback was not yet verified.
 
     Rollback first tries the SAME already-open USB session; if it must reopen, it requires matching
@@ -2209,7 +2322,17 @@ def write_image_with_recovery(backend, dev, image: bytes, stock_backup: bytes,
     """
     dev_ident = _dfu_identity(dev)
     plan = dfu_flash.Plan(image)
-    session = _write_session(backend, dev, plan, extra_plans=extra_plans)
+    restore_plan = dfu_flash.Plan(stock_backup)
+    if pair is not None:
+        pair.verify()
+        reverse = isinstance(pair, BetaV6Pair)
+        prior = make_patch.target_by_name(OFFICIAL_CLOUD_STOCK_TARGET if reverse else 'beta_20261111_0021')
+        expected = pair.image.ljust(make_patch.APP_SIZE, b'\xff') if reverse else pair.stock
+        dfu_flash.require(plan.padded.ljust(make_patch.APP_SIZE, b'\xff') == expected
+                          and digest(restore_plan.padded.ljust(make_patch.APP_SIZE, b'\xff')) in prior.stock_shas
+                          and restore_plan.sectors == plan.sectors, '两套屏幕固件与回滚范围不匹配，未写入。')
+    rollback_ui = (pair.original,) if pair else ()
+    session = _write_session(backend, dev, plan, extra_plans=(pair.ui,) if pair else ())
     outcome = FlashOutcome()
     session_closed = False
     def _on_flash_progress(stage: str, idx: int, total: int, addr: int | None) -> None:
@@ -2225,6 +2348,10 @@ def write_image_with_recovery(backend, dev, image: bytes, stock_backup: bytes,
     try:
         session.validate()
         session.idle()
+        if pair:
+            dfu_flash.verify_bootloader_compatible(session.read(0, dfu_flash.BASE), ref_bootloader)
+            dfu_flash.require(session.read(pair.original.base, len(pair.original.padded)) == pair.original.padded,
+                              '写入前屏幕资源已变化，未写入。')
         if _GUI is not None:
             session.write(on_progress=_on_flash_progress)
         else:
@@ -2267,12 +2394,11 @@ def write_image_with_recovery(backend, dev, image: bytes, stock_backup: bytes,
 
         print(f'\n  !!! 写入或回读校验失败（已触发擦除）：{exc}', flush=True)
         print('  正在尝试向同一台 DFU 设备写入已核验的原厂固件…', flush=True)
-        restore_plan = dfu_flash.Plan(stock_backup)
         restored = False
 
         # Step A: Prefer reusing the SAME already-open session handle without re-enumerating.
         try:
-            session.gate = dfu_flash.Gate(restore_plan)
+            session.gate = dfu_flash.Gate(restore_plan, extra_plans=rollback_ui)
             session.gate.descriptors_ok = True
             session.idle()
             cur_boot = session.read(0, dfu_flash.BASE)
@@ -2304,7 +2430,7 @@ def write_image_with_recovery(backend, dev, image: bytes, stock_backup: bytes,
                     if d2 is None:
                         raise RuntimeError('未检测到 DFU 设备')
                     _check_dfu_identity(dev_ident, _dfu_identity(d2))
-                    rs = _write_session(b2, d2, restore_plan)
+                    rs = _write_session(b2, d2, restore_plan, extra_plans=rollback_ui)
                     try:
                         rs.validate()
                         rs.idle()
@@ -2326,6 +2452,9 @@ def write_image_with_recovery(backend, dev, image: bytes, stock_backup: bytes,
                     finally:
                         rs.close()
                 except Exception as rec_exc:  # noqa: BLE001
+                    if pair:
+                        raise RuntimeError(f'双区回滚未完成，请保持连接，禁止单独恢复 App。'
+                                           f'原厂备份 {backup_dir}，资源快照 {pair.snapshot}。') from rec_exc
                     if backup_dir is None:
                         raise RuntimeError('官方基准恢复未完成，请保持连接，检查升级接口后再恢复官方基准。') from rec_exc
                     print(
@@ -2767,8 +2896,10 @@ def main(argv: list[str] | None = None) -> int:
     global _GUI
     ap = argparse.ArgumentParser(description=f'AULA Neos75 屏幕固件安全刷写工具，默认安装 V{LATEST_PATCH_VERSION} 双通道 HID 正式版')
     ap.add_argument('--restore', action='store_true', help='从已校验的备份或设备闪存无损恢复原厂屏幕固件')
-    ap.add_argument('--restore-source', choices=('auto', 'backup', 'unpatch', 'baseline'), default='auto',
-                    help='恢复来源：自动、本机备份、闪存重建或与屏幕资源匹配的官方基准')
+    ap.add_argument('--return-beta-v6', type=Path, metavar='PRE',
+                    help='真机测试后配合 --restore 和内测原厂 --backup，从原机双区快照恢复内测版 V6')
+    ap.add_argument('--restore-source', choices=('auto', 'backup', 'unpatch', 'baseline', 'public-pair'), default='auto',
+                    help='恢复来源：自动、本机备份、闪存重建、同代官方基准，或真机测试专用的 420+419 双区切换')
     ep0 = ap.add_mutually_exclusive_group()
     ep0.add_argument('--ep0-bench', action='store_const', const='ep0', dest='ep0_variant',
                      help='实验性 HID EP0 Output 测速固件，测速成功后才可确认试运行')
@@ -2801,7 +2932,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--allow-unknown-bootloader', action='store_true',
                     help='（仅开发者）允许未知稳定指纹的新批次 Bootloader')
     args = ap.parse_args(argv)
-    baseline = args.restore_source == 'baseline'
+    public_pair = args.restore_source == 'public-pair'
+    beta_snapshot = args.return_beta_v6
+    if beta_snapshot and (not args.restore or args.restore_source != 'auto'):
+        ap.error('--return-beta-v6 仅能与 --restore 配合使用，不可指定其他恢复来源。')
+    switching = public_pair or beta_snapshot is not None
+    if switching and (args.gui_json or args.expect_dfu or args.dry_run):
+        ap.error('双区切换仅支持从正常运行的屏幕发起的交互式真机测试。')
+    baseline = args.restore_source == 'baseline' or switching
     if baseline and (args.probe_json or args.yes or args.force or args.allow_unknown_bootloader
                      or args.allow_unapproved_build or args.allow_unregistered_patch):
         ap.error('官方基准恢复必须核对设备并确认写入，不能与跳过确认、强制覆盖或开发选项组合。')
@@ -2861,6 +2999,12 @@ def main(argv: list[str] | None = None) -> int:
                 print(f'  {label} 版会在 HID 报告描述符中新增 {feature_bytes} 字节的 Feature 报告。', flush=True)
         elif manual:
             print(f'  已指定 V{release_version} {release_label}，保持当前官方底包及原有 DFU 后缀状态。', flush=True)
+        elif public_pair:
+            print('  真机测试：将 11 月内测版屏幕程序和外部资源一起切换至官方公开版 420 + 419。', flush=True)
+        elif beta_snapshot:
+            print('  真机测试：恢复原机 11 月内测底包的正式 V6 及配套外部资源。', flush=True)
+            public_ui, _ = resolve_external_ui_plan(make_patch.target_by_name(OFFICIAL_CLOUD_STOCK_TARGET))
+            beta_image, beta_ui = _load_beta_v6(beta_snapshot, args.backup, public_ui)
         elif baseline:
             print('  恢复官方基准。只写屏幕 App 区，保留引导程序、配置及外部资源。', flush=True)
         elif not args.restore:
@@ -2930,6 +3074,9 @@ def main(argv: list[str] | None = None) -> int:
             _checkpoint('probe', dfu_present=dfu_dev is not None or dfu_problem is not None)
             hid_was_realtime = False
             public_stock = None
+            pair = None
+            if switching and (dfu_dev is not None or dfu_problem is not None):
+                raise RuntimeError('切换双区前必须先核对正常启动的屏幕，未写入。')
             hid_info: dict | None = None
             hid_stock_info: dict | None = None
             if dfu_dev is None and dfu_problem is None:
@@ -2962,7 +3109,17 @@ def main(argv: list[str] | None = None) -> int:
                     resume_allowed = prior_runner == 'running'
                     dfu_flash.require(hid_info.get('model') == SCREEN_MODEL, '屏幕型号与官方基准不匹配，未写入。')
                     current = _target_for_build(hid_info['build'])
-                    if _baseline_target(current.paired_ui_pack()).name == OFFICIAL_CLOUD_STOCK_TARGET:
+                    if public_pair:
+                        dfu_flash.require(current.name == 'beta_20261111_0021',
+                                          '双区切换仅支持已适配的 11 月内测版，未写入。')
+                        public_stock = _public_baseline()
+                        public_ui, _ = resolve_external_ui_plan(make_patch.target_by_name(OFFICIAL_CLOUD_STOCK_TARGET))
+                        dfu_flash.require(public_ui is not None, '缺少配套的公开版资源，未写入。')
+                    elif beta_snapshot:
+                        dfu_flash.require(current.name == OFFICIAL_CLOUD_STOCK_TARGET and _supported_release(hid_info)
+                                          and hid_info['patch_version'] == 6, '需从公开版 420 的正式 V6 切回，未写入。')
+                        public_stock = _public_baseline()
+                    elif _baseline_target(current.paired_ui_pack()).name == OFFICIAL_CLOUD_STOCK_TARGET:
                         public_stock = _public_baseline()
                     _check_cancelled()
                     resume_allowed = False
@@ -3017,6 +3174,26 @@ def main(argv: list[str] | None = None) -> int:
                     _emit_progress('backup', 65, '正在核对屏幕资源和官方基准…')
                     paired_ui = read_baseline_ui(ro_session)
                     _checkpoint('baseline_ui', target=paired_ui.name, sha256=paired_ui.payload_sha256)
+                    if switching:
+                        source, original, state = make_patch.unpatch_to_stock(device_app)
+                        dfu_flash.require(source == current and source.paired_ui_pack() == paired_ui
+                                          and ((state == 'stock' and not hid_was_realtime)
+                                               or (state == 'patched' and hid_was_realtime
+                                                   and _is_verified_patch_of(device_app, original, source))),
+                                          '固件、补丁或资源与屏幕应答不符，未写入。')
+                        dfu_flash.require(bootloader[dfu_flash.TRIAL_ROW_OFF:][:dfu_flash.TRIAL_ROW_LEN]
+                                          == dfu_flash.TRIAL_ROW_CLEARED, '试运行标志未清除，未写入。')
+                        if beta_snapshot:
+                            dfu_flash.require(original == public_stock and
+                                              digest(device_app.rstrip(b'\xff')) == make_patch.approved_sha(
+                                                  current, original, version=6), '公开版原机校验未通过，未写入。')
+                            data = ro_session.read(public_ui.base, len(public_ui.padded))
+                            dfu_flash.require(data == public_ui.padded, '当前屏幕资源与 419 不一致，未写入。')
+                            pair = BetaV6Pair(beta_image, dfu_flash.ExternalUiPlan(beta_ui), public_ui,
+                                              _save_ui_snapshot(run_dir / 'pre', data))
+                            pair.verify()
+                        else:
+                            pair = snapshot_public_pair(ro_session, run_dir / 'pre', public_stock, public_ui, paired_ui)
             finally:
                 ro_session.close()
             print(f'  本次刷前只读快照已保存到：{run_dir / "pre"}', flush=True)
@@ -3026,6 +3203,38 @@ def main(argv: list[str] | None = None) -> int:
                     restore = _baseline_plan(device_app, paired_ui, public=public_stock,
                                              hid_build=hid_info['build'] if hid_info else None,
                                              backup_dir=args.backup, boot=bootloader, config=config, serial=dev_serial)
+                    if beta_snapshot:
+                        dfu_flash.require(restore.backup_dir and restore.stock_app == original,
+                                          '缺少可回滚的公开版原厂备份，未写入。')
+                        target = make_patch.target_by_name('beta_20261111_0021')
+                        print(f'  已核验 {target.build_string} + V6，SHA-256={digest(pair.image)}', flush=True)
+                        print(f'  公开版回滚备份 {restore.backup_dir}，外部资源 {pair.snapshot}', flush=True)
+                        if not confirm_before_write('确认写回原机 11 月内测版 V6 和配套 UI？保留配置和壁纸。', False):
+                            print('  已取消，未擦写设备。请保持供电等待屏幕启动。', flush=True)
+                            return 0
+                        step(4, total_steps, '写入内测版 V6 和配套 UI 并全量回读校验')
+                        dfu_flash.require(_load_beta_v6(beta_snapshot, args.backup, public_ui, boot=bootloader,
+                                                       serial=dev_serial, config=config) == (pair.image, pair.ui.image),
+                                          '原机备份已变化，未写入。')
+                        rollback = _verify_baseline_rollback(restore, run_dir / 'pre', device_app, config, dev_serial,
+                                                             dfu_flash.Plan(pair.image).padded)
+                        verify_confirmed_dfu_device(dev_identity)
+                        try:
+                            write_image_with_recovery(backend, dev, pair.image, rollback, bootloader,
+                                                      restore.backup_dir, pair=pair)
+                        finally:
+                            reboot_silence_until = time.monotonic() + BOOT_WAIT_S
+                        step(5, total_steps, '等待重启并验收内测版 V6')
+                        info = wait_and_verify_boot(reboot_silence_until, True, args.backup, min_patch_version=6)
+                        dfu_flash.require(info['model'] == SCREEN_MODEL, '重启后的屏幕型号不一致。')
+                        verify_release_boot(target.build_string, 6, first=info)
+                        return finish_release('patch', info, f'{target.build_string} + V6 启动核验通过。')
+                    if pair:
+                        target = make_patch.target_by_name(OFFICIAL_CLOUD_STOCK_TARGET)
+                        dfu_flash.require(restore.backup_dir and restore.stock_app == original,
+                                          '缺少可回滚的内测原厂备份，未写入。')
+                        restore = replace(restore, target=target, stock_app=pair.stock, source_kind='public-pair',
+                                          source_label='狼蛛公开版 420 + 419', build_string=target.build_string)
                 else:
                     restore = resolve_restore_source(
                         device_app, bootloader, args.backup, source_mode=args.restore_source,
@@ -3082,6 +3291,11 @@ def main(argv: list[str] | None = None) -> int:
                 prompt = (f'确认将屏幕重置到{restore.source_label}（{build_label_str}）？'
                           '将移除补丁，只写 App 区，不改屏幕资源和配置。'
                           if baseline else tail_note + '确认将已校验的原厂备份写回屏幕 App 区（不动 Bootloader 与 Config）？')
+                if pair:
+                    print(f'  外部资源备份 {pair.snapshot}，SHA-256={pair.original.sha256}', flush=True)
+                    prompt = (f'确认将 11 月内测版降级至公开版原厂 420，并改写外部 UI 419 '
+                              f'（{len(pair.ui.sectors)} 扇区，SHA-256={pair.ui.sha256}）？'
+                              '移除补丁，保留配置和壁纸。断电可能需要手动恢复。')
                 if not confirm_before_write(
                     prompt,
                     args.yes,
@@ -3110,7 +3324,8 @@ def main(argv: list[str] | None = None) -> int:
                     rollback = image = _build_restore_image(stock_app, device_app, target)
                 try:
                     verify_confirmed_dfu_device(dev_identity)
-                    outcome = write_image_with_recovery(backend, dev, image, rollback, ref_boot, restore.backup_dir)
+                    outcome = write_image_with_recovery(backend, dev, image, rollback, ref_boot, restore.backup_dir,
+                                                        pair=pair)
                     _checkpoint('readback_verified', target=target_label, sectors=len(plan.sectors),
                                 sha256=confirmed_stock_sha)
                     if outcome.reboot_triggered:
