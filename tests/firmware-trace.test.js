@@ -7,7 +7,7 @@ const path = require("node:path");
 const os = require("node:os");
 const test = require("node:test");
 const { createFlasher } = require("../app/main/flasher");
-const { createFirmwareHistory, firmwareReport } = require("../app/main/firmware-trace");
+const { createFirmwareHistory, firmwareReport, firmwareActivity } = require("../app/main/firmware-trace");
 
 function client(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "neos-trace-"));
@@ -220,5 +220,61 @@ test("history survives app restarts and strips private strings and malformed rec
   assert.equal(report.timeline.at(-1).code, "DISPLAY_UNVERIFIED");
   assert.equal(report.current.display_trace.first_error.stage, "EP0 Feature 1/5");
   assert.ok(!JSON.stringify(report).includes("private-"));
+  const [job, session] = firmwareActivity(report.timeline);
+  assert.equal(job.phase, "trial");
+  assert.equal(job.checkpoint, "backup_checked");
+  assert.equal(job.code, "DISPLAY_UNVERIFIED");
+  assert.equal(job.version, 5);
+  assert.equal(session.stage, "EP0 Feature 1/5");
+  assert.equal(session.winerror, 1167);
   assert.ok(!fs.readFileSync(path.join(dir, "firmware-history.jsonl"), "utf8").includes("private-"));
+});
+
+test("one error per connection stays separate from a concurrent verification", t => {
+  const { dir, jobs, flasher } = client(t);
+  const build = "V1.0.3 Sep  6 2026 20:47:09";
+  const session_id = "a".repeat(16);
+  const trace = { confirmed: 0, first_error: { stage: "EP0 Feature 1/10", winerror: 31, message: "private-device" } };
+  fs.writeFileSync(path.join(dir, "screen-history.jsonl"), [
+    { at_ms: 1, session_id, event: "connected", version: 6, dual_active: true, dual_serialized: true, build },
+    { at_ms: 2, session_id, event: "transfer_error", trace },
+    { at_ms: 3, session_id, event: "lost", trace, winerror: 1167 },
+  ].map(row => JSON.stringify(row)).join("\n"));
+  flasher.startFirmwareJob({ mode: "verify" });
+  const { event, proc } = jobs[0];
+  event({ type: "step", step: 3, total: 4 });
+  event({ type: "checkpoint", phase: "startup_checked", version: 5, build });
+  event({ type: "step", step: 4, total: 4 });
+  event({ type: "error", message: "private-path [WinError 1167] private-device", code: "DISPLAY_UNVERIFIED" });
+  proc.emit("close", 1);
+  const rows = firmwareActivity(firmwareReport(fs, path, dir, "1", "win32", null).timeline);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].id, flasher.flasherState.lastResult.historyId);
+  assert.equal(rows[0].version, 5);
+  assert.equal(rows[0].winerror, 1167);
+  assert.equal(rows[1].winerror, 31);
+  assert.equal(rows[1].disconnectError, 1167);
+  assert.equal(rows[1].version, 6);
+  assert.equal(rows[1].serialized, true);
+  assert.doesNotMatch(JSON.stringify(rows), /private-|aaaaaaaaaaaaaaaa/);
+});
+
+test("loss before a transfer is still visible but normal closes are not incidents", () => {
+  const rows = firmwareActivity([
+    { source: "service", event: "lost", at_ms: 1, winerror: 1167 },
+    { source: "service", event: "closed", at_ms: 2 },
+  ]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].lost, true);
+  assert.equal(rows[0].winerror, 1167);
+});
+
+test("history is bounded, newest first, and a final progress event cannot imply success", () => {
+  const rows = firmwareActivity(Array.from({ length: 60 }, (_, i) => ({
+    source: "firmware", job: i + 1, at_ms: i + 1, event: "progress", phase: "flash", percent: 100,
+  })));
+  assert.equal(rows.length, 50);
+  assert.equal(rows[0].outcome, "unknown");
+  assert.equal(rows[0].at_ms, 60);
+  assert.equal(rows.at(-1).at_ms, 11);
 });

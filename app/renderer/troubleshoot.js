@@ -77,7 +77,8 @@ function getFirmwareUpgradeInfo(status, probe, info) {
   if (!Number.isInteger(currentVersion) || currentVersion <= 0 || currentVersion > target.latestVersion) return null;
   const currentFlags = Number.isInteger(caps.flags) && caps.flags >= 0 ? caps.flags : null;
   const currentFlags2 = Number.isInteger(caps.flags2) && caps.flags2 >= 0 ? caps.flags2 : null;
-  const details = { ...target, currentVersion, currentFlags, currentFlags2, build: d.build ? String(d.build) : null };
+  const base = firmwareBaseUpdate(d.build, probe);
+  const details = { ...target, currentVersion, currentFlags, currentFlags2, build: d.build ? String(d.build) : null, ...base };
   if (currentVersion < target.latestVersion) return { ...details, reason: "version" };
   // Mirror the flasher's exact extension mask for this release. A host-side
   // fallback to single HID does not mean the firmware needs another flash.
@@ -85,16 +86,15 @@ function getFirmwareUpgradeInfo(status, probe, info) {
       || (target.latestFlags2 && currentFlags2 !== target.latestFlags2)) {
     return { ...details, reason: "flags" };
   }
-  const up = probe && probe.upgrade_target;
-  if (up && up.build_string && d.build && String(d.build).trim() !== String(up.build_string).trim()) {
-    return {
-      ...details,
-      reason: "base",
-      targetBuild: String(up.build_string),
-      targetLabel: up.label || up.name || null,
-    };
-  }
-  return null;
+  return base ? { ...details, reason: "base" } : null;
+}
+
+// The GUI may preview only the official target enabled by this flasher.
+function firmwareBaseUpdate(build, probe) {
+  const up = probe?.upgrade_target;
+  const normalize = value => String(value || "").trim().replace(/\s+/g, " ");
+  if (!normalize(build) || !normalize(up?.build_string) || normalize(build) === normalize(up.build_string)) return null;
+  return { targetBuild: String(up.build_string), targetLabel: up.label || null };
 }
 
 /**
@@ -293,7 +293,7 @@ function diagnoseScreenIssue(status) {
       steps: [
         "优先检查电脑右下角系统托盘，彻底退出官方 Aula Hub 或其他会访问键盘屏幕的程序。",
         "在「屏幕固件」中点击「验证显示」，等待自动重连并验证当前画面。",
-        "若仍失败，在同一页面点击「导出诊断记录」。",
+        "若仍失败，展开「更新与诊断记录」，复制异常摘要或导出诊断记录。",
       ],
       faqId: "aula-hub",
       rawError,
@@ -442,7 +442,7 @@ const FAQ_ITEMS = [
     points: [
       "只擦写 App 区（0x08000–0x7EFFF），绝不触碰 Bootloader 与 Config 配置扇区；写入前会核验官方原厂固件 SHA-256，遇到未适配的新版本会只读备份后安全中止，绝不盲刷。",
       "首次刷写会自动在 ~/Tools/aula_neos75_backup 保存完整原厂备份，并在写入后逐字节回读校验。",
-      "在「屏幕固件」的「高级选项与恢复原厂」中可选择「恢复原厂」。换电脑或缺少本机备份时，软件会从键盘读取原厂固件并校验后还原。",
+      "在「屏幕固件」的「版本选择与恢复」中可选择「恢复原厂」。换电脑或缺少本机备份时，软件会从键盘读取原厂固件并校验后还原。",
     ],
     actions: [
       { label: "前往屏幕固件 →", view: "firmware" },
@@ -459,7 +459,7 @@ const FAQ_ITEMS = [
       "写入期间请保持连接。若写入结束后仍处于升级模式，点「验证显示」等待自动重连，无需重复刷写。",
       "Windows 下可在白屏时打开设备管理器，查看新增设备的「属性 → 详细信息 → 硬件 ID」。屏幕升级接口为 VID_5542&PID_1000，代码 28 表示缺少驱动。",
       "向导提示缺驱动时打开 Zadig，只给 5542 1000 安装 WinUSB。找不到就取消，切勿改动键盘或正常屏幕接口 5542 0001。",
-      "若仍超时，请在「屏幕固件」中选择「导出诊断记录」，反馈时附上记录和白屏期间的设备状态。",
+      "若仍超时，请在「屏幕固件」中展开「更新与诊断记录」，导出诊断记录并附上白屏期间的设备状态。",
     ],
     actions: [
       { label: "前往屏幕固件 →", view: "firmware" },

@@ -13,10 +13,10 @@ function fields(value) {
     "winerror", "sectors", "percent", "elapsed_ms", "overflow_count", "flips", "ring_peak", "tx_peak"]) {
     if (Number.isFinite(value[k])) result[k] = value[k];
   }
-  for (const k of ["force", "dual_active", "cache", "display_verified", "trial_pending", "dfu_present", "realtime"]) {
+  for (const k of ["force", "dual_active", "dual_serialized", "cache", "display_verified", "baseline_verified", "trial_pending", "dfu_present", "realtime"]) {
     if (typeof value[k] === "boolean") result[k] = value[k];
   }
-  for (const k of ["event", "mode", "phase", "channel", "kind", "code", "state", "error_code", "target"]) {
+  for (const k of ["event", "mode", "phase", "channel", "kind", "code", "state", "error_code", "target", "restoreSource"]) {
     if (typeof value[k] === "string" && /^[a-zA-Z0-9_-]{1,48}$/.test(value[k])) result[k] = value[k];
   }
   if (typeof value.stage === "string" && /^[A-Za-z0-9 _./-]{1,64}$/.test(value.stage)) result.stage = value.stage;
@@ -61,8 +61,13 @@ function createFirmwareHistory(fs, path, dataDir) {
       if (bucket === lastProgress) return;
       lastProgress = bucket;
     }
+    /** @type {Record<string, any>} */
     const item = { ...fields(evt.info), ...fields(evt.details), ...fields(evt.display), ...fields(evt),
       event: evt.type, at_ms: Date.now(), job };
+    if (evt.type === "error" && item.winerror == null) {
+      const match = /\bWinError (\d{1,6})\b/.exec(evt.message || "");
+      if (match) item.winerror = Number(match[1]);
+    }
     try {
       const dir = dataDir();
       const file = path.join(dir, FILE);
@@ -73,6 +78,7 @@ function createFirmwareHistory(fs, path, dataDir) {
       }
       fs.appendFileSync(file, JSON.stringify(item) + "\n", "utf8");
     } catch { /* A full or read-only disk cannot interrupt a firmware operation. */ }
+    return job;
   }
   return { record };
 }
@@ -88,4 +94,63 @@ function firmwareReport(fs, path, dir, appVersion, platform, device) {
       ...screen.map(row => ({ ...row, source: "service" }))].sort((a, b) => a.at_ms - b.at_ms) };
 }
 
-module.exports = { createFirmwareHistory, firmwareReport };
+// Summarize only the allow-listed trace. Never infer a successful write from
+// progress, or associate an unrelated HID disconnect with a firmware job.
+function firmwareActivity(timeline) {
+  const jobs = new Map(), sessions = new Map();
+  for (const row of timeline) {
+    if (row.source === "service") {
+      const id = row.session_id || row.at_ms;
+      if (row.event === "connected") sessions.set(id, { build: row.build, version: row.version,
+        dual: row.dual_active, serialized: row.dual_serialized });
+      const session = sessions.get(id) || {};
+      const error = row.trace?.first_error || (row.event === "lost" ? row : null);
+      if (error && !session.at_ms) {
+        Object.assign(session, { at_ms: row.at_ms, mode: "screen", outcome: "error",
+          phase: "display", stage: error.stage, code: error.kind || row.error_code, winerror: error.winerror,
+          confirmed: row.trace?.confirmed, dual_confirmed: row.trace?.dual_confirmed });
+        sessions.set(id, session);
+      }
+      if (session.at_ms && row.event === "lost") {
+        session.lost = true;
+        if (row.winerror !== session.winerror) session.disconnectError = row.winerror;
+      }
+      continue;
+    }
+    if (!row.job) continue;
+    const job = jobs.get(row.job) || { id: row.job, outcome: "unknown" };
+    job.at_ms = row.at_ms;
+    if (row.event === "started") {
+      job.mode = row.mode;
+      job.version = row.targetVersion;
+      job.baseline = row.restoreSource === "baseline";
+      job.force = row.force;
+    }
+    if (row.build) job.build = row.build;
+    if (row.event === "step") {
+      job.step = row.step;
+      job.phase = undefined;
+    }
+    if (row.event === "progress") job.phase = row.phase;
+    if (row.event === "checkpoint") {
+      job.checkpoint = row.phase;
+      if (job.mode === "verify" && row.version) job.version = row.version;
+    }
+    if (row.event === "error" || row.event === "done") {
+      job.code = row.code;
+      job.winerror = row.winerror;
+      job.version ??= row.patch_version;
+      job.confirmed = row.confirmed;
+      job.dual_confirmed = row.dual_confirmed;
+      job.outcome = row.event === "error" ? "error"
+        : ["cancelled", "awaiting_boot", "already_stock"].includes(row.mode) ? row.mode
+        : ["patch", "already_latest", "verify"].includes(row.mode) && row.display_verified !== true ? "unverified"
+        : row.display_verified ? "verified" : row.mode === "restore" ? "done" : "unknown";
+    }
+    jobs.set(row.job, job);
+  }
+  return [...jobs.values(), ...sessions.values()].filter(item => item.at_ms)
+    .sort((a, b) => b.at_ms - a.at_ms).slice(0, 50);
+}
+
+module.exports = { createFirmwareHistory, firmwareReport, firmwareActivity };

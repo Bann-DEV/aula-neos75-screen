@@ -174,6 +174,7 @@ interface FlasherPrompt {
 }
 
 interface FlasherEvent {
+  historyId?: number;
   type: "started" | "step" | "progress" | "prompt" | "log" | "done" | "error" | string;
   code?: string | null;
   mode?: "patch" | "restore" | "verify" | "already_latest" | "already_stock" | "cancelled" | string;
@@ -254,6 +255,12 @@ interface FirmwareUpgradeTargetInfo {
 }
 
 interface FirmwareProbe {
+  activity?: Array<{
+    id?: number; at_ms: number; mode?: string; outcome: string; version?: number; build?: string;
+    baseline?: boolean; force?: boolean; step?: number; phase?: string; checkpoint?: string;
+    dual?: boolean; serialized?: boolean; lost?: boolean; disconnectError?: number;
+    stage?: string; code?: string; winerror?: number; confirmed?: number; dual_confirmed?: number;
+  }>;
   supported: boolean;
   supports_backup_free_restore?: boolean;
   supports_baseline_restore?: boolean;
@@ -364,6 +371,7 @@ interface NeosBridge {
   onUpdateProgress: (cb: (prog: UpdateProgress) => void) => void;
   onOpenUpdateView: (cb: () => void) => void;
   firmwareStatus: () => Promise<FirmwareProbe>;
+  firmwareActivity: () => Promise<NonNullable<FirmwareProbe["activity"]>>;
   exportFirmwareTrace: () => Promise<ActionResult & { canceled?: boolean }>;
   firmwareStart: (opts: FirmwareStartOptions) => Promise<ActionResult>;
   firmwareReply: (id: string, action: string) => Promise<ActionResult>;

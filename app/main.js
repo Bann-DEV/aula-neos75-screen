@@ -13,7 +13,7 @@ const { pathToFileURL } = require("url");
 const { spawn, execFile, execFileSync } = require("child_process");
 const { startRenderBridge } = require(path.join(__dirname, "main", "render"));
 const { createFlasher, LATEST_PATCH_VERSION, LATEST_FLAGS, LATEST_FLAGS2 } = require(path.join(__dirname, "main", "flasher"));
-const { firmwareReport } = require(path.join(__dirname, "main", "firmware-trace"));
+const { firmwareReport, firmwareActivity } = require(path.join(__dirname, "main", "firmware-trace"));
 const { createUpdater, isPrereleaseVersion, resolveUpdateChannel, resolveUpdateSource } = require(path.join(__dirname, "main", "updater"));
 const { ensurePackagedCustomDir } = require(path.join(__dirname, "main", "custom-dir"));
 const { createMacGuideController } = require(path.join(__dirname, "main", "mac-guide"));
@@ -730,7 +730,17 @@ ipcMain.handle("open-external-url", async (e, rawUrl) => {
   await shell.openExternal(parsed.toString());
   return true;
 });
-ipcMain.handle("firmware-status", e => (isMainWindowFrame(e) ? probeFirmwareStatus() : { supported: false }));
+function readFirmwareActivity() {
+  if (FAKE || SHOTS) return [];
+  const report = firmwareReport(fs, path, dataDir(), app.getVersion(), process.platform, null);
+  return firmwareActivity(report.timeline);
+}
+ipcMain.handle("firmware-activity", e => isMainWindowFrame(e) ? readFirmwareActivity() : []);
+ipcMain.handle("firmware-status", async e => {
+  if (!isMainWindowFrame(e)) return { supported: false };
+  const probe = await probeFirmwareStatus();
+  return { ...probe, activity: readFirmwareActivity() };
+});
 ipcMain.handle("firmware-export-trace", async e => {
   if (!isMainWindowFrame(e) || !win) return { ok: false, error: "未授权的调用来源" };
   try {
@@ -983,6 +993,73 @@ async function takeShots() {
     await shot(file);
   }
   await run("window.__shots.setTheme('hades')");
+  // Freeze the fake service at the end of the run. These are presentation
+  // fixtures only, never requests to the flasher or to a download server.
+  if (FAKE) {
+    await run("S.events?.close(); window.__shots.view('firmware')");
+    await wait(500);
+    await run(`{
+      S.status.service = { fake: false };
+      S.status.device = { state: "connected", realtime: true, build: "V1.0.3 Sep  6 2026 20:47:09",
+        capabilities: { proto_version: 2, patch_version: 6, flags: 255, flags2: 0x43f, dual_hid: true },
+        dual_hid: { active: true, serialized: true }, display_trace: { confirmed: 120 } };
+      S.fwProbe = { supported: true, platform: "win32", activity: [
+        { at_ms: Date.now(), mode: "verify", version: 6, outcome: "verified", confirmed: 120, dual_confirmed: 120 },
+        { at_ms: Date.now()-180000, mode: "screen", version: 6, outcome: "error", stage: "EP0 Feature", winerror: 31, confirmed: 0 },
+      ] };
+      firmwareCheckedAt = "16:35";
+      renderStatus();
+    }`);
+    await shot("22-firmware.png");
+    await run(`{
+      S.status.device.capabilities = { proto_version: 2, patch_version: 5, flags: 255, flags2: 63 };
+      S.status.device.dual_hid = { active: false };
+      S.fwProbe.upgrade_target = { label: "新版", build_string: "V1.0.4 Dec 15 2026 14:00:00" };
+      $("#fw-whatsnew").open = true;
+      renderStatus();
+    }`);
+    await shot("23-firmware-upgrade.png");
+    await run(`{
+      S.fwJob = { active: true, mode: "patch", step: 4, total: 6, targetVersion: 6, logs: [],
+        prompt: { kind: "confirm_write", details: { mode: "patch", patch_version: 6, flags: 255, flags2: 0x43f,
+          source_kind: "official_base_upgrade", build_string: S.fwProbe.upgrade_target.build_string,
+          device_build_string: S.status.device.build } } };
+      renderStatus();
+    }`);
+    await shot("24-firmware-confirm.png");
+    await run(`{
+      Object.assign(S.fwJob, { step: 6, writing: true, prompt: null, progress: { phase: "trial", percent: 65, detail: "还需约 24 秒" } });
+      renderStatus();
+    }`);
+    await shot("25-firmware-progress.png");
+    await run(`{
+      window.__shots.setTheme("athena");
+      delete S.fwProbe.upgrade_target;
+      S.status.device.capabilities = { proto_version: 2, patch_version: 6, flags: 255, flags2: 0x43f, dual_hid: true };
+      S.status.device.display_trace = { confirmed: 0 };
+      S.fwJob = { active: false, mode: "verify", step: 4, total: 4, logs: [],
+        result: { type: "error", code: "DISPLAY_UNVERIFIED", message: "启动后连接断开" } };
+      S.fwProbe = { ...S.fwProbe, activity: [{ at_ms: Date.now(), mode: "verify", version: 6, outcome: "error",
+        phase: "display", code: "DISPLAY_UNVERIFIED", checkpoint: "startup_checked" }, ...S.fwProbe.activity] };
+      $("#fw-history-panel").open = true;
+      renderStatus();
+    }`);
+    await shot("26-firmware-recovery.png");
+    await run('$("#fw-history-panel").scrollIntoView({ block: "end" })');
+    await shot("27-firmware-history.png");
+    await run(`{
+      window.__shots.setTheme("selene");
+      S.status.device = { state: "idle" };
+      S.status.runner = { state: "error", error_code: "SCREEN_UNSTABLE" };
+      S.fwJob = null;
+      S.fwProbe = { ...S.fwProbe, activity: [{ at_ms: Date.now(), mode: "screen", outcome: "error", version: 6,
+        stage: "EP0 Feature 1/10", winerror: 31, lost: true, disconnectError: 1167, confirmed: 0 }, ...S.fwProbe.activity] };
+      renderStatus();
+      $("#views").scrollTop = 0;
+      $("#fw-btn-issues").click();
+    }`);
+    await shot("28-firmware-disconnected.png");
+  }
   quitting = true;
   app.quit();
 }

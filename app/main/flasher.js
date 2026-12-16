@@ -139,7 +139,7 @@ function createFlasher(deps) {
 
   /** @param {FlasherEvent} evt */
   function pushFlasherEvent(evt) {
-    history.record(evt);
+    const historyId = history.record(evt);
     if (evt.type === "checkpoint") return;
     if (evt.type === "step") {
       flasherState.step = evt.step || 0;
@@ -157,6 +157,7 @@ function createFlasher(deps) {
       flasherState.logs.push(evt.text || "");
       if (flasherState.logs.length > 300) flasherState.logs.shift();
     } else if (evt.type === "done" || evt.type === "error") {
+      evt = { ...evt, historyId };
       flasherState.prompt = null;
       flasherState.writing = false;
       flasherState.lastResult = evt;

@@ -202,45 +202,67 @@
       <div class="view-head fw-view-head">
         <div>
           <h2>屏幕固件</h2>
-          <p class="dim">检查屏幕连接、验证显示或更新固件。</p>
+          <p class="dim">通过 USB 连接键盘，检查适用于这块屏幕的更新。</p>
         </div>
         <div class="view-tools">
-          <button type="button" class="pill ghost" id="fw-btn-export">导出诊断记录</button>
-          <button type="button" class="pill ghost" id="fw-btn-refresh">检查状态</button>
+          <span class="dim" id="fw-checked"></span>
+          <button type="button" class="pill" id="fw-btn-refresh">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-1.7 6M20 5v6h-6"/></svg>
+            <span id="fw-check-label">检查更新</span>
+          </button>
         </div>
       </div>
 
       <div class="fw-layout">
         <div class="panel fw-hero" id="fw-hero">
           <div class="fw-hero-main">
-            <div class="fw-emblem" id="fw-emblem" aria-hidden="true"></div>
+            <div class="fw-art" aria-hidden="true">
+              <svg viewBox="-200 -125 400 250">
+                <defs>
+                  <g id="fw-traces">
+                    <path d="M45 5h66l26 26h72M45 15h43l36 36h36l38 38M45 25h31l40 40h25M45 35h19l42 42v29M45 45h12l34 34v50M35 45v15l43 43v26M25 45v27l35 35v22M15 45v42l20 20v22M5 45v84"/>
+                    <circle cx="144" cy="65" r="3"/><circle cx="106" cy="109" r="3"/>
+                  </g>
+                </defs>
+                <use href="#fw-traces"/><use href="#fw-traces" transform="scale(-1 1)"/>
+                <use href="#fw-traces" transform="scale(1 -1)"/><use href="#fw-traces" transform="scale(-1 -1)"/>
+              </svg>
+              <div class="fw-chip"><i></i><i></i><b>Néos</b><small>75</small></div>
+            </div>
             <div class="fw-hero-copy">
               <div class="fw-title-row">
-                <h3 class="fw-hero-title" id="fw-hero-title" aria-live="polite">正在检查固件状态…</h3>
+                <div class="fw-emblem" id="fw-emblem" aria-hidden="true"></div>
+                <h3 class="fw-hero-title" id="fw-hero-title" aria-live="polite" aria-describedby="fw-ver-pill">正在检查固件状态…</h3>
                 <span class="fw-ver-pill hidden" id="fw-ver-pill"></span>
               </div>
               <p class="fw-hero-sub dim" id="fw-state-desc">正在读取当前键盘屏幕信息…</p>
-              <p class="fw-hero-sub dim hidden" id="fw-verify-hint"></p>
-            </div>
-            <div class="fw-hero-actions">
-              <button type="button" class="pill fw-cta hidden" id="fw-btn-verify" aria-describedby="fw-verify-hint" disabled>验证显示</button>
-              <button type="button" class="pill fw-cta hidden" id="fw-btn-patch">立即升级</button>
-              <button type="button" class="pill ghost hidden" id="fw-btn-cancel">取消</button>
+              <div class="fw-hero-actions">
+                <button type="button" class="pill primary hidden" id="fw-btn-patch">立即升级</button>
+                <button type="button" class="pill hidden" id="fw-btn-verify" aria-describedby="fw-verify-hint" disabled>验证显示</button>
+                <button type="button" class="pill hidden" id="fw-btn-issues" aria-controls="fw-history-panel">查看异常记录</button>
+                <button type="button" class="pill ghost hidden" id="fw-btn-cancel">取消</button>
+                <span class="dim hidden" id="fw-verify-hint"></span>
+              </div>
             </div>
           </div>
-
-          <div class="fw-whatsnew hidden" id="fw-whatsnew">
-            <div class="fw-whatsnew-label" id="fw-whatsnew-label">更新内容</div>
+          <dl class="fw-versions" id="fw-versions">
+            <div><dt>官方固件</dt><dd id="fw-official">待读取</dd></div>
+            <div><dt>实时补丁</dt><dd id="fw-patch">待读取</dd></div>
+            <div><dt>画面传输</dt><dd id="fw-channel">待读取</dd></div>
+          </dl>
+          <details class="fw-whatsnew hidden" id="fw-whatsnew">
+            <summary id="fw-whatsnew-label">更新内容</summary>
             <ul class="fw-whatsnew-list" id="fw-whatsnew-list"></ul>
-          </div>
+          </details>
 
           <div class="fw-job hidden" id="fw-job">
+            <ol class="fw-steps" id="fw-steps" aria-label="操作进度"></ol>
             <div class="fw-job-head">
               <span class="fw-job-title" id="fw-job-title">正在准备…</span>
               <span class="dim fw-job-step" id="fw-job-step"></span>
             </div>
             <div class="fw-progress hidden" id="fw-progress">
-              <div class="fw-progress-bar" id="fw-progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="fw-progress-fill"></i></div>
+              <div class="fw-progress-bar" id="fw-progress-bar" role="progressbar" aria-labelledby="fw-job-title" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="fw-progress-fill"></i></div>
               <div class="fw-progress-meta">
                 <span id="fw-progress-text"></span>
                 <span class="dim" id="fw-progress-pct">0%</span>
@@ -248,15 +270,32 @@
             </div>
             <div class="fw-prompt hidden" id="fw-prompt" role="alert"></div>
             <div class="fw-result hidden" id="fw-result" role="status" aria-live="polite"></div>
+          </div>
+        </div>
+
+        <div class="panel fw-more">
+        <details class="fw-details" id="fw-history-panel">
+          <summary>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5v5h5M3 10a9 9 0 1 1 2 8M12 7v5l3 2"/></svg>
+            更新与诊断记录<span class="dim" id="fw-recent"></span>
+          </summary>
+          <div class="fw-details-body">
+            <div class="fw-history-tools">
+              <label><input type="checkbox" id="fw-errors-only">只看异常</label>
+              <button type="button" class="pill" id="fw-btn-export">导出诊断记录</button>
+            </div>
             <details class="fw-log-details hidden" id="fw-log-details">
               <summary class="dim">查看运行日志</summary>
               <pre class="fw-log" id="fw-log"></pre>
             </details>
+            <div id="fw-history"></div>
           </div>
-        </div>
-
-        <details class="panel fw-details" id="fw-restore-panel">
-          <summary>高级选项与恢复原厂</summary>
+        </details>
+        <details class="fw-details" id="fw-restore-panel">
+          <summary>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m4 0h11M3 17h11m4 0h3"/><circle cx="8" cy="7" r="2.4"/><circle cx="16" cy="17" r="2.4"/></svg>
+            版本选择与恢复<span class="dim" id="fw-maint-preview">指定补丁版本或恢复原厂</span>
+          </summary>
           <div class="fw-maint-list">
             <div class="setting hidden" id="fw-continue-row">
               <div>
@@ -302,17 +341,21 @@
           </div>
         </details>
 
-        <details class="panel fw-details" id="fw-info-panel">
-          <summary>本机备份与设备详情</summary>
+        <details class="fw-details" id="fw-info-panel">
+          <summary>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 14 6 5h12l3 9M7 17h.1M11 17h.1"/><rect x="3" y="14" width="18" height="6" rx="2"/></svg>
+            设备与备份<span class="dim" id="fw-backup-count"></span>
+          </summary>
           <div class="fw-details-body">
             <dl class="facts wide" id="fw-env-facts"></dl>
             <div class="fw-backups" id="fw-backups"></div>
             <div class="fw-targets-wrap">
-              <div class="fw-subhead dim">内置直接校验的官方原厂版本（其他原厂批次自动通过官方云端基线兼容）</div>
+              <div class="fw-subhead dim">本版应用可直接校验的官方固件</div>
               <div class="fw-targets" id="fw-targets"></div>
             </div>
           </div>
         </details>
+        </div>
       </div>
     </section>
 

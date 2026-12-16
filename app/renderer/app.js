@@ -770,8 +770,8 @@ function renderFirmwareUpgradeChrome() {
         S.fwBannerKey = key;
         const title = $("#fw-banner-title"), desc = $("#fw-banner-desc"), cta = $("#fw-banner-cta");
         if (title) title.textContent = firmwareUpgradeTitle(fwUp);
-        if (desc) desc.textContent = fwUp.reason === "base"
-          ? "同步最新官方屏幕基线，保留实时屏幕功能。"
+        if (desc) desc.textContent = fwUp.targetBuild
+          ? "可同步更新官方固件和实时补丁，写入前会再次确认。"
           : fwUp.reason === "flags" && ((fwUp.currentFlags2 ?? 0) & 0x400)
             ? "当前固件与正式版功能不一致，可更新到内置版本。"
             : "在兼容设备上，双通道 HID 可加快实时画面传输。升级时保留原厂备份。";
@@ -3664,6 +3664,7 @@ function updateRestoreHint() {
 let firmwareCheckId = 0;
 let firmwareChecking = false;
 let firmwareRechecked = false;
+let firmwareCheckedAt = "";
 
 function firmwareLogLines(logs, result) {
   const summary = result?.summary || result?.message;
@@ -3701,6 +3702,8 @@ async function refreshFirmwareStatus(reason = "check") {
   if (status) S.status = status;
   else if (data?.supported && !data.fake) data.error ||= "暂时无法读取屏幕状态，请稍后再检查。";
   S.fwProbe = data;
+  firmwareCheckedAt = data.supported && !data.error && !data.dfu_error && !data.fake
+    ? new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false }) : "";
   if (data?.state && (data.state.active || data.state.lastResult) && !S.fwJob?.active) {
     // A snapshot can describe a previous screen. Restore its log, never its
     // outcome as live state unless handling this job's own completion event.
@@ -3715,6 +3718,8 @@ async function refreshFirmwareStatus(reason = "check") {
       total: data.state.total || 6,
       title: data.state.title || "",
       progress: data.state.progress || null,
+      lastPhase: reason === "finished" ? S.fwJob?.lastPhase : undefined,
+      finishedAt: reason === "finished" ? S.fwJob?.finishedAt : undefined,
       prompt: data.state.prompt || null,
       logs: firmwareLogLines(Array.isArray(data.state.logs) ? [...data.state.logs] : [], data.state.lastResult),
       result: reason === "finished" ? data.state.lastResult : null,
@@ -3725,9 +3730,9 @@ async function refreshFirmwareStatus(reason = "check") {
 }
 
 function firmwareUpgradeTitle(upgrade) {
-  if (upgrade.reason === "base") return "官方新基线固件可用";
-  if (upgrade.reason === "flags") return "屏幕固件有更新";
-  return `屏幕固件第 ${upgrade.latestVersion} 版可用`;
+  if (upgrade.reason === "base") return "有新的官方固件可用";
+  if (upgrade.reason === "flags") return "实时补丁有更新";
+  return `实时补丁第 ${upgrade.latestVersion} 版可用`;
 }
 
 // Older probes do not have a release catalog. Explicit versions are always
@@ -3789,6 +3794,163 @@ function firmwareLimitations(version) {
   return version === 5 ? "V5 不支持双通道 HID。" : "";
 }
 
+const FW_OUTCOME_TEXT = {
+  verified: "画面已验证", unverified: "画面未确认", done: "已完成", already_stock: "已是原厂",
+  cancelled: "已取消", awaiting_boot: "等待启动", unknown: "未记录结果", error: "未完成",
+};
+const FW_CHECKPOINT_TEXT = {
+  probe: "已检查升级接口", before: "已读取版本", backup_checked: "已核对备份", image_checked: "已核对固件",
+  baseline_ui: "已核对屏幕资源", baseline_selected: "已匹配官方固件", readback_verified: "写入回读一致",
+  hello: "已收到启动应答", startup_checked: "启动检查通过", first_frame: "已收到画面确认",
+};
+const FW_PHASE_LABELS = {
+  download: "下载", extract: "解压", backup: "备份", flash: "写入与回读", boot: "重启",
+  trial: "稳定性验证", reconnect: "重连", display: "画面验证",
+};
+
+function firmwareSteps(job) {
+  return job.mode === "verify" ? FW_STEP_LABELS_VERIFY : job.mode !== "restore" ? FW_STEP_LABELS_PATCH
+    : job.baseline || job.restoreSource === "baseline" ? FW_STEP_LABELS_BASELINE : FW_STEP_LABELS_RESTORE;
+}
+
+function firmwareVersionLabel(value) {
+  const build = firmwareBuild(value);
+  const known = {
+    "V1.0.3 Sep 6 2026 23:18:16": "出厂版",
+    "V1.0.3 Sep 6 2026 20:47:09": "公开版",
+    "V1.0.3 Nov 11 2026 00:21:02": "内测版",
+  };
+  const [, version, month, day, year] = build.match(/^(V[\d.]+) ([A-Za-z]{3}) (\d{1,2}) (\d{4}) /) || [];
+  const m = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ").indexOf(month) + 1;
+  if (!m) return build;
+  return version + " · " + year + "." + String(m).padStart(2, "0") + "." + day.padStart(2, "0")
+    + (known[build] ? " " + known[build] : "");
+}
+
+function renderFirmwareVersion(node, current, next, detail) {
+  if (node.dataset.current === current && node.dataset.next === (next || "") && node.title === detail) return;
+  node.dataset.current = current;
+  node.dataset.next = next || "";
+  node.title = detail;
+  node.replaceChildren(el("span", null, current));
+  if (next) node.append(el("span", "fw-next", " → " + next));
+}
+
+function firmwareActivityText(item) {
+  const date = new Date(item.at_ms);
+  const two = n => String(n).padStart(2, "0");
+  const time = [date.getFullYear(), two(date.getMonth() + 1), two(date.getDate())].join("-") + " "
+    + [date.getHours(), date.getMinutes(), date.getSeconds()].map(two).join(":");
+  const action = item.mode === "screen" ? "画面传输" : item.mode === "verify" ? "验证显示"
+    : item.mode === "restore" ? item.baseline ? "恢复官方基准" : "恢复原厂"
+    : item.mode === "patch" ? item.force ? "指定补丁" : "更新补丁" : "固件操作";
+  const title = action + (item.version ? " V" + item.version : "") + " · "
+    + (item.lost ? "连接断开" : item.mode === "screen" ? "传输异常" : item.code === "DISPLAY_UNVERIFIED" ? "画面未确认"
+      : FW_OUTCOME_TEXT[item.outcome] || "未记录结果");
+  const issue = ["error", "unknown", "unverified", "awaiting_boot"].includes(item.outcome);
+  const stage = item.stage || FW_PHASE_LABELS[item.phase] || firmwareSteps(item)[item.step - 1];
+  const info = [time, issue && stage, item.code, item.winerror != null && "WinError " + item.winerror,
+    item.disconnectError != null && "断开时 WinError " + item.disconnectError,
+    issue && FW_CHECKPOINT_TEXT[item.checkpoint], item.confirmed != null && "已确认 " + item.confirmed + " 帧",
+    item.dual_confirmed != null && "双通道 " + item.dual_confirmed + " 帧"].filter(Boolean).join(" · ");
+  // History only contains fields explicitly allowed by firmware-trace. In
+  // particular, never attach raw process output, paths or a different device.
+  const copy = ["Neos75 Screen " + (S.info?.version || "") + " " + window.neos.platform, title,
+    info, item.build, item.dual != null && activeHidLabel({ active: item.dual, serialized: item.serialized })]
+    .filter(Boolean).join("\n");
+  return { title, info, copy, issue };
+}
+
+function firmwareCopyButton(summary) {
+  const button = el("button", "pill ghost", "复制摘要");
+  button.type = "button";
+  button.onclick = async () => {
+    try {
+      const result = await window.neos.copyText(summary);
+      if (result && !result.ok) throw new Error();
+      toast("已复制诊断摘要，可直接粘贴反馈");
+    } catch {
+      toast("复制失败，可改用导出诊断记录", true);
+    }
+  };
+  return button;
+}
+
+let historyProbe, historyFilter;
+let renderedPrompt, renderedPromptState, renderedResult, renderedResultState;
+
+async function refreshFirmwareActivity() {
+  // Reading the local files must not trigger another USB probe or replace a running job.
+  const probe = S.fwProbe;
+  if (!probe || S.info?.fakeRequested || S.fwJob?.active || !window.neos.firmwareActivity) return;
+  const activity = await window.neos.firmwareActivity().catch(() => null);
+  if (!activity || S.fwProbe !== probe || S.fwJob?.active) return;
+  S.fwProbe = { ...probe, activity };
+  renderFirmwareActivity(S.fwProbe);
+}
+
+async function showFirmwareIssues() {
+  const panel = $("#fw-history-panel");
+  $("#fw-errors-only").checked = true;
+  renderFirmwareActivity(S.fwProbe);
+  if (panel.open) await refreshFirmwareActivity();
+  else panel.open = true;
+  $("#fw-history").scrollTop = 0;
+  panel.scrollIntoView({ block: "nearest" });
+  $("#fw-errors-only").focus({ preventScroll: true });
+}
+
+function renderFirmwareActivity(probe) {
+  const onlyIssues = !!$("#fw-errors-only").checked;
+  if (historyProbe === probe && historyFilter === onlyIssues) return;
+  historyProbe = probe;
+  historyFilter = onlyIssues;
+  const rows = (probe?.activity || []).map(firmwareActivityText);
+  $("#fw-recent").textContent = rows[0]?.title || "暂无记录";
+  const entries = [];
+  for (const row of rows) {
+    if (onlyIssues && !row.issue) continue;
+    const entry = el("div", row.issue ? "fw-activity issue" : "fw-activity");
+    const content = el("div");
+    content.append(el("strong", null, row.title), el("p", "dim", row.info));
+    entry.append(content, firmwareCopyButton(row.copy));
+    entries.push(entry);
+  }
+  if (!entries.length) entries.push(el("p", "fw-empty", onlyIssues ? "暂未记录异常。" : "更新、恢复和显示验证的结果会保存在这台电脑上。"));
+  $("#fw-history").replaceChildren(...entries);
+}
+
+function firmwareRecovery(code, phase, canVerify) {
+  if (code === "DFU_TIMEOUT") return "未能连接升级接口。白屏时请保持供电，静置约 3 分钟后再检查状态。";
+  if (code === "RESULT_MISMATCH") return "返回结果与选择的版本不符。请保持连接，重新检查版本后再操作。";
+  if (code === "DISPLAY_UNVERIFIED" || phase === "display") return "请保持供电，待连接稳定后用旋钮切到自定义页面，再点「验证显示」。";
+  if (phase === "download") return "请检查网络连接。若屏幕已进入升级模式，请保持供电并先检查状态。";
+  if (["flash", "boot", "trial", "reconnect"].includes(phase)) return "请勿拔线或重复写入。保持供电等待屏幕重启，再检查状态。";
+  if (phase === "backup") return "请保持连接，检查备份目录的可用空间和写入权限。";
+  return canVerify ? "请保持连接，待屏幕稳定后再验证显示。" : "请确认 USB 直连并退出 Aula Hub，然后重新检查状态。";
+}
+
+function renderFirmwareSteps(job, step) {
+  const list = $("#fw-steps");
+  list.classList.toggle("hidden", !job.active);
+  if (!job.active) return;
+  const names = job.mode === "verify" ? ["检查服务", "连接", "检查启动", "验证画面"]
+    : job.mode === "restore" ? ["准备", "连接", "核对固件", "恢复", "重启"]
+    : ["准备", "连接", "备份", "校验", "写入", "验证"];
+  const current = Math.max(1, step);
+  const key = job.mode + ":" + current + ":" + job.written;
+  if (list.dataset.key === key) return;
+  list.dataset.key = key;
+  list.replaceChildren(...names.map((name, i) => {
+    // An already-installed image may jump straight to verification.
+    const writeStep = job.mode !== "verify" && i === names.length - 2;
+    const completed = i + 1 < current && (!writeStep || job.written);
+    const node = el("li", i + 1 === current ? "current" : completed ? "past" : "", name);
+    if (i + 1 === current) node.setAttribute("aria-current", "step");
+    return node;
+  }));
+}
+
 function renderFirmwareView() {
   const probe = S.fwProbe;
   const st = S.status || {};
@@ -3822,6 +3984,7 @@ function renderFirmwareView() {
   const conflict = inDfu && dev.state === "connected";
   const checking = firmwareChecking && !running;
   const unstable = !sim && !inDfu && screenReconnectPaused(st);
+  const transferIssue = !sim && !inDfu && (dev.display_trace?.first_error || dev.dual_hid?.error);
   const blocked = checking || conflict || unstable || !!(probe?.error || probe?.dfu_error);
   const build = !inDfu && dev.state === "connected" ? firmwareBuild(dev.build) : "";
   const currentRelease = firmwareRelease(curPatchVer);
@@ -3849,6 +4012,7 @@ function renderFirmwareView() {
   const isPatchedLatest = patched && !blocked && !fwUp && curPatchVer === latestPatchVer;
   const isPatchUpgradeable = !!fwUp;
   const isStock = !sim && isStockScreenStatus(st);
+  const baseUpdate = fwUp?.targetBuild ? fwUp : isStock ? firmwareBaseUpdate(build, probe) : null;
   if (conflict && !running && !checking && !firmwareRechecked && S.view === "firmware") {
     firmwareRechecked = true;
     const id = firmwareCheckId;
@@ -3886,7 +4050,7 @@ function renderFirmwareView() {
     emblemSvg = FW_EMBLEM_SVG.usb;
   } else if (running) {
     titleText = baseline ? "正在恢复官方基准" : verifying ? "正在验证显示" : job.mode === "restore" ? "正在恢复原机固件"
-      : job.force ? `正在安装 V${targetVersion} 正式版` : `正在更新至第 ${targetVersion} 版固件`;
+      : job.force ? `正在安装 V${targetVersion} 正式版` : `正在更新至 V${targetVersion} 实时补丁`;
     if (job.prompt?.kind === "confirm_write") {
       titleText = "等待确认写入";
       descText = "请核对下方的固件版本，确认前不会擦写屏幕。";
@@ -3897,11 +4061,11 @@ function renderFirmwareView() {
     else if (job.written) descText = "固件已写入，请保持连接，等待自动验证。";
     else if (job.step === 3) descText = "切换到升级模式时屏幕可能变白，键盘仍能打字，请保持连接。";
     else descText = "请保持 USB 有线连接，期间屏幕会短暂熄灭并自动重启，请勿拔掉数据线。";
-    emblemCls = "accent busy";
-    emblemSvg = FW_EMBLEM_SVG.busy;
+    emblemCls = job.prompt ? "accent" : "accent busy";
+    emblemSvg = job.prompt ? FW_EMBLEM_SVG.usb : FW_EMBLEM_SVG.busy;
   } else if (conflict) {
     titleText = "屏幕连接状态不一致";
-    descText = "同时检测到正常连接和升级模式，请保持连接，稍后再点「检查状态」。";
+    descText = "同时检测到正常连接和升级模式，请保持连接，稍后再点「检查更新」。";
     emblemCls = "warn";
     emblemSvg = FW_EMBLEM_SVG.warn;
   } else if (probe?.error || probe?.dfu_error) {
@@ -3944,7 +4108,7 @@ function renderFirmwareView() {
     emblemSvg = FW_EMBLEM_SVG.ok;
   } else if (displayFailed && patched) {
     titleText = "固件已启动";
-    descText = "可再次验证当前页面，无需重新安装固件。";
+    descText = "无需重新安装固件，可单独验证当前页面。";
     pillText = `第 ${curPatchVer} 版`;
     emblemSvg = FW_EMBLEM_SVG.usb;
   } else if (patched && curPatchVer > latestPatchVer) {
@@ -3958,13 +4122,22 @@ function renderFirmwareView() {
     titleText = "已是最新版本";
     descText = dev.display_trace?.confirmed > 0 ? "固件已启动，屏幕已确认收到画面。" : "固件已启动，尚未确认画面。";
     pillText = `第 ${curPatchVer} 版`;
-    emblemSvg = FW_EMBLEM_SVG.usb;
+    if (transferIssue) {
+      descText = dev.dual_hid?.error && dev.dual_hid.active === false
+        ? "双通道传输出现异常，已切换到常规 HID。可验证显示，无需重刷。"
+        : "本次连接出现过传输异常。请保持供电，待屏幕稳定后再验证显示。";
+      emblemCls = "warn";
+      emblemSvg = FW_EMBLEM_SVG.warn;
+    } else if (dev.display_trace?.confirmed > 0) {
+      emblemCls = "ok";
+      emblemSvg = FW_EMBLEM_SVG.ok;
+    }
   } else if (isPatchUpgradeable) {
-    const isBaseUpgrade = fwUp.reason === "base";
+    const isBaseUpgrade = !!baseUpdate;
     titleText = firmwareUpgradeTitle(fwUp);
     descText = isBaseUpgrade
-      ? "将自动同步最新官方基线并安装实时补丁，原厂备份完整保留，更新期间请勿拔线。"
-      : "升级会保留原厂备份，请保持连接，等待自动验证。";
+      ? "将下载并核验官方固件，同时安装实时补丁。写入前会请你确认。"
+      : "升级会保留原厂备份，写入前会请你确认。";
     pillText = isBaseUpgrade ? `第 ${curPatchVer} 版 · 可升级基线` : `当前第 ${curPatchVer} 版`;
     pillCls = "accent";
     emblemCls = "accent";
@@ -3973,8 +4146,8 @@ function renderFirmwareView() {
     showCta = true;
     notes = isBaseUpgrade
       ? [
-        `同步最新官方屏幕基线（${fwUp.targetLabel || fwUp.targetBuild || "新版"}）并保留全部实时屏幕功能`,
-        "自动保留原厂固件备份",
+        `更新至 ${firmwareVersionLabel(fwUp.targetBuild)}，保留原机备份。`,
+        `安装 V${latestPatchVer} 实时补丁，重启后自动验证当前页面。`,
       ]
       : [
         "兼容的设备可使用双通道 HID 加快画面传输",
@@ -3982,7 +4155,8 @@ function renderFirmwareView() {
       ];
   } else if (isStock) {
     titleText = "启用实时屏幕";
-    descText = `安装第 ${latestPatchVer} 版实时固件以解锁自定义屏幕页面。`;
+    descText = baseUpdate ? `将更新官方固件并安装 V${latestPatchVer} 实时补丁，写入前会请你确认。`
+      : `安装 V${latestPatchVer} 实时补丁即可显示自定义页面，写入前会请你确认。`;
     pillText = "原厂固件";
     pillCls = "accent";
     emblemCls = "accent";
@@ -4005,7 +4179,7 @@ function renderFirmwareView() {
     showCta = true;
   } else if (dev.state === "connected") {
     titleText = "屏幕已连接";
-    descText = "暂未读到固件版本，请稍后再点「检查状态」。";
+    descText = "暂未读到固件版本，请稍后再点「检查更新」。";
     emblemCls = "ok";
     emblemSvg = FW_EMBLEM_SVG.usb;
   } else if (keyboardConnection() === "wired") {
@@ -4013,11 +4187,14 @@ function renderFirmwareView() {
     descText = "请退出官方 Aula Hub，保持 USB 连接。";
   }
 
-  heroTitle.textContent = titleText;
-  desc.textContent = descText;
+  if (heroTitle.textContent !== titleText) heroTitle.textContent = titleText;
+  if (desc.textContent !== descText) desc.textContent = descText;
   if (emblem) {
     emblem.className = `fw-emblem${emblemCls ? ` ${emblemCls}` : ""}`;
-    emblem.innerHTML = emblemSvg;
+    if (emblem.dataset.icon !== emblemSvg) {
+      emblem.dataset.icon = emblemSvg;
+      emblem.innerHTML = emblemSvg;
+    }
   }
   if (verPill) {
     verPill.textContent = pillText;
@@ -4025,6 +4202,27 @@ function renderFirmwareView() {
   }
   const hero = $("#fw-hero");
   if (hero) hero.classList.toggle("upgrade-ready", showCta);
+  hero.classList.toggle("running", running);
+  $("#fw-versions").classList.toggle("hidden", running || (!baselineCurrent && (blocked || inDfu || sim || dev.state !== "connected")));
+  $("#fw-btn-issues").classList.toggle("hidden", running || checking || !(unstable || transferIssue));
+  $("#fw-checked").textContent = !running && !checking && firmwareCheckedAt ? "上次检查 " + firmwareCheckedAt : "";
+  $("#fw-check-label").textContent = checking ? "正在检查…" : "检查更新";
+  const visibleBuild = !sim && !blocked ? build : "";
+  const currentBase = visibleBuild || (baselineCurrent ? firmwareBuild(result.info.build) : "");
+  const patchLabel = !blocked && !inDfu && patched ? "V" + curPatchVer
+    : (isStock && !blocked && !inDfu) || baselineCurrent ? "未安装" : "待读取";
+  const nextPatch = showCta && (isStock || baselineCurrent || fwUp?.reason === "version") ? "V" + latestPatchVer : "";
+  const nextBuild = showCta && baseUpdate?.targetBuild || "";
+  const officialLabel = firmwareVersionLabel(currentBase);
+  const nextLabel = firmwareVersionLabel(nextBuild);
+  renderFirmwareVersion($("#fw-official"), officialLabel || "待读取",
+    nextBuild && (nextLabel === officialLabel ? nextBuild : nextLabel), [currentBase, nextBuild].filter(Boolean).join(" → "));
+  renderFirmwareVersion($("#fw-patch"), patchLabel, nextPatch, fwUp?.reason === "flags" ? "更新当前补丁功能" : "");
+  $("#fw-channel").textContent = !inDfu && !blocked && patched
+    ? (dev.dual_hid ? activeHidLabel(dev.dual_hid) : caps.dual_hid ? "待确认" : "常规 HID")
+    : patchLabel === "未安装" ? "原厂页面" : "待读取";
+  $("#fw-backup-count").textContent = validBackups.length ? validBackups.length + " 份可用备份" : "查看设备详情";
+  renderFirmwareActivity(probe);
 
   $("#fw-btn-refresh").disabled = checking || running;
   const canVerify = supported && !checking && !running && !sim && !conflict && !baselineCurrent
@@ -4032,18 +4230,20 @@ function renderFirmwareView() {
   const verifyButton = $("#fw-btn-verify"), hint = $("#fw-verify-hint");
   verifyButton.disabled = !canVerify;
   verifyButton.classList.toggle("hidden", !canVerify);
-  verifyButton.classList.toggle("fw-cta", !showCta);
+  verifyButton.classList.toggle("primary", !showCta);
   hint.classList.toggle("hidden", !canVerify);
   hint.textContent = inDfu || dev.state !== "connected"
     ? "验证不刷写固件。重连后将启动当前页面并检查画面。"
     : dev.dual_hid?.active ? `验证会启动当前页面，保留${activeHidLabel(dev.dual_hid)}，不刷写固件。`
     : caps.dual_hid && dev.dual_hid?.active === false ? "验证会使用常规 HID 显示当前页面，不刷写固件。"
     : "验证会启动当前页面，不刷写固件。";
+  verifyButton.title = hint.textContent;
   btnPatch.textContent = ctaText || "立即升级";
   btnPatch.classList.toggle("hidden", !showCta || running);
   btnPatch.disabled = !showCta || !supported || sim || running;
 
   const canContinue = inDfu && !blocked && !waiting && (probe.dfu_problem == null || probe.dfu_problem === 28);
+  $("#fw-maint-preview").textContent = canContinue ? "可继续未完成的安装" : "指定补丁版本或恢复原厂";
   $("#fw-continue-row").classList.toggle("hidden", !canContinue);
   $("#fw-btn-continue").disabled = !supported || running || !canContinue;
   const versionSelect = $("#fw-version"), versionButton = $("#fw-btn-version");
@@ -4069,7 +4269,7 @@ function renderFirmwareView() {
   const v3Hint = noV3 ? "此原厂版本不支持 V3。" : selected === 3 ? "V3 仅支持出厂版和 9 月公开版。" : "";
   $("#fw-version-desc").textContent = !compatible ? `当前原厂版本不支持 V${selected}，请选择其他版本。`
     : "保留当前原厂版本。" + v3Hint + firmwareLimitations(selected);
-  btnCancel.classList.toggle("hidden", !running || !!(job && job.prompt));
+  btnCancel.classList.toggle("hidden", !running || !!job?.prompt || !!job?.writing);
   btnCancel.disabled = !!(job && job.writing && !job.prompt);
   btnCancel.title = btnCancel.disabled ? "正在写入、重启或自动验证，请勿中断" : "";
 
@@ -4104,9 +4304,11 @@ function renderFirmwareView() {
     if (canBackupFreeRestore) {
       addOpt("unpatch", "直接从键盘闪存还原官方原厂");
     }
-    bkSelect.replaceChildren(...opts);
-    if (prev && opts.some(o => o.value === prev)) bkSelect.value = prev;
-    else bkSelect.value = "auto";
+    if (bkSelect.children.length !== opts.length || opts.some((opt, index) =>
+      bkSelect.children[index].value !== opt.value || bkSelect.children[index].textContent !== opt.textContent)) {
+      bkSelect.replaceChildren(...opts);
+      bkSelect.value = prev && opts.some(o => o.value === prev) ? prev : "auto";
+    }
     bkPick.classList.remove("hidden");
     bkSelect.disabled = running;
     if (btnPickBk) btnPickBk.disabled = running;
@@ -4119,39 +4321,46 @@ function renderFirmwareView() {
   const jobPanel = $("#fw-job");
   if (!job) {
     jobPanel.classList.add("hidden");
+    $("#fw-log-details").classList.add("hidden");
   } else {
-    jobPanel.classList.remove("hidden");
-    const stepLabels = baseline ? FW_STEP_LABELS_BASELINE : verifying ? FW_STEP_LABELS_VERIFY
-      : job.mode === "restore" ? FW_STEP_LABELS_RESTORE : FW_STEP_LABELS_PATCH;
+    const stepLabels = firmwareSteps(job);
     const totalSteps = job.total || stepLabels.length;
     const stepIdx = Math.max(0, Math.min(totalSteps, job.step || 0));
     const humanTitle = FW_PHASE_TITLES[phase] || stepLabels[stepIdx - 1] || job.title || "正在准备…";
+    renderFirmwareSteps(job, stepIdx);
     const jobHead = jobPanel.querySelector(".fw-job-head");
-    if (jobHead) jobHead.classList.toggle("hidden", !job.active);
+    if (jobHead) jobHead.classList.toggle("hidden", !job.active || !!job.prompt);
     $("#fw-job-title").textContent = humanTitle;
     $("#fw-job-step").textContent = stepIdx > 0 ? `第 ${stepIdx} / ${totalSteps} 步` : "";
 
     const pWrap = $("#fw-progress");
-    if (job.active) {
+    if (job.active && !job.prompt) {
       pWrap.classList.remove("hidden");
-      const pct = job.progress
-        ? Math.max(0, Math.min(100, Number(job.progress.percent) || 0))
-        : Math.max(4, Math.min(96, Math.round((stepIdx / Math.max(1, totalSteps)) * 100)));
-      const pctRound = Math.round(pct);
-      $("#fw-progress-fill").style.width = `${pct}%`;
+      // The backend reports independent timers and byte counts, not a total.
+      const measured = Number.isFinite(job.progress?.percent);
+      const pct = measured ? Math.round(Math.max(0, Math.min(100, job.progress.percent))) : 0;
       const pBar = $("#fw-progress-bar");
-      if (pBar) pBar.setAttribute("aria-valuenow", String(pctRound));
-      $("#fw-progress-text").textContent = (job.progress && job.progress.detail) || job.title || "正在处理…";
-      $("#fw-progress-pct").textContent = `${pctRound}%`;
+      pBar.classList.toggle("hidden", !measured);
+      pBar.setAttribute("aria-valuenow", String(pct));
+      $("#fw-progress-fill").style.width = pct + "%";
+      $("#fw-progress-text").textContent = job.progress?.detail || (humanTitle === job.title ? "" : job.title);
+      $("#fw-progress-pct").textContent = measured ? (FW_PHASE_LABELS[phase] || "当前阶段") + " " + pct + "%" : "";
     } else {
       pWrap.classList.add("hidden");
     }
 
     const promptBox = $("#fw-prompt");
-    if (job.prompt && job.active) {
+    const wrongTarget = job.prompt?.kind === "confirm_write" && !firmwareWriteMatches(job);
+    const promptState = [wrongTarget, S.zadigRunning, probe?.zadig_bundled, targetVersion].join("/");
+    // Status polling must not replace a focused button or collapse an open verification sheet.
+    if (!job.prompt || !job.active) {
+      renderedPrompt = null;
+      promptBox.classList.add("hidden");
+    } else if (renderedPrompt !== job.prompt || renderedPromptState !== promptState) {
+      renderedPrompt = job.prompt;
+      renderedPromptState = promptState;
       promptBox.classList.remove("hidden");
       const pr = job.prompt, det = pr.details || {};
-      const wrongTarget = pr.kind === "confirm_write" && !firmwareWriteMatches(job);
       const children = [];
       if (wrongTarget) {
         children.push(el("h4", null, "写入目标与本次选择不符"), el("p", null, "请取消并重新检查屏幕状态。"));
@@ -4163,7 +4372,7 @@ function renderFirmwareView() {
       } else if (pr.kind === "confirm_write") {
         const isRestore = det.mode === "restore";
         const heading = baseline ? `将恢复到${firmwareBaselineLabel(det)}` : isRestore ? "准备恢复这台设备的原厂固件"
-          : `准备写入第 ${det.patch_version || targetVersion} 版固件`;
+          : `准备写入 V${det.patch_version || targetVersion} 实时补丁`;
         let body = isRestore
           ? "已核验原厂固件完整无误。写入期间屏幕会短暂熄灭并自动重启（约 30 秒），请保持数据线连接。"
           : "原厂固件已安全备份。写入后屏幕会自动重启，请保持连接，等待自动验证。";
@@ -4171,15 +4380,25 @@ function renderFirmwareView() {
           const change = det.target === "cloud_20260906_2047" ? "9 月出厂版会切换到公开版。" : "保留与屏幕资源匹配的内测原版。";
           body = change + "本次移除实时补丁，保留已有备份，不会自动重装补丁。";
         } else if (isRestore && det.device_build_string && det.build_string && det.device_build_string !== det.build_string) {
-          body = `将从当前基线（${det.device_build_string}）恢复为原厂备份（${det.build_string}）。写入期间屏幕会短暂熄灭并自动重启（约 30 秒），请保持数据线连接。`;
+          body = "将恢复原厂备份并移除实时补丁。屏幕会短暂熄灭并自动重启，请保持连接。";
         } else if (!isRestore && job.force) {
           body = `将强制刷入 V${targetVersion} 正式版，保留当前原厂版本。${firmwareLimitations(targetVersion)}请保持连接，等待自动验证。`;
         } else if (det.source_kind === "official_base_upgrade") {
-          body = `已保留你原有的原厂固件备份，将无缝升级至最新官方基线并安装第 ${det.patch_version || latestPatchVer} 版实时补丁。`;
+          body = "已保留原厂备份。将更新官方固件和实时补丁，重启后自动验证，请保持连接。";
         } else if (det.source_kind === "official_cloud_cdn") {
           body = `已备份原厂固件，将基于狼蛛官方云端基线升级至第 ${det.patch_version || latestPatchVer} 版实时补丁。`;
         }
-        children.push(el("h4", null, heading), el("p", null, body));
+        children.push(el("h4", null, heading));
+        if (det.build_string) {
+          const from = firmwareBuild(det.device_build_string);
+          const to = firmwareBuild(det.build_string);
+          const sameLabel = firmwareVersionLabel(from) === firmwareVersionLabel(to);
+          const change = el("div", "fw-change");
+          renderFirmwareVersion(change, "官方固件　" + (sameLabel && from !== to ? from : firmwareVersionLabel(from || to)),
+            from && from !== to ? (sameLabel ? to : firmwareVersionLabel(to)) : "", [from, to].filter(Boolean).join(" → "));
+          children.push(change);
+        }
+        children.push(el("p", null, body));
         const tech = el("details", "fw-tech-details");
         tech.append(el("summary", null, "技术与校验详情"));
         const dl = el("dl", "facts wide fw-confirm-facts");
@@ -4267,8 +4486,7 @@ function renderFirmwareView() {
       }
       children.push(actRow);
       promptBox.replaceChildren(...children);
-    } else {
-      promptBox.classList.add("hidden");
+      if (S.view === "firmware") requestAnimationFrame(() => promptBox.scrollIntoView({ block: "nearest" }));
     }
 
     const resBox = $("#fw-result");
@@ -4279,25 +4497,48 @@ function renderFirmwareView() {
       (job.result?.type === "error" && !(job.result.code === "DFU_TIMEOUT" && (inDfu || dev.state === "connected")))
       || cancelled || unverified
     );
-    if (showResult) {
+    jobPanel.classList.toggle("hidden", !job.active && !showResult);
+    const resultState = [canVerify, unstable, probe?.platform].join("/");
+    if (!showResult) {
+      renderedResult = null;
+      resBox.classList.add("hidden");
+      resBox.replaceChildren();
+    } else if (renderedResult !== result || renderedResultState !== resultState) {
+      renderedResult = result;
+      renderedResultState = resultState;
       resBox.classList.remove("hidden");
-      const warn = cancelled || unverified;
+      const warn = cancelled || displayFailed;
       resBox.className = `fw-result ${warn ? "warn" : "err"}`;
       resBox.setAttribute("role", warn ? "status" : "alert");
       resBox.setAttribute("aria-live", warn ? "polite" : "assertive");
       const resTitle = cancelled ? "上次操作已取消" : displayFailed
         ? "画面尚未确认" : "上次操作未完成";
-      const parts = [el("div", "fw-result-title", resTitle)];
-      if (!unverified && (result.message || result.summary)) parts.push(el("p", null, result.message || result.summary));
+      const activity = result.historyId && probe?.activity?.find(item => item.id === result.historyId);
+      const lastPhase = displayFailed ? "display" : activity?.phase || job.lastPhase;
+      const stoppedAt = displayFailed ? "" : FW_PHASE_LABELS[lastPhase] || stepLabels[stepIdx - 1];
+      const parts = [el("div", "fw-result-title", [resTitle, !cancelled && stoppedAt].filter(Boolean).join(" · "))];
       if (!cancelled) {
         const reason = unverified && result.mode === "patch" ? "固件已写入。" : "";
-        const advice = baseline ? "请先检查屏幕状态。若仍失败，可导出诊断记录。"
-          : unstable ? "若问题持续，可导出诊断记录。"
-          : canVerify ? "请保持连接，待屏幕稳定后再验证显示。若仍失败，可导出诊断记录。"
-          : "请先检查连接状态。若仍失败，可导出诊断记录。";
+        const advice = firmwareRecovery(result.code, lastPhase, canVerify);
         parts.push(el("p", null, reason + advice));
       }
+      if (result.message || result.summary) {
+        const detail = el("details", "fw-tech-details");
+        detail.open = !cancelled && !displayFailed && !result.code;
+        detail.append(el("summary", null, result.code ? "详细信息 · " + result.code : "详细信息"),
+          el("p", null, result.message || result.summary));
+        parts.push(detail);
+      }
       const btns = el("div", "fw-prompt-actions");
+      if (!cancelled) {
+        const summary = firmwareActivityText(activity || { mode: job.mode, version: job.targetVersion, baseline, force: job.force,
+          at_ms: job.finishedAt || Date.now(), step: stepIdx, phase: lastPhase, code: result.code,
+          outcome: displayFailed ? "unverified" : "error" });
+        const save = el("button", "pill ghost", "导出诊断记录");
+        save.type = "button";
+        save.onclick = exportFirmwareTrace;
+        btns.append(firmwareCopyButton(summary.copy), save);
+      }
       if (job.result.code === "DFU_TIMEOUT" && probe?.platform === "win32") {
         const help = el("button", "pill ghost", "查看白屏排查方法");
         help.type = "button";
@@ -4312,9 +4553,6 @@ function renderFirmwareView() {
       }
       if (btns.children.length) parts.push(btns);
       resBox.replaceChildren(...parts);
-    } else {
-      resBox.classList.add("hidden");
-      resBox.replaceChildren();
     }
 
     const logDetails = $("#fw-log-details");
@@ -4324,7 +4562,8 @@ function renderFirmwareView() {
       const label = logDetails.querySelector("summary");
       if (label) label.textContent = running ? "查看运行日志" : "查看上次操作日志";
     }
-    $("#fw-log").textContent = lines.join("\n") || "（暂无日志）";
+    const log = lines.join("\n") || "（暂无日志）";
+    if ($("#fw-log").textContent !== log) $("#fw-log").textContent = log;
   }
 
   // Secondary details disclosure: build info, environment, local backups, targets
@@ -4466,7 +4705,7 @@ async function startFirmware(mode, extra = {}) {
   const res = await window.neos.firmwareStart(opts).catch(e => ({ ok: false, error: errMessage(e) }));
   if (!res || !res.ok) {
     S.fwJob.active = false;
-    S.fwJob.result = { type: "error", message: (res && res.error) || "启动失败" };
+    S.fwJob.result = { type: "error", code: "START_FAILED", message: (res && res.error) || "启动失败" };
     renderFirmwareView();
     renderFirmwareUpgradeChrome();
     toast((res && res.error) || "启动失败", true);
@@ -4533,6 +4772,8 @@ function handleFirmwareEvent(evt) {
       break;
     case "done":
     case "error":
+      j.lastPhase = j.progress?.phase;
+      j.finishedAt = Date.now();
       j.active = false; j.writing = false; j.prompt = null; j.progress = null; j.result = evt;
       if (evt.mode === "awaiting_boot") toast("请保持供电，等待屏幕启动。");
       else if (evt.type === "error") toast(j.mode === "verify" ? "显示未验证通过，请查看详情" : "屏幕固件操作未完成，请查看详情", true);
@@ -5081,6 +5322,11 @@ function wire() {
   $("#btn-log-faq").addEventListener("click", () => openFaq(null));
   $("#fw-btn-refresh").onclick = () => refreshFirmwareStatus();
   $("#fw-btn-export").onclick = exportFirmwareTrace;
+  $("#fw-errors-only").onchange = () => renderFirmwareActivity(S.fwProbe);
+  $("#fw-btn-issues").onclick = showFirmwareIssues;
+  $("#fw-history-panel").ontoggle = () => {
+    if ($("#fw-history-panel").open) void refreshFirmwareActivity();
+  };
   $("#fw-btn-verify").onclick = () => startFirmware("verify");
   $("#fw-btn-patch").onclick = () => startFirmware("patch");
   $("#fw-btn-continue").onclick = () => startFirmware("patch", { continueDfu: true });

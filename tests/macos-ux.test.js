@@ -813,6 +813,93 @@ test("September public V5 still offers the normal V6 upgrade and manual selectio
   assert.deepEqual(starts, [{ mode: "patch" }]);
 });
 
+test("firmware previews simultaneous official and patch changes without changing the selected operation", async () => {
+  const { state, run, get, starts, replies } = firmwareSession(5);
+  state.fwProbe.upgrade_target = { build_string: november, label: "内测版" };
+  run("renderFirmwareView()");
+  assert.match(get("#fw-official").text, /出厂版.*→.*内测版/);
+  assert.match(get("#fw-patch").text, /V5.*→.*V6/);
+  assert.deepEqual(starts, []);
+  await run('startFirmware("patch")');
+  assert.deepEqual(starts, [{ mode: "patch" }]);
+  state.fwJob.prompt = { id: "p", kind: "confirm_write", details: { mode: "patch", ...releaseCaps(6),
+    source_kind: "official_base_upgrade", device_build_string: factory, build_string: november } };
+  run("renderFirmwareView()");
+  const sheet = get("#fw-prompt").querySelectorAll("details")[0];
+  sheet.open = true;
+  run("renderFirmwareView()");
+  assert.equal(get("#fw-prompt").querySelectorAll("details")[0], sheet);
+  assert.match(get("#fw-prompt").text, /出厂版.*→.*内测版/);
+  state.fwJob.targetChanged = true;
+  run("renderFirmwareView()");
+  assert.match(get("#fw-prompt").text, /不符/);
+  assert.deepEqual(replies, []);
+});
+
+test("spacing in the same official build never offers a base update", () => {
+  const { state, run, get } = firmwareSession(6);
+  state.fwProbe.upgrade_target = { build_string: factory.replace("  ", " ") };
+  run("renderFirmwareView()");
+  assert.equal(get("#fw-btn-patch").disabled, true);
+  assert.doesNotMatch(get("#fw-official").text, /→/);
+});
+
+test("the firmware tracker labels per-phase percentages and does not invent them between steps", () => {
+  const { state, run, get } = firmwareSession(5);
+  state.fwJob = { active: true, step: 4, mode: "patch", total: 6, logs: [] };
+  run("renderFirmwareView()");
+  assert.equal(get("#fw-steps").children[3]["aria-current"], "step");
+  assert.equal(get("#fw-progress-pct").text, "");
+  run('handleFirmwareEvent({ type:"progress", phase:"download", percent:60, detail:"正在下载" })');
+  assert.equal(get("#fw-progress-pct").text, "下载 60%");
+  run('handleFirmwareEvent({ type:"step", step:5 })');
+  assert.ok(get("#fw-progress-bar").classes.has("hidden"));
+  assert.equal(get("#fw-steps").children[4]["aria-current"], "step");
+});
+
+test("firmware history filters issues and the failure card copies the matching sanitized operation", async () => {
+  const { context, state, run, get } = firmwareSession(6);
+  const copies = [];
+  context.window.neos.copyText = async text => { copies.push(text); return { ok: true }; };
+  state.fwProbe = { ...state.fwProbe, activity: [
+    { at_ms: 10, mode: "verify", outcome: "verified", confirmed: 300 },
+    { at_ms: 8, id: 7, mode: "patch", version: 6, outcome: "error", phase: "display",
+      build: factory, code: "DISPLAY_UNVERIFIED", checkpoint: "startup_checked", winerror: 31 },
+  ] };
+  state.fwJob = { mode: "patch", active: false, logs: ["private-path"], result: {
+    type: "error", historyId: 7, code: "DISPLAY_UNVERIFIED", message: "private-reason",
+  } };
+  run("renderFirmwareView()");
+  assert.equal(get("#fw-history").children.length, 2);
+  get("#fw-errors-only").checked = true;
+  run("renderFirmwareActivity(S.fwProbe)");
+  assert.equal(get("#fw-history").children.length, 1);
+  const copy = id => get(id).querySelectorAll("button").find(b => b.text === "复制摘要").onclick();
+  await copy("#fw-history");
+  await copy("#fw-result");
+  assert.equal(copies[0], copies[1]);
+  assert.match(copies[0], /DISPLAY_UNVERIFIED.*WinError 31.*启动检查通过/);
+  assert.ok(copies[0].includes(factory));
+  assert.doesNotMatch(copies[0], /private-|300 帧/);
+});
+
+test("failed transfers expose local incident history without probing USB or applying stale reads", async () => {
+  const { context, state, run, get } = firmwareSession(6);
+  state.status.device.dual_hid = { active: false, error: "private-device" };
+  context.window.neos.firmwareStatus = () => assert.fail("unexpected USB probe");
+  context.window.neos.firmwareActivity = async () => [{ at_ms: 1, mode: "screen", outcome: "error",
+    stage: "EP0 Feature", winerror: 31, lost: true, disconnectError: 1167 }];
+  run("renderFirmwareView()");
+  assert.match(get("#fw-state-desc").text, /常规 HID/);
+  assert.equal(get("#fw-btn-issues").classes.has("hidden"), false);
+  await run("refreshFirmwareActivity()");
+  assert.match(get("#fw-history").text, /连接断开.*EP0 Feature.*WinError 31.*WinError 1167/);
+  const pending = run("refreshFirmwareActivity()");
+  state.fwProbe = { supported: true };
+  await pending;
+  assert.equal(state.fwProbe.activity, undefined);
+});
+
 test("V6 verification shows the active transport even when firmware advertises both", () => {
   const { run, state, get } = firmwareSession(6);
   state.status.device.build = baselines[0].build_string;
