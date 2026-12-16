@@ -339,13 +339,15 @@ flags2 u32 LE | max_region_bytes u32 LE | cache_pool_bytes u32 LE | rx_ring_slot
   - bit 5 (`0x0020`): **Read-only hardware diagnostics (`A5 3B 09`)**. Returns `09` followed by `<BBBBIIIIIBB`:
     `direct`, `bl_override`, `bl_percent`, `stock_bl_percent`, `overflow_count`, `dma2d_ops`, `flips`,
     `lcd_l0_addr`, `front_addr`, `ring_peak`, `tx_peak`.
-  - bit 10 (`0x0400`) 表示双通道 HID 实时图像。V6 默认启用，`flags2=0x43f`。V5 双通道实验版也返回 `0x43f`，普通 V5 返回 `0x3f`。
+  - bit 10 (`0x0400`) 表示支持双通道 HID 实时图像。V6 的 `flags2=0x43f`。V5 双通道实验版也返回 `0x43f`，普通 V5 返回 `0x3f`。
     判断是否需要升级时还要读取补丁版本。主机退回单通道不改变固件能力位。
     位 6 至 9 为早期测速功能，不能用来判断是否能显示双通道图像。
 
 ### 5.3i 双通道 HID 图像
 
-沿用单个 HID 接口，无报告 ID。主机先验证 HELLO 和系统报告描述符。以下命令均使用原 `A5 3B`
+沿用单个 HID 接口，无报告 ID。主机先验证 HELLO 和系统报告描述符。V6 还按[原厂构建选择写入顺序](USB_HID.md)。
+兼容模式下只保留一个 EP2 尾包，等最后一份 EP0 Feature 完成后再提交尾包。帧格式和确认规则保持不变。
+以下命令均使用原 `A5 3B`
 封装、校验和及 64 字节补零，只有 Feature 数据使用独立格式。控制字段均为小端，图像内容沿用 BA 的原字节序。
 
 | 方向 | 子命令 | 参数 |

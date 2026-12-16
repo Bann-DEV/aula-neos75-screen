@@ -87,6 +87,37 @@ def _dual(connect, monkeypatch, *, feature=None, control=None):
     return screen, wire
 
 
+@pytest.mark.parametrize("build", ["V1.0.3 Sep  6 2026 20:47:09", "V1.0.3 Sep 6 2026 20:47:09", None])
+def test_v6_serializes_high_speed_reports_from_first_cache_fill(connect, monkeypatch, build):
+    import fake_device
+    import threading
+
+    monkeypatch.setattr(fake_device, "BUILD", build)
+    writes = []
+    owner = threading.get_ident()
+
+    def record(kind):
+        writes.append((kind, threading.get_ident()))
+
+    screen, wire = _dual(connect, monkeypatch, feature=lambda _: record("feature"), control=record)
+    assert screen.hello().dual_hid and screen.dual_hid_active
+    assert screen.set_pages(3) == 0
+    jpeg = encode_jpeg(gradient((480, 360)))
+    for send in (lambda: screen.cache_page(1, jpeg), lambda: screen.show_jpeg(jpeg),
+                 lambda: screen.show_region(encode_jpeg(gradient((320, 64))), 16, 16)):
+        writes.clear()
+        assert send().shown
+        data = [(kind, thread) for kind, thread in writes if kind in
+                (c.RT_DUAL_START, "feature", c.RT_DUAL_SIDE, c.RT_DUAL_COMMIT)]
+        assert len(data) >= 4
+        assert data == [(c.RT_DUAL_START, owner)] + [("feature", owner)] * (len(data) - 3) + [
+            (c.RT_DUAL_SIDE, owner), (c.RT_DUAL_COMMIT, owner)]
+    trace = screen.display_trace()
+    assert screen.dual_hid_frames == 3 and trace["cache_confirmed"] == 1
+    assert trace["dual_confirmed"] == trace["confirmed"] == 2 and trace["first_error"] is None
+    assert not any(r[0] == c.BA for r in wire.written)
+
+
 def test_read_during_commit_and_count_only_confirmed_foreground_frames(connect, monkeypatch):
     busy, release = Event(), Event()
 

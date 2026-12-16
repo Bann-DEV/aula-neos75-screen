@@ -34,6 +34,9 @@ _KEEPALIVE_TICK_MAX_S = 0.5
 _KNOB_RETRIES = 3            # show(): resend a frame the knob interrupted while the slot is visible
 _STALE_EVENT_GRACE_S = 0.5  # how long a start's ACK may trail a stale frame-done
 _HIDDEN_EVENT_WAIT_S = 0.25  # a 05 frame-done precedes the device's hidden event by one report
+# Keep concurrent OUT writes on these bases. September public (20:47:09)
+# and unidentified V6 builds use the same fast reports without overlap.
+_V6_CONCURRENT_BUILDS = {"V1.0.3 Sep 6 2026 23:18:16", "V1.0.3 Nov 11 2026 00:21:02"}
 
 
 @dataclass(frozen=True)
@@ -168,6 +171,7 @@ class Screen:
         self._timeouts = timeouts or Timeouts()
         self._events: deque[FrameDone] = deque()
         self._hello: Hello | None = None
+        self._version: VersionInfo | None = None
         self._entered = False
         self._closed = False
         self._io = threading.RLock()            # one writer at a time; held for whole BA streams
@@ -180,6 +184,7 @@ class Screen:
         # that page. None: untagged. Set by whoever renders per page (the widget runner).
         self.frame_page: int | None = None
         self.use_dual_hid = True
+        self.dual_hid_serialized = False
         self.dual_hid_frames = 0
         self.dual_hid_error: str | None = None
         self._dual_supported = False
@@ -342,7 +347,16 @@ class Screen:
             warnings.warn(f"screen speaks realtime protocol v{hello.proto_version}; this SDK supports "
                           f"{supported}, so realtime is disabled", stacklevel=2)
         self._hello = hello
-        self._dual_supported = hello.dual_hid and self._t.supports_dual_hid()
+        dual_supported = hello.dual_hid and self._t.supports_dual_hid()
+        if dual_supported and hello.patch_version == 6:
+            try:
+                build = self.version().build
+            except OSError:  # optional stock query timed out or failed
+                build = ""
+            self.dual_hid_serialized = " ".join(build.split()) not in _V6_CONCURRENT_BUILDS
+        else:
+            self.dual_hid_serialized = False
+        self._dual_supported = dual_supported
         return hello
 
     @property
@@ -667,7 +681,8 @@ class Screen:
                 page = self.frame_page if self.capabilities.page_tag and stream[:2] != c.CACHE_STREAM_MAGIC else None
                 if page is not None and not 0 <= page < c.MAX_HOST_PAGES:
                     raise ValueError("invalid host page")
-                frame = dual.build_frame(stream_type, stream, 0 if page is None else page + 1)
+                frame = dual.build_frame(stream_type, stream, 0 if page is None else page + 1,
+                                         serialized=self.dual_hid_serialized)
                 self._drain()
                 try:
                     done = dual.transfer(self._t, frame, self._timeouts.reply, self._timeouts.frame_done,
@@ -1169,8 +1184,11 @@ class Screen:
         return p.class11_reply_text(reply, sub) or ""
 
     def version(self) -> VersionInfo:
-        """Model and build strings (11 01 / 11 02). Read-only."""
-        return VersionInfo(self._class11_text(c.CLASS11_MODEL), self._class11_text(c.CLASS11_BUILD))
+        """Model and build strings (11 01 / 11 02), immutable for this HID connection."""
+        with self._io:
+            if self._version is None:
+                self._version = VersionInfo(self._class11_text(c.CLASS11_MODEL), self._class11_text(c.CLASS11_BUILD))
+            return self._version
 
     def next_page(self) -> None:
         """Show the next stock page. Warning: the firmware saves the page to internal flash about 2 s later."""

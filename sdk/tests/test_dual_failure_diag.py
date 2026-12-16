@@ -1,4 +1,5 @@
 """Dual-HID first-failure diagnostics with both lanes and all control traffic in memory."""
+import json
 import struct
 import time
 
@@ -68,6 +69,7 @@ class _FaultTransport(MockTransport):
                 return
             self.inject(p.build_realtime(sub, b"\0" + report[10:14]))
         elif sub == c.RT_DUAL_SIDE:
+            self._fail("first_side")
             if struct.unpack_from("<H", report, 10)[0] == 1:
                 self._fail("EP2")
         elif sub == c.RT_DUAL_COMMIT:
@@ -174,3 +176,76 @@ def test_successful_replay_does_not_chain_first_error_to_later_frame():
         with pytest.raises(OSError) as caught:
             _show(screen)
         assert caught.value is t.ba_error and caught.value.__cause__ is None
+
+
+@pytest.mark.parametrize("fault,stage", [("EP0", "EP0 Feature 2/3"), ("first_side", "EP2 Side 1/1")])
+def test_serialized_write_failure_aborts_and_replays_once(monkeypatch, fault, stage):
+    import fake_device
+
+    monkeypatch.setattr(fake_device, "BUILD", "V1.0.3 Sep  6 2026 20:47:09")
+    t = _FaultTransport(fault)
+    t.ba_error = None
+    with Screen.open(t, keepalive=False) as screen:
+        assert screen.dual_hid_active and screen.dual_hid_serialized
+        assert _show(screen).shown and _show(screen).shown
+        assert not screen.dual_hid_active and t.first.dual_hid_stage == stage
+        assert t.steps == [fault, "ABORT"] and t.fake.frames_ok == 2
+        assert screen.display_trace()["first_error"]["winerror"] == 31
+
+
+@pytest.mark.parametrize("build,normalized,stage", [
+    ("V1.0.3 Sep  6 2026 20:47:09", "V1.0.3 Sep 6 2026 20:47:09", "EP0 Feature 2/3"),
+    ("V1.0.3 Sep  6 2026 23:18:16", "V1.0.3 Sep 6 2026 23:18:16", "EP0 Feature 2/2"),
+])
+def test_feature_loss_reconnect_and_runner_restart_keep_ba_for_same_build(tmp_path, monkeypatch, build, normalized, stage):
+    import fake_device
+    from neos75screen.errors import DeviceLost
+    from neos75screen.service import engine as service
+    from neos75screen.service.paths import Settings
+
+    monkeypatch.setenv("NEOS75_HOME", str(tmp_path))
+    monkeypatch.setattr(fake_device, "BUILD", build)
+    monkeypatch.setattr(service, "RETRY_S", 0.01)
+    engine = service.Engine(Settings(run_on_start=False), fake=True, config=tmp_path / "pages.json", log_stdout=False)
+    attempts = []
+    errors = []
+
+    def open_screen():
+        t = _FaultTransport("EP0", reader_lost=True)
+        t.ba_error = None
+        return Screen.open(t, keepalive=False)
+
+    def run(runner, seconds):
+        screen = runner.screen
+        assert engine.status()["device"]["dual_hid"]["serialized"] == (fake_device.BUILD.endswith("20:47:09"))
+        attempts.append(screen.dual_hid_active)
+        if len(attempts) == 1:
+            try:
+                _show(screen)
+            except OSError as exc:
+                errors.append((exc.winerror, exc.dual_hid_stage))
+                raise DeviceLost(screen.lost) from exc
+        elif len(attempts) in (2, 3):
+            _show(screen)
+        raise service._Stop
+
+    monkeypatch.setattr(engine, "_open_screen", open_screen)
+    monkeypatch.setattr(service.ServiceRunner, "run", run)
+    monkeypatch.setattr(engine.knobs, "screen_session", lambda: None)
+    try:
+        engine._want_run = True
+        engine._run_loop()
+        assert errors == [(31, stage)]
+        assert attempts == [True, False]
+        for banner in (normalized, "V1.0.3 Nov 11 2026 00:21:02"):
+            monkeypatch.setattr(fake_device, "BUILD", banner)
+            engine._run_loop()
+        assert attempts == [True, False, False, True]
+        history = [json.loads(row) for row in (tmp_path / "screen-history.jsonl").read_text().splitlines()]
+        assert next(row for row in history if row["event"] == "lost")["trace"]["first_error"]["winerror"] == 31
+        closed = [row["trace"] for row in history if row["event"] == "closed"]
+        assert len(closed) == 3
+        for trace in closed[:2]:
+            assert trace["channel"] == "ba" and trace["confirmed"] == 1 and trace["first_error"] is None
+    finally:
+        engine.close()

@@ -173,8 +173,10 @@ knob is on a stock page (nothing is sent then).
 
 `device.capabilities.dual_hid` 表示固件支持双通道图像。
 连接期间可通过 `device.dual_hid.active` 查看 SDK 当前是否可用双通道。
+`active` 和 `serialized` 均为 `true` 时使用双通道兼容模式。主机先发完高速 Feature 报告，再发一个中断 OUT 尾包。只在 `active` 为 `true` 时解读 `serialized`。
 `frames` 是当前连接中双通道成功完成的图像传输数，包含页缓存写入。
-使用普通 BA 的小帧不增加该计数。切回普通 BA 时，`error` 会记录触发自动回退的原因。
+使用普通 BA 的小帧不增加该计数。传输失败后切回 BA 时，`error` 会记录触发自动回退的原因。
+若因之前的双通道故障在重连时选择常规 HID，`active` 为 `false`，本次连接的 `error` 为 `null`。固件能力位保持不变。
 
 ## Events (`GET /api/events`)
 

@@ -47,6 +47,11 @@ function firmwareTarget(probe, info) {
  * }} FirmwareUpgradeInfo
  */
 
+function activeHidLabel(dual) {
+  if (!dual.active) return "常规 HID";
+  return dual.serialized ? "双通道 HID 兼容模式" : "双通道 HID";
+}
+
 function screenReconnectPaused(status) {
   return status?.runner?.state === "error" &&
     (status.runner.error_code || status.device?.error_code) === "SCREEN_UNSTABLE";
@@ -615,7 +620,7 @@ function buildDiagnosticReport(ctx) {
   if (d.capabilities?.patch_version) {
     lines.push(`屏幕补丁 V${d.capabilities.patch_version} · ${d.capabilities.dual_hid ? "支持双通道 HID" : "常规 HID"}`);
     if (d.capabilities.dual_hid && d.dual_hid) {
-      lines.push(`当前使用${d.dual_hid.active ? "双通道" : "常规"} HID · 双通道已显示 ${d.dual_hid.frames ?? 0} 帧`);
+      lines.push(`当前使用${activeHidLabel(d.dual_hid)} · 双通道已显示 ${d.dual_hid.frames ?? 0} 帧`);
       if (d.dual_hid.error) lines.push(`双通道回退原因 · ${d.dual_hid.error}`);
     }
   }

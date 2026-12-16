@@ -11,12 +11,15 @@ from neos75screen.transport import MockTransport
 
 
 @pytest.mark.parametrize("size", [9, 512, 2036, 2037, 2087, 2173, 2174, 4346, 65536, 172800])
-def test_split_reassembles_once(size):
+@pytest.mark.parametrize("serialized", [False, True])
+def test_split_reassembles_once(size, serialized):
     stream = bytes(i % 251 for i in range(size))
-    f = dual.build_frame(c.STREAM_JPEG, stream, 8, cookie=7)
+    f = dual.build_frame(c.STREAM_JPEG, stream, 8, cookie=7, serialized=serialized)
     magic, cookie, length, crc, tail, kind, tag = struct.unpack_from(c.DUAL_START_FORMAT, f.start, 6)
     assert (magic, cookie, length, crc, kind, tag) == (b"DHD1", 7, size, zlib.crc32(stream), 0x5a, 8)
     assert f.features and f.sides and 0 < tail < size
+    if serialized:
+        assert len(f.sides) == 1 and tail == min(51, size - 1)
     assert all(len(r) == 2048 for r in f.features)
     head = b"".join(r[12:] for r in f.features)
     assert not any(head[size-tail:])

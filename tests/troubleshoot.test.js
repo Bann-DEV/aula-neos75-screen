@@ -306,6 +306,17 @@ test("copy-text IPC enforces main-window frame authorization before writing clip
   }
 });
 
+test("diagnostics report serialized high-speed V6 independently of BA fallback", () => {
+  const report = ts.buildDiagnosticReport({
+    status: { service: {}, device: { state: "connected", realtime: true,
+      capabilities: { patch_version: 6, flags2: 0x43f, dual_hid: true },
+      dual_hid: { active: true, serialized: true, frames: 3, error: null },
+    } },
+  });
+  assert.match(report, /当前使用双通道 HID 兼容模式 · 双通道已显示 3 帧/);
+  assert.doesNotMatch(report, /双通道回退原因/);
+});
+
 test("getFirmwareUpgradeInfo detects older patch_version/flags, ignores latest/stock/fake, and stays synced with firmware", () => {
   const flasher = require(path.join(ROOT, "app", "main", "flasher.js"));
   const makePatchSrc = fs.readFileSync(path.join(ROOT, "firmware", "make_patch.py"), "utf8");

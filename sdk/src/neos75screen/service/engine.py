@@ -240,6 +240,7 @@ class Engine:
         self._uploading = False
         self._want_run = False
         self._early_loss_at: float | None = None  # pending retry, including a manual restart
+        self._ba_builds: set[tuple[int, str]] = set()  # failed dual transfers followed by a startup disconnect
         self._last_display_trace: dict | None = None
         self._history_lock = threading.Lock()
         self._trace_id: str | None = None
@@ -724,7 +725,14 @@ class Engine:
                     raise StockFirmware("stock firmware: realtime display unavailable")
                 caps = getattr(screen, "capabilities", None)
                 dual_capable = getattr(caps, "dual_hid", False)
-                if not dual_capable:
+                if dual_capable:
+                    build_key = (caps.patch_version, " ".join(self.device_info.get("build", "").split()))
+                    if build_key in self._ba_builds:
+                        screen.use_dual_hid = False
+                        self.log("此前双通道传输失败后屏幕断开，本次使用常规 HID。")
+                    elif screen.dual_hid_active and screen.dual_hid_serialized:
+                        self.log("双通道 HID 兼容模式，先发送高速数据，再发送尾包。")
+                else:
                     previous_early_loss = False
                 self._early_loss_at = None
                 if getattr(caps, "live_backlight", False) and getattr(caps, "hw_diag", False):
@@ -745,7 +753,8 @@ class Engine:
                 self._record_display("connected", screen, build=self.device_info.get("build"),
                                      version=getattr(caps, "patch_version", None),
                                      flags2=getattr(caps, "flags2", None),
-                                     dual_active=bool(getattr(screen, "dual_hid_active", False)))
+                                     dual_active=bool(getattr(screen, "dual_hid_active", False)),
+                                     dual_serialized=bool(getattr(screen, "dual_hid_serialized", False)))
                 self._set_device("connected")
                 self.log(f"screen connected ({'fake' if self.fake else self.device_info.get('model', 'device')})")
                 if dual_capable:
@@ -803,11 +812,16 @@ class Engine:
                                  f"双通道启用={getattr(screen, 'dual_hid_active', False)}，"
                                  f"双通道完成帧={getattr(screen, 'dual_hid_frames', 0)}，"
                                  f"双通道错误={getattr(screen, 'dual_hid_error', None) or '无'}")
+                        # A new Screen forgets the per-connection fallback. Keep it
+                        # for this build across reconnects and manual runner restarts.
+                        if screen.dual_hid_error:
+                            self._ba_builds.add(build_key)
                         if previous_early_loss:
                             unstable = True
                             self.log(UNSTABLE_HINT)
                             break
-                        self.log("等待屏幕重新启动，下一次连接按固件声明的通道重新验证。")
+                        self.log("等待屏幕重新启动，重连后使用常规 HID。" if not screen.dual_hid_active
+                                 else "等待屏幕重新启动，重连后重新验证显示。")
                     previous_early_loss = elapsed < EARLY_LOSS_S
                 self._set_runner("waiting", "键盘屏幕已断开", "DEVICE_LOST")
             except DeviceNotFound as exc:
@@ -1537,7 +1551,7 @@ class Engine:
                        "display_trace": screen.display_trace() if screen is not None and hasattr(screen, "display_trace") else None,
                        "last_display_trace": self._last_display_trace,
                        **({"dual_hid": {"active": screen.dual_hid_active, "frames": screen.dual_hid_frames,
-                                        "error": screen.dual_hid_error}}
+                                        "serialized": screen.dual_hid_serialized, "error": screen.dual_hid_error}}
                           if screen is not None and hasattr(screen, "dual_hid_active") else {}),
                        **({"backlight": dict(self.backlight)} if self.backlight is not None else {})},
             "keyboard": self.keyboard,

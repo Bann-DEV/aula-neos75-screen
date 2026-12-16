@@ -493,7 +493,7 @@ def test_a_screen_that_appears_again_is_opened_after_its_boot(home: Path, monkey
     (4, False, [(1, 0), (1, 0)], [(0, False, 2), (24, False, 2), (48, False, 2)], False),
 ])
 def test_early_disconnect_guard(home, monkeypatch, version, feature, losses, expected, unstable):
-    """No channel change on reconnect, even after a DFU timeout."""
+    """A disconnect without a dual transfer error does not change the channel, even after a DFU timeout."""
     from dataclasses import replace
     from types import SimpleNamespace
     from neos75screen import transport

@@ -63,6 +63,10 @@ def test_dual_build_is_pinned_and_restorable(dual_build):
 
 class Controller(bench.Controller):
     def interrupt(self, report):
+        # These read-only strings come from the stock task outside the emulator.
+        if report[:2] in (b"\x11\x01", b"\x11\x02"):
+            text = "ZG06_2.31_V2.0" if report[1] == 1 else self.m.meta["build_string"]
+            return [report[:2] + bytes(6) + text.encode()]
         before = len(self.m.sent)
         self.m.hid(report)
         for _ in range(8):
@@ -164,6 +168,23 @@ def expect_ack(device, report, cookie=COOKIE):
     replies = device.interrupt(report)
     assert len(replies) == 1 and p.a5_checksum_ok(replies[0])
     assert replies[0][5:11] == struct.pack("<BBI", report[5], 0, cookie)
+
+
+def test_ep2_status_during_feature_stalls_before_any_decode(active, pixels):
+    # Fault injection, not a USB timing model. The stock IRQ acknowledges DONE
+    # before dispatch. If the shared status then identifies EP2 rather than EP0,
+    # the compiled Feature handler must stall instead of using that payload.
+    expect_ack(active, start(pixels, 51, kind=c.STREAM_RGB565))
+    assert active.setup(FEATURE) == ARM_OUT
+    active.writes.clear()
+    active.m.uc.mem_write(bench.RX0, side_report(pixels[-51:]))
+    active.put(bench.DEVIF, 0)
+    active.put(bench.EPIF, 1 << 16)
+    active.status = (64 << 22) | (2 << 16) | 1
+    active.m.call("irq")
+    assert_stall(active.writes)
+    assert not active.m.decode_calls and not active.m.state().ok
+    expect_ack(active, p.build_realtime(c.RT_DUAL_ABORT, struct.pack("<I", COOKIE)))
 
 
 def test_feature_and_interrupt_interleave_with_gui_ticks(active, jpeg):
@@ -429,6 +450,28 @@ def test_sdk_ignores_unrelated_or_corrupted_replies(active, pixels, monkeypatch)
     monkeypatch.setattr(transport, "_write_report", write)
     done = dual.transfer(transport, frame, 0.5, 0.5)
     assert done.shown and done.seq == 1
+
+
+def test_default_channel_for_installed_build_including_page_cache(device, jpeg):
+    transport = DualTransport(device)
+    m = device.m
+    with Screen.open(transport, keepalive=False) as screen:
+        serial = m.meta["variant"] == "release" and m.meta["target"] == "cloud_20260906_2047"
+        assert screen.capabilities.dual_hid and screen.dual_hid_active
+        assert screen.dual_hid_serialized == serial
+        screen.ack_window = 3
+        assert screen.set_pages(3) == 0
+        assert screen.cache_page(1, jpeg).shown
+        assert screen.show_jpeg(jpeg).shown
+        trace = screen.display_trace()
+        assert trace["confirmed"] == trace["cache_confirmed"] == 1
+        assert trace["dual_confirmed"] == 1 and trace["first_error"] is None
+        assert transport.features and not any(r[0] == c.BA for r in transport.written)
+        if serial:
+            assert sum(r[:2] == b"\xA5\x3B" and r[5] == c.RT_DUAL_SIDE for r in transport.written) == 2
+        assert [r[3] for r in m.sent if p.is_frame_done(r)] == [11, 11]
+        ptr, size = m.decode_calls[-1][:2]
+        assert bytes(m.uc.mem_read(ptr, size)) == jpeg
 
 
 def test_sdk_selects_both_paths_and_receives_one_done(device, jpeg):

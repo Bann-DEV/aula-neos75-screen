@@ -774,7 +774,7 @@ function renderFirmwareUpgradeChrome() {
           ? "同步最新官方屏幕基线，保留实时屏幕功能。"
           : fwUp.reason === "flags" && ((fwUp.currentFlags2 ?? 0) & 0x400)
             ? "当前固件与正式版功能不一致，可更新到内置版本。"
-            : "双通道 HID 可加快实时画面传输，升级时保留原厂备份。";
+            : "在兼容设备上，双通道 HID 可加快实时画面传输。升级时保留原厂备份。";
         if (cta) cta.textContent = fwUp.reason === "flags" ? "前往更新" : "前往升级";
       }
     } else if (!fwUp) {
@@ -3977,8 +3977,8 @@ function renderFirmwareView() {
         "自动保留原厂固件备份",
       ]
       : [
-        "实时画面默认使用双通道 HID，加快图片和动画传输",
-        "电脑不支持双通道时，仍可用原有通道显示",
+        "兼容的设备可使用双通道 HID 加快画面传输",
+        "其他设备自动使用常规 HID",
       ];
   } else if (isStock) {
     titleText = "启用实时屏幕";
@@ -3992,7 +3992,7 @@ function renderFirmwareView() {
     notesHeading = "启用后即可使用";
     notes = [
       "在旋钮循环中新增 Page 7–14，支持实时音乐播放器、磁带、仪表盘与图片视频",
-      "支持双通道 HID，加快实时画面传输",
+      "兼容的设备可使用双通道 HID 加速",
       "安装前自动备份已核验的原厂固件",
     ];
   } else if (idlePatchReady) {
@@ -4035,8 +4035,9 @@ function renderFirmwareView() {
   verifyButton.classList.toggle("fw-cta", !showCta);
   hint.classList.toggle("hidden", !canVerify);
   hint.textContent = inDfu || dev.state !== "connected"
-    ? "验证不刷写固件。重连后将启动当前页面，按原有通道验证画面。"
-    : caps.dual_hid ? "验证会启动当前页面，保留双通道 HID，不刷写固件。"
+    ? "验证不刷写固件。重连后将启动当前页面并检查画面。"
+    : dev.dual_hid?.active ? `验证会启动当前页面，保留${activeHidLabel(dev.dual_hid)}，不刷写固件。`
+    : caps.dual_hid && dev.dual_hid?.active === false ? "验证会使用常规 HID 显示当前页面，不刷写固件。"
     : "验证会启动当前页面，不刷写固件。";
   btnPatch.textContent = ctaText || "立即升级";
   btnPatch.classList.toggle("hidden", !showCta || running);
@@ -4334,7 +4335,7 @@ function renderFirmwareView() {
     if (dev.build && dev.state === "connected" && !blocked && !running) addE("当前构建", dev.build);
     if (patched && !blocked && !running) {
       const feats = [];
-      if (caps.dual_hid) feats.push("双通道 HID");
+      if (caps.dual_hid && dev.dual_hid) feats.push(activeHidLabel(dev.dual_hid));
       if (caps.direct_fb) feats.push("直驱双缓冲");
       if (caps.live_backlight) feats.push("实时调光");
       if (caps.button_events) feats.push("按键直通");

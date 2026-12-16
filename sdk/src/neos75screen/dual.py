@@ -1,4 +1,4 @@
-"""One atomic RAM frame over concurrently scheduled Feature and interrupt OUT."""
+"""One atomic RAM frame over Feature and interrupt OUT, concurrent or serialized."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -26,9 +26,11 @@ class DualFrame:
     sides: tuple[bytes, ...]
     commit: bytes
     abort: bytes
+    serialized: bool = False
 
 
-def build_frame(stream_type: int, stream: bytes, tag: int = 0, *, cookie: int | None = None) -> DualFrame:
+def build_frame(stream_type: int, stream: bytes, tag: int = 0, *, cookie: int | None = None,
+                serialized: bool = False) -> DualFrame:
     """Split a valid realtime stream once, including the header in the CRC."""
     if (stream_type not in c.REALTIME_STREAM_TYPES or not 9 <= len(stream) <= c.V5_REGION_BYTES
             or not 0 <= tag <= c.MAX_HOST_PAGES):
@@ -37,11 +39,15 @@ def build_frame(stream_type: int, stream: bytes, tag: int = 0, *, cookie: int | 
         cookie = secrets.randbelow(0xffffffff) + 1
     if not 0 < cookie <= 0xffffffff:
         raise ValueError("invalid dual HID cookie")
-    # A 2 KiB SET_REPORT takes about 2.8 ms. Fit as much of the tail as possible
-    # into those interrupt slots when doing so saves a whole Feature transfer.
-    capacity = c.DUAL_PAYLOAD + 27 * c.DUAL_SIDE_PAYLOAD // 10
-    count = (len(stream) + capacity - 1) // capacity
-    tail = max(min(c.DUAL_SIDE_PAYLOAD, len(stream) - 1), len(stream) - count * c.DUAL_PAYLOAD)
+    # V6 requires a non-empty tail. In serial mode spend just one interrupt
+    # slot on it, even for long frames, and carry the rest on fast SET_REPORTs.
+    tail = min(c.DUAL_SIDE_PAYLOAD, len(stream) - 1)
+    if not serialized:
+        # A 2 KiB SET_REPORT takes about 2.8 ms. Use overlapping interrupt
+        # slots when doing so saves a whole Feature transfer.
+        capacity = c.DUAL_PAYLOAD + 27 * c.DUAL_SIDE_PAYLOAD // 10
+        count = (len(stream) + capacity - 1) // capacity
+        tail = max(tail, len(stream) - count * c.DUAL_PAYLOAD)
     split = len(stream) - tail
     start = p.build_realtime(c.RT_DUAL_START, struct.pack(
         c.DUAL_START_FORMAT, c.DUAL_START_MAGIC, cookie, len(stream), zlib.crc32(stream), tail, stream_type, tag))
@@ -54,7 +60,7 @@ def build_frame(stream_type: int, stream: bytes, tag: int = 0, *, cookie: int | 
                   for seq, i in enumerate(range(split, len(stream), c.DUAL_SIDE_PAYLOAD)))
     key = struct.pack("<I", cookie)
     return DualFrame(cookie, start, features, sides, p.build_realtime(c.RT_DUAL_COMMIT, key),
-                     p.build_realtime(c.RT_DUAL_ABORT, key))
+                     p.build_realtime(c.RT_DUAL_ABORT, key), serialized)
 
 
 def _mark_failure(exc: BaseException, stage: str) -> None:
@@ -65,37 +71,36 @@ def _mark_failure(exc: BaseException, stage: str) -> None:
 
 def _send_both(t: Transport, frame: DualFrame, on_stage: Callable[[str], None] | None = None) -> None:
     """Always fence the side writer before attempting either COMMIT or ABORT."""
-    stop = threading.Event()
+    stop = None if frame.serialized else threading.Event()
     errors: list[BaseException] = []
 
-    def side() -> None:
-        index = 0
-        try:
-            for index, packet in enumerate(frame.sides, 1):
-                if stop.is_set():
-                    return
+    def send(name: str, packets: tuple[bytes, ...], write: Callable[[bytes], None]) -> None:
+        for index, packet in enumerate(packets, 1):
+            if stop is not None and stop.is_set():
+                return
+            try:
                 if on_stage:
-                    on_stage("EP2 Side")
-                t.write(packet)
-        except BaseException as exc:
-            _mark_failure(exc, f"EP2 Side {index}/{len(frame.sides)}" if index else "EP2 Side")
-            errors.append(exc)
-            stop.set()
+                    on_stage(name)
+                write(packet)
+            except BaseException as exc:
+                _mark_failure(exc, f"{name} {index}/{len(packets)}")
+                if stop is None:
+                    raise
+                errors.append(exc)
+                stop.set()
+                return
 
-    writer = threading.Thread(target=side, name="neos75-ep2", daemon=True)
+    if frame.serialized:
+        # Both endpoints share the receive FIFO. Finish the control transfers
+        # before submitting any EP2 data, including the very first frame.
+        send("EP0 Feature", frame.features, t.write_feature)
+        send("EP2 Side", frame.sides, t.write)
+        return
+
+    writer = threading.Thread(target=send, args=("EP2 Side", frame.sides, t.write), name="neos75-ep2", daemon=True)
     writer.start()
-    index = 0
     try:
-        for index, packet in enumerate(frame.features, 1):
-            if stop.is_set():
-                break
-            if on_stage:
-                on_stage("EP0 Feature")
-            t.write_feature(packet)
-    except BaseException as exc:
-        _mark_failure(exc, f"EP0 Feature {index}/{len(frame.features)}" if index else "EP0 Feature")
-        errors.append(exc)
-        stop.set()
+        send("EP0 Feature", frame.features, t.write_feature)
     finally:
         writer.join()
     if errors:

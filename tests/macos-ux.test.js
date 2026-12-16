@@ -797,9 +797,41 @@ test("a verified baseline stays idle until a normal install, then display verifi
   }
 });
 
+test("September public V5 still offers the normal V6 upgrade and manual selection", async () => {
+  const { run, state, get, starts } = firmwareSession(5);
+  state.status.device.build = baselines[0].build_string;
+  state.view = "screen";
+  run("renderFirmwareUpgradeChrome()");
+  assert.equal(get("#fw-global-banner").classes.has("hidden"), false);
+  state.view = "firmware";
+  run("renderFirmwareView()");
+  assert.equal(get("#fw-btn-patch").text, "立即升级");
+  assert.equal(get("#fw-btn-verify").disabled, false);
+  assert.equal(get("#fw-btn-patch").disabled, false);
+  assert.equal(get("#fw-btn-version").disabled, false);
+  await run('startFirmware("patch")');
+  assert.deepEqual(starts, [{ mode: "patch" }]);
+});
+
+test("V6 verification shows the active transport even when firmware advertises both", () => {
+  const { run, state, get } = firmwareSession(6);
+  state.status.device.build = baselines[0].build_string;
+  state.status.device.dual_hid = { active: true, serialized: true, frames: 3, error: null };
+  run("renderFirmwareView()");
+  assert.match(get("#fw-verify-hint").text, /双通道 HID 兼容模式.*不刷写固件/);
+  assert.match(get("#fw-env-facts").text, /双通道 HID 兼容模式/);
+  state.status.device.dual_hid = { active: false, frames: 0, error: null };
+  run("renderFirmwareView()");
+  assert.match(get("#fw-verify-hint").text, /常规 HID.*不刷写固件/);
+  assert.match(get("#fw-env-facts").text, /常规 HID/);
+  assert.equal(get("#fw-btn-verify").disabled, false);
+  assert.equal(get("#fw-btn-patch").classes.has("hidden"), true);
+});
+
 test("verification starts only on request, does not flash and stays cancellable through all four stages", async () => {
   for (const scenario of ["dfu", "absent", "unstable", 3, 4, 5, 6]) {
     const { run, state, starts, get } = firmwareSession(typeof scenario === "number" ? scenario : null);
+    if (scenario === 6) state.status.device.dual_hid = { active: true, frames: 0, error: null };
     if (scenario === "dfu") state.fwProbe.dfu_present = true;
     if (scenario === "unstable") state.status.runner = { state: "error", error_code: "SCREEN_UNSTABLE" };
     run("renderFirmwareView()");
