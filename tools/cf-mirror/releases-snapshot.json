@@ -1,5 +1,50 @@
 [
   {
+    "tag_name": "v1.11.3",
+    "draft": false,
+    "prerelease": false,
+    "published_at": "2026-12-16T14:34:11Z",
+    "body": "### Page 5 离线图片与快速验证显示\n\n**修复 Page 5 写入后过早恢复实时显示的问题。只需更新桌面应用，无需重刷固件。**\n\n- 静图和动图传输结束后，应用会留出 3.5 秒让键盘加载 Page 5。进度到 99% 时请保持连接。等待期间若键盘断开或拒绝写入，应用会提示失败。\n- 如果传输完成后只有 Page 5 白屏，请先停止实时显示，拔下 USB 并关闭键盘。等小屏熄灭后再接回有线模式，转到 Page 5 查看。原图恢复后即可重新启动实时显示，无需重复写入。\n- 在自定义页面使用「快速验证显示」，应用会检查新画面的回执并持续观察 10 秒，期间保持当前显示会话。\n- 「屏幕固件」分开列出官方固件和补丁升级，支持查看设备历史、配套更新屏幕资源和按提示恢复。",
+    "assets": [
+      {
+        "name": "latest.yml",
+        "size": 541
+      },
+      {
+        "name": "Neos75Screen-1.11.3-arm64.dmg",
+        "size": 164754661
+      },
+      {
+        "name": "Neos75Screen-1.11.3-arm64.zip",
+        "size": 161008812
+      },
+      {
+        "name": "Neos75Screen-1.11.3-x64.dmg",
+        "size": 172713182
+      },
+      {
+        "name": "Neos75Screen-1.11.3-x64.zip",
+        "size": 168918795
+      },
+      {
+        "name": "Neos75Screen-Setup-1.11.3-arm64.exe",
+        "size": 139943042
+      },
+      {
+        "name": "Neos75Screen-Setup-1.11.3-arm64.exe.blockmap",
+        "size": 146857
+      },
+      {
+        "name": "Neos75Screen-Setup-1.11.3-x64.exe",
+        "size": 148587325
+      },
+      {
+        "name": "Neos75Screen-Setup-1.11.3-x64.exe.blockmap",
+        "size": 155409
+      }
+    ]
+  },
+  {
     "tag_name": "v1.11.2",
     "draft": false,
     "prerelease": false,
