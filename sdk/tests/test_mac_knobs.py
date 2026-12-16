@@ -490,6 +490,17 @@ def test_reenable_after_manual_collision_retains_originals(keyboard):
     assert fake.enc == original and fake.get_key(1, 1, 2) == 0x68
 
 
+def test_native_knob_listener_schedules_hid_once_for_both_modes():
+    swift = (Path(__file__).resolve().parents[2] / "native/macos/KnobSupport.swift").read_text(encoding="utf-8")
+    listener = swift.split("func listenKnobs(", 1)[1].split("\n}", 1)[0]
+    # A second registration aborts on macOS 27. The nested HID wait must not re-enter the Quartz tap.
+    assert "CFRunLoopAddCommonMode(loop, state.hidMode)" in listener
+    for call in ("IOHIDManagerScheduleWithRunLoop", "IOHIDManagerUnscheduleFromRunLoop"):
+        assert listener.count(call + "(") == 1
+        assert f"{call}(manager, loop, CFRunLoopMode.commonModes.rawValue)" in listener
+    assert "CFRunLoopAddSource(loop, source, .defaultMode)" in listener
+
+
 def test_native_shortcut_codes_match_mac_validation():
     swift = (Path(__file__).resolve().parents[2] / "native/macos/KnobSupport.swift").read_text(encoding="utf-8")
     for token, code in {"capslock": 0x39, "insert": 0x72, "help": 0x72, "numlock": 0x47}.items():
