@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from ..live import library
+from . import standby
 
 
 def data_dir() -> Path:
@@ -64,6 +65,7 @@ class Settings:
     extra_dirs: list[str] = field(default_factory=list)   # more widget folders (shown in the library)
     feed_grants: dict[str, list[str]] = field(default_factory=dict)  # explicit feed permissions for custom pages
     capabilities: dict[str, dict[str, Any]] = field(default_factory=dict)  # per-capability provider configs
+    standby: dict[str, Any] = field(default_factory=lambda: dict(standby.DEFAULTS))
 
     @classmethod
     def load(cls, path: Path | None = None) -> Settings:
@@ -91,6 +93,8 @@ class Settings:
             elif isinstance(current, list):
                 if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
                     raise ValueError(f"{key} must be a list of strings")
+            elif key == "standby":
+                value = standby.validate(value, current)
             elif key == "capabilities":
                 if (not isinstance(value, dict)
                         or not all(isinstance(k, str) and isinstance(v, dict)

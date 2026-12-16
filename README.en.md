@@ -183,7 +183,7 @@ sdk/.venv/bin/python tools/build_app.py --prebuilt-dir /path/to/prebuilt
 ## Acknowledgments & Inspiration
 
 - **Designer MSH**: Thanks for the original AULA Neos75 stock screen artwork used as the visual foundation for `neos_clock`, `neos_system`, `neos_player`, `neos_hifi_clock`, `neos_hifi_meters`, `neos_hifi_player`, `neos_nixie`, `neos_media`, and `neos_photo`.
-- **Community Member coolmanman**: Thanks for inspiring the extended screen pages (Focus Timer, Stereo Peak Meters, World Clock, Status Sign, Network Scope, Agent Tasks & Quota, Weather, Calendar, Meeting Status, Keymap Reference, Synced Lyrics, Typing Pace) and the Cover Flow view for Immersive Cover.
+- **Community Member coolmanman**: Thanks for inspiring the extended screen pages (Focus Timer, Stereo Peak Meters, World Clock, Status Sign, Network Scope, Agent Tasks & Quota, Weather, Calendar, Meeting Status, Keymap Reference, Synced Lyrics, Typing Pace, Cyber Aquarium, Matrix Rain) and the Cover Flow view for Immersive Cover.
 - **Open-Source Authors (MIT)**: [Tom Hazledine](https://codepen.io/tomhazledine/pen/RwxeVw) (CSS Cassette), [Paul Noble](https://codepen.io/paulnoble/pen/gbPGMZZ) (CSS Clock), [J Lopes](https://codepen.io/offeringofpie/pen/ogveLjq) (Skeuomorphic boombox), [K Rajtilak](https://github.com/rajtilak-2020/nixie-tube-clock) (nixie-tube-clock), and [Jordan Eldredge et al.](https://github.com/captbaritone/webamp) (Webamp). See [`design/SOURCES.md`](design/SOURCES.md) for full asset and font attributions.
 
 ---

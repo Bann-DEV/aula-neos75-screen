@@ -8,6 +8,41 @@ const capabilities = { bgra: true, png: true, cdp: true, events: true };
 const LIVE_PAINT_HZ = 240;
 const LIVE_GAP_MS = 180;
 
+// Only the authenticated service can subscribe. No key or mouse data leaves the OS.
+function sessionEvents(res, idle, monitor) {
+  /** @type {boolean | null} */
+  let locked = null;
+  let lastIdle = -1;
+  let lastSent = 0;
+  res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" });
+  function send(force = false) {
+    if (locked === null) {
+      const state = monitor.getSystemIdleState(1);
+      if (state !== "unknown") {
+        locked = state === "locked";
+        force = true;
+      }
+    }
+    const seconds = idle ? monitor.getSystemIdleTime() : 0;
+    const now = Date.now();
+    if (idle && !force && seconds === lastIdle && now - lastSent < 3000) return;
+    lastIdle = seconds;
+    lastSent = now;
+    res.write("data: " + JSON.stringify({ locked, seconds }) + "\n\n");
+  }
+  const lock = () => { locked = true; send(true); };
+  const unlock = () => { locked = false; send(true); };
+  monitor.on("lock-screen", lock);
+  monitor.on("unlock-screen", unlock);
+  const timer = setInterval(send, idle ? 250 : 3000);
+  res.once("close", () => {
+    clearInterval(timer);
+    monitor.removeListener("lock-screen", lock);
+    monitor.removeListener("unlock-screen", unlock);
+  });
+  send(true);
+}
+
 class HttpError extends Error {
   constructor(status, message) {
     super(message);
@@ -209,6 +244,10 @@ async function startRenderBridge({ BrowserWindow, nativeImage, createServer = ht
     const body = req.method === "POST" ? await readBody(req) : {};
     if (closing) throw new HttpError(503, "渲染服务正在关闭");
     if (req.method === "GET" && url.pathname === "/health") return { ok: true, capabilities };
+    if (req.method === "GET" && url.pathname === "/session") {
+      sessionEvents(res, url.searchParams.get("idle") === "1", require("electron").powerMonitor);
+      return;
+    }
     if (req.method === "DELETE" && url.pathname === "/pages") {
       clearPages();
       return { ok: true };
@@ -321,4 +360,4 @@ async function startRenderBridge({ BrowserWindow, nativeImage, createServer = ht
   };
 }
 
-module.exports = { startRenderBridge };
+module.exports = { startRenderBridge, sessionEvents };

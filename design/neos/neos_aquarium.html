@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="neos75:title" content="赛博鱼缸">
+<meta name="neos75:description" content="彩色字符鱼群和本地时钟，按屏幕确认键投喂。">
+<meta name="neos75:category" content="media">
+<meta name="neos75:credits" content='[{"label":"灵感来源","text":"致谢社区用户 coolmanman"}]'>
+<meta name="neos75:options" content='[
+  {"key":"water","type":"select","label":"水族箱配色","quick":true,"default":"coral","choices":[["coral","珊瑚暖海"],["blue","深海幽蓝"],["jade","终端翠绿"],["amber","琥珀复古"]]},
+  {"key":"clock","type":"bool","label":"显示时钟","on":"1","off":"0","default":true}
+]'>
+<meta name="neos75:actions" content='[{"id":"feed","label":"投喂","triggers":["screen:primary"]}]'>
+<link rel="stylesheet" href="neos.css"></head>
+<body data-scene="aquarium" data-fps="12" data-quality="78" data-status="off" data-pill="off" data-live-options data-preview-fields="">
+<canvas width="480" height="360"></canvas>
+<script src="../widgets/data.js"></script>
+<script src="screensavers.js"></script>
+<script src="saver-page.js"></script>
+<script src="status.js"></script></body></html>

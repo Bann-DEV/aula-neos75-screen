@@ -51,7 +51,7 @@ from . import cdp, feeds as feeds_mod, library, media_source, render
 from ._provider_util import finite_float
 from .apple_music import is_apple_music
 from .pacing import DEFAULT_FPS, MIN_FPS, AdaptiveFPS, IdlePoll, page_rates, wait_for_frame
-from .regions import (MAX_PIXELS as REGION_MAX_PIXELS, MAX_REGIONS as REGION_MAX_COUNT,
+from .regions import (MAX_PIXELS as REGION_MAX_PIXELS, MAX_REGIONS as REGION_MAX_COUNT, TILE,
                       dirty_regions, live_regions, solid_fill_rects)
 from .providers import ExternalMedia, MediaProvider, SpectrumProvider, SystemProvider
 
@@ -357,6 +357,7 @@ class WidgetRunner:
         if (screen is None) == (out_dir is None):
             raise ValueError("give either a screen or an out_dir")
         self.external_media = external_media
+        self.standby = None  # optional service-owned temporary display, outside the knob cycle
         self.feeds = feeds
         self.feed_policy = feed_policy or feeds_mod.FeedPolicy()
         self.on_subscriptions_changed = on_subscriptions_changed
@@ -821,8 +822,9 @@ class WidgetRunner:
             return None
         return pages if pages != self.pages else None
 
-    def _register(self) -> None:
-        """Tell the firmware how many pages there are; it answers with the page it shows."""
+    @contextlib.contextmanager
+    def _reset_cache(self):
+        """Serialize cache replacement with uploads, including lock-screen blanking."""
         # Bump epoch and flush queued stale UC jobs before waiting on an in-flight upload so the
         # sender thread cannot dequeue another stale job ahead of set_pages().
         self._cache_epoch += 1
@@ -840,6 +842,11 @@ class WidgetRunner:
             self._exit_frames.clear()
             self._cache_gen.clear()
             self._warm = True
+            yield
+
+    def _register(self) -> None:
+        """Tell the firmware how many pages there are; it answers with the page it shows."""
+        with self._reset_cache():
             if self.paged:
                 self.index = min(self.screen.set_pages(len(self.pages)), len(self.pages) - 1)
                 self.log(f"{len(self.pages)} page(s) in the knob cycle: "
@@ -954,8 +961,10 @@ class WidgetRunner:
                     self.log(f"widget -> {self.pages[self.index].name}")
                 widget = self.pages[self.index]
                 hidden = self._hidden and self.screen is not None
-                self._notify_foreground_change(widget, not hidden)
-                audio = widget in self._audio and not hidden
+                media_data = media.snapshot()
+                standby = self.standby and self.standby.prepare(hidden, bool(media_data.get("playing")))
+                self._notify_foreground_change(widget, not hidden and not standby)
+                audio = widget in self._audio and not hidden and not standby
                 if self._retry_audio.is_set():
                     self._retry_audio.clear()
                     if spectrum is not None and spectrum.status.get("state") == "permission_denied":
@@ -966,7 +975,12 @@ class WidgetRunner:
                 elif not audio and spectrum is not None:
                     spectrum.stop()
                     self.spectrum = spectrum = None
-                data = {"now": time.time() * 1000, **system.snapshot(), **media.snapshot(),
+                if standby:
+                    pacing = idle = None
+                    self._leave_page()
+                    self.standby.draw(browser)
+                    continue
+                data = {"now": time.time() * 1000, **system.snapshot(), **media_data,
                         **(spectrum.snapshot() if spectrum is not None else {"spec": [], "lvl_l": 0, "lvl_r": 0}),
                         **self._keyboard_status(), "page_label": library.page_label(self.index)}
                 self._notify_media_change(data)
@@ -1119,6 +1133,8 @@ class WidgetRunner:
             if self._sender is not None:
                 self._sender.stop()
                 self._sender = None
+            if self.standby is not None:
+                self.standby.close()
             system.stop()
             media.stop()
             self.media = self.spectrum = None
@@ -1163,7 +1179,7 @@ class WidgetRunner:
 
     @property
     def _cache_blocked(self) -> bool:
-        return self._hidden or self._target is not None or self._force.is_set()
+        return self._hidden or self._target is not None or self._force.is_set() or bool(self.standby and self.standby.stage)
 
     def _invalidate_preview(self, i: int, when: float) -> None:
         """An old queued write must not make the replacement look confirmed."""
@@ -1739,13 +1755,16 @@ class WidgetRunner:
                             y0 = min(y0, ry)
                             x1 = max(x1, rx + rw)
                             y1 = max(y1, ry + rh)
-                        rw, rh = x1 - x0, y1 - y0
-                        if rw > 0 and rh > 0 and rw * rh <= max_pixels:
+                        # Regions can start half a tile apart. Their union still needs JPEG tile sizes.
+                        rw = (x1 - x0 + TILE - 1) // TILE * TILE
+                        rh = (y1 - y0 + TILE - 1) // TILE * TILE
+                        if 0 < rw <= frame.width and 0 < rh <= frame.height and rw * rh <= max_pixels:
+                            x0, y0 = min(x0, frame.width - rw), min(y0, frame.height - rh)
                             try:
                                 if not self._still_on(self._sending_page):
                                     return None
                                 jpeg = encode_jpeg(
-                                    frame.crop((x0, y0, x1, y1)), quality, optimize=True, max_bytes=region_max
+                                    frame.crop((x0, y0, x0 + rw, y0 + rh)), quality, optimize=True, max_bytes=region_max
                                 )
                                 if not self._still_on(self._sending_page):
                                     return None

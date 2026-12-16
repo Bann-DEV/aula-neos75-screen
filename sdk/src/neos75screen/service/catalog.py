@@ -75,6 +75,8 @@ BUILTIN_CATEGORY: dict[str, tuple[str, int]] = {
     # 图片视频
     "neos_media": ("media", 10),
     "neos_photo": ("media", 20),
+    "neos_aquarium": ("media", 30),
+    "neos_rain": ("media", 40),
 }
 
 _CREDIT_MSH: dict[str, str] = {"label": "原版视觉", "text": "致谢设计师 MSH"}

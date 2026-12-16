@@ -251,8 +251,29 @@ func requestPermission(_ pane: String) -> JSON {
     }
 }
 
+// The display can sleep while the computer is still running. No input tap is required.
+func watchDisplays() throws {
+    let center = NSWorkspace.shared.notificationCenter
+    let sleep = center.addObserver(forName: NSWorkspace.screensDidSleepNotification,
+                                   object: nil, queue: .main) { _ in
+        try? jsonLine(["off": true])
+    }
+    let wake = center.addObserver(forName: NSWorkspace.screensDidWakeNotification,
+                                  object: nil, queue: .main) { _ in
+        try? jsonLine(["off": false])
+    }
+    defer {
+        center.removeObserver(sleep)
+        center.removeObserver(wake)
+    }
+    try jsonLine(["off": CGDisplayIsAsleep(CGMainDisplayID()) != 0])
+    while !shouldStop() {
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.4))
+    }
+}
+
 func usage() -> Never {
-    fputs("Usage: Neos75Helper capabilities | request-permission PANE | calendar [--start SEC] [--end SEC] | sensors [--interval SEC] | media-watch [--once | --interval SEC] [--system-media DIR] | audio-tap | knob-listen [options] | action-send\n", stderr)
+    fputs("Usage: Neos75Helper capabilities | request-permission PANE | calendar [--start SEC] [--end SEC] | sensors [--interval SEC] | media-watch [--once | --interval SEC] [--system-media DIR] | display-watch | audio-tap | knob-listen [options] | action-send\n", stderr)
     exit(2)
 }
 
@@ -325,6 +346,7 @@ enum Neos75Helper {
         do {
             switch args[0] {
             case "action-send": try actionWorker()
+            case "display-watch": try watchDisplays()
             case "knob-listen": try listenKnobs(Array(args.dropFirst()))
             case "capabilities": try jsonLine(capabilities())
             case "request-permission": try jsonLine(requestPermission(args[1]))

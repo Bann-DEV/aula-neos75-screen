@@ -386,6 +386,16 @@ def test_motion_adaptive_jpeg_quality_and_crisp_refinement(tmp_path: Path) -> No
     assert sent[-1] == ("region", reg_crisp, (112, 48))
     assert runner._peek_soft(None) == (False, None)
 
+    # Half-tile offsets across frames produced an invalid 328x128 refinement in the Hi-Fi player.
+    runner._mark_soft(None, False, [(136, 128, 320, 128), (144, 128, 320, 128)])
+    runner._send_refine = True
+    try:
+        shown = runner._show(shown, shown)
+    finally:
+        runner._send_refine = False
+    padded = encode_jpeg(shown.crop((136, 128, 472, 256)), 84, optimize=True)
+    assert sent[-1] == ("region", len(padded), (136, 128))
+
     # 5) Full-screen scene switch (shown is not None -> rects is None) drops to motion_q = 64,
     # stays soft through tiny crisp ticks, and refines even when a tiny tick arrives at settle time.
     shown = runner._show(img_b, shown)

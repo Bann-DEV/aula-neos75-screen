@@ -114,6 +114,17 @@ class _JsonLines:
         _close(self.proc)
 
 
+def watch_displays(stopped, notify):
+    stream = _JsonLines("display-watch")
+    try:
+        while not stopped.is_set():
+            for item in stream.read(0.5):
+                if isinstance(item.get("off"), bool):
+                    notify(item["off"])
+    finally:
+        stream.close()
+
+
 class MacSystemSensors:
     def __init__(self):
         self._stream = None

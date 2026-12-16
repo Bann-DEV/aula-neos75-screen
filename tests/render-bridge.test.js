@@ -3,7 +3,47 @@ const { EventEmitter } = require("node:events");
 const { Readable } = require("node:stream");
 const test = require("node:test");
 const vm = require("node:vm");
-const { startRenderBridge } = require("../app/main/render");
+const { startRenderBridge, sessionEvents } = require("../app/main/render");
+
+test("screen standby receives the initial lock state, unlock and lock, then detaches", () => {
+  for (const idle of [false, true]) {
+    const events = [];
+    const monitor = Object.assign(new EventEmitter(), {
+      getSystemIdleState: () => "locked",
+      getSystemIdleTime() { assert.ok(idle); return 42; },
+    });
+    const response = Object.assign(new EventEmitter(), {
+      writeHead(code) { assert.equal(code, 200); },
+      write(line) { events.push(JSON.parse(line.slice(5))); },
+    });
+    try {
+      sessionEvents(response, idle, monitor);
+      monitor.emit("unlock-screen");
+      monitor.emit("lock-screen");
+      assert.deepEqual(events, [true, false, true].map(locked => ({ locked, seconds:idle ? 42 : 0 })));
+    } finally {
+      response.emit("close");
+    }
+    assert.equal(monitor.listenerCount("lock-screen"), 0);
+    assert.equal(monitor.listenerCount("unlock-screen"), 0);
+  }
+});
+
+test("an unknown initial session stays unconfirmed until the desktop reports unlock", () => {
+  const monitor = Object.assign(new EventEmitter(), { getSystemIdleState: () => "unknown" });
+  const events = [];
+  const response = Object.assign(new EventEmitter(), {
+    writeHead() {},
+    write(line) { events.push(JSON.parse(line.slice(5)).locked); },
+  });
+  try {
+    sessionEvents(response, false, monitor);
+    monitor.emit("unlock-screen");
+    assert.deepEqual(events, [null, false]);
+  } finally {
+    response.emit("close");
+  }
+});
 
 function representation(w, h, scale = 1) {
   return {

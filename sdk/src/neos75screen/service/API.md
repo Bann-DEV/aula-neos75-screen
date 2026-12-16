@@ -58,7 +58,7 @@ The screen is opened only while the runner runs; `stop` releases it for other to
 | `POST /api/screen/page5` (alias `/api/screen/gif`) | `{path, fit?, quality?, max_frames?, speed?, max_fps?, start_s?, max_duration_s?}` | persistently save an image, animated image (GIF/WebP/APNG/TIFF), SVG or short video (MP4/WebM/MOV/...) onto stock Page 5 in external flash (`B0` static or `FC` 2–256 frame `UB` animation). Stops and resumes the live runner automatically; returns `{ok, mode, kind, frames, width, height, duration_ms, quality, bytes, space, clipped, extractor}` |
 | `POST /api/system/power` | `{"event":"suspend"}` 或 `{"event":"resume"}`，使用 `X-Neos75-Token` | `{ok, event, action}`，action 为 `stopped`、`started` 或 `ignored` |
 | `POST /api/runner/start` · `/stop` · `/restart` | | `{ok, runner}` |
-| `GET /api/settings` · `PUT /api/settings` | changes | `{run_on_start, interval, quality, extra_dirs, feed_grants, capabilities}` |
+| `GET /api/settings` · `PUT /api/settings` | changes | `{run_on_start, interval, quality, extra_dirs, feed_grants, capabilities, standby}` |
 | `GET /api/log` | | `[{time, message}]` (last 300) |
 | `GET /api/events` | | server-sent events, see below |
 | `GET /api/keyboard/via` | | the keyboard itself over VIA (not the screen): `connection` (wired / 2.4g), `protocol`, `layers`, `rows`, `cols`, `keymap[layer][row][col]`, `encoders[layer][encoder]` = `{cw, ccw, press}` (encoder 0 volume knob, 1 screen knob), `lighting`, `system` (item → value), `battery` `{percent, charging}`, `names` (code → label/name), `layout` (key rectangles with matrix positions, from the official definition; null without it), `macros` (16 action lists, see PUT below), `macro_space` `{count, size, used}`, `tap_dances` (`[{index, tap, hold, double_tap, tap_hold, term}]`), `labels` `{macros, tap_dances}` (index → name), `backup`, `backup_time`, `simulated` (the `--fake` keyboard). `macros`/`tap_dances` are null when the keyboard does not answer them. 409 when no keyboard is connected. The first read saves `keyboard_backup.json` |
@@ -145,6 +145,24 @@ Labels: index 0 is "Page 7" (the stock pages are 1-6).
 15 秒到期或主动删除后，小组件恢复显示 Windows SMTC 或 macOS Apple Music / Spotify 的最新状态。
 macOS 服务凭据位于 `~/Library/Application Support/neos75screen/service.json`。
 
+## 屏保与息屏
+
+`PUT /api/settings` 支持局部更新，例 `{"standby":{"enabled":true,"trigger":"either","mode":"both","scene":"aquarium","duration":5}}`。切换配置不会改写旋钮循环。自动联动需要桌面应用的会话事件。
+
+| `standby` 字段 | 默认值 | 可选值与含义 |
+| --- | --- | --- |
+| `enabled` | `false` | 布尔值，启用自动联动 |
+| `trigger` | `either` | `lock` 电脑锁定、`display` 显示器熄灭、`either` 两者任一、`idle` 无操作 |
+| `mode` | `off` | `off` 直接息屏、`saver` 仅屏保、`both` 先屏保再息屏 |
+| `minutes`、`off_minutes` | 5、15 | 无操作模式下开始屏保与息屏的累计分钟数，整数 1–60。两者都启用时后者须更大 |
+| `duration` | 5 | 锁定或熄灭触发 `both` 时屏保播放的分钟数，整数 1–60，重叠事件不续时 |
+| `keep_media` | `true` | 仅无操作模式下，媒体播放时推迟触发 |
+| `scene` | `aquarium` | `aquarium`、`rain`、`clock`、`hifi_clock`。锁定时两种时钟均改为息屏 |
+| `water`、`clock` | `coral`、`true` | 鱼缸配色 `coral`、`blue`、`jade`、`amber` 和是否显示时钟 |
+| `ink` | `green` | 字符雨配色 `green`、`ice`、`amber` |
+
+`GET /api/status` 的 `runner.standby.state` 取值为 `disabled`、`active`、四种画面名、`off`（自动息屏）、`manual`（手动息屏）或 `mask`（隐藏个人画面）。`locked` 为最近确认的锁定状态，`errors` 可包含 `session`、`display`、`brightness`、`render`。无运行实例时仅返回 `{"state":"disabled"}`。
+
 ## Status
 
 `providers.audio` 包含 `backend`、`state`、`error`、`signal_active`。频谱页面可见时启动采集。
@@ -201,6 +219,7 @@ knob is on a stock page (nothing is sent then).
 | `selection` | `pages` (also when the selection file was edited by someone else) |
 | `runner`, `device` | `state`, `error`, `error_code` (`STOCK_FIRMWARE`, `DEVICE_ABSENT`, `DEVICE_LOST`, `SCREEN_BOOTING`, `BROWSER_MISSING`, `BROWSER_FAILED`, `SCREEN_TIMEOUT`, `SCREEN_PROTOCOL`, `PAGE_CONFIG`, `UNKNOWN`) (+ `info` for device) |
 | `settings` | `settings` |
+| `standby` | 同 `runner.standby`，触发状态、锁定或错误变化时推送 |
 | `capability` | `name`, `capability`：内置数据源能力配置变更或清空时推送最新状态对象 |
 | `feed` | `channel`, `rev`, `state`：非高频数据频道变更、过期或清除（仅元数据，不含任务内容） |
 | `media_upload` | `state` (`preparing`/`uploading`/`done`/`error`), `percent`, `sent?`, `total?`, `message`, `result?`, `error?` |

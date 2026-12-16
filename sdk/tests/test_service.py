@@ -514,6 +514,72 @@ def test_discovery_file_is_removed_on_shutdown(home: Path) -> None:
 
 
 @browser
+def test_standby_preserves_real_slot_cache_and_brightness(service, monkeypatch):
+    from neos75screen.service import standby
+    svc, api = service
+    engine = svc.engine
+    api.put("/api/pages", {"pages": ["neos_clock", "neos_system"]})
+    api.post("/api/runner/start")
+    wait_for(lambda: engine._runner and engine._runner.frames, timeout=60)
+    runner = engine._runner
+    fake = engine._fake_device
+    controller = runner.standby
+    # Real browser, service, sender, page cache and fake protocol. Only OS event delivery is injected.
+    monkeypatch.setattr(standby.render, "bridge_info", lambda: {"test": True})
+    monkeypatch.setattr(standby.Inputs, "start", lambda self: self.owner.signal(self, locked=False))
+    api.put("/api/screen/backlight", {"percent": 37})
+    api.put("/api/settings", {"standby": {"enabled": True, "trigger": "either", "mode": "both"}})
+    source = wait_for(lambda: controller.ready and controller.inputs)
+    controller.signal(source, locked=True)
+    wait_for(lambda: controller.stage == "aquarium" and (frame := runner.last_frame) is not None
+             and frame.getbbox() and controller.scrubbed is not None)
+    assert runner.last_frame.getbbox() and not controller.errors
+    assert len(fake.cache_slots) == 2 and fake.cache_slots[0] == fake.cache_slots[1]
+    assert runner._visit is None and fake.host_page == 0 and fake.pages == 2
+    controller.signal(source, display_off=True)
+    with controller.lock:
+        controller.policy.started -= 301
+    runner._wake.set()
+    wait_for(lambda: fake.bl_percent == 0 and controller.stage == "off")
+    controller.signal(source, display_off=False)
+    assert controller.policy.locked and fake.bl_percent == 0
+    controller.signal(source, locked=False)
+    wait_for(lambda: controller.stage is None and fake.bl_percent == 37)
+    assert fake.bl_override and fake.host_page == 0
+    controller.unavailable(source, "session", "test disconnect")
+    wait_for(lambda: controller.stage == "mask" and runner.last_frame is not None)
+    assert not runner.last_frame.getbbox()
+    controller.signal(source, locked=False)
+    wait_for(lambda: controller.stage is None and runner.last_frame is not None)
+    assert not controller.errors and fake.bl_percent == 37
+    api.put("/api/screen/backlight", {"restore": True})
+    api.put("/api/settings", {"standby": {"mode": "off"}})
+    controller.signal(source, locked=True)
+    wait_for(lambda: fake.bl_percent == 0)
+    controller.signal(source, locked=False)
+    wait_for(lambda: fake.bl_percent == fake.stock_bl_percent and not fake.bl_override)
+    api.put("/api/screen/backlight", {"percent": 0})
+    controller.signal(source, locked=True)
+    wait_for(lambda: controller.stage == "manual")
+    controller.signal(source, locked=False)
+    api.put("/api/settings", {"standby": {"enabled": False}})
+    wait_for(lambda: controller.stage is None and source.stopped.is_set())
+    assert fake.bl_percent == 0 and engine._runner is runner
+    api.put("/api/screen/backlight", {"restore": True})
+    api.put("/api/settings", {"standby": {"enabled": True, "trigger": "idle", "mode": "both",
+                                          "scene": "rain", "keep_media": False}})
+    idle = wait_for(lambda: controller.ready and controller.inputs)
+    with controller.lock:
+        controller.policy.last_input -= 301
+    controller.signal(idle, locked=False, seconds=301)
+    wait_for(lambda: controller.stage == "rain" and runner.last_frame is not None)
+    api.post("/api/knob", {"direction": 1})
+    wait_for(lambda: controller.stage is None and runner.index == 1 and runner.last_frame is not None)
+    assert fake.pages == 2 and fake.host_page == 1 and not controller.errors
+    api.post("/api/runner/stop")
+
+
+@browser
 def test_runner_on_the_fake_screen(service) -> None:  # noqa: ANN001
     """Start the real runner (headless Chrome) on the fake screen: frames, keyboard, knob, mirror, stop."""
     svc, api = service
@@ -1339,6 +1405,8 @@ def test_builtin_geometry_and_media_states_offline() -> None:
         "neos_vu": ".meter,.pivot,#analyzer",
         "neos_worldclock": "#cities,.city,.ribbon,time",
         "neos_onair": "#glass,#sign,#caption",
+        "neos_aquarium": "canvas",
+        "neos_rain": "canvas",
         "neos_keymap": "#knobs,.dial,#volumeTurn,#screenTurn",
         "neos_network": "#rates,#downVal,#upVal,#frame,#scope",
         "neos_agent": "#task,#status,#progress,#bar,#quota",
@@ -2344,7 +2412,7 @@ def test_builtin_widget_credits_cover_msh_coolmanman_and_third_party() -> None:
     coolmanman_pages = {
         "neos_cover", "neos_pomodoro", "neos_vu", "neos_worldclock", "neos_onair",
         "neos_network", "neos_agent", "neos_weather", "neos_calendar", "neos_meeting",
-        "neos_keymap", "neos_lyrics", "neos_typing",
+        "neos_keymap", "neos_lyrics", "neos_typing", "neos_aquarium", "neos_rain",
     }
     third_party_authors = {
         "neos_cassette": ("Tom Hazledine", "https://codepen.io/tomhazledine/pen/RwxeVw"),

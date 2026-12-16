@@ -157,6 +157,16 @@ class ElectronBridgeBrowser:
             if conn is not None:
                 conn.close()
 
+    def session_events(self, idle: bool, stopped: threading.Event):
+        """Receive lock transitions and optional idle seconds until the desktop closes the stream."""
+        conn, res = self._open("GET", f"/session?idle={int(idle)}", None, 8)
+        with contextlib.closing(conn), res:
+            for line in res:
+                if stopped.is_set():
+                    return
+                if line.startswith(b"data:"):
+                    yield json.loads(line[5:])
+
     def new_page(self, width: int = 480, height: int = 360, scale: float = 1, **_: object) -> ElectronBridgePage:
         with self._lock:
             if self._closed:

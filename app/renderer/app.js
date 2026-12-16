@@ -463,7 +463,8 @@ function renderStatus() {
   const active = ["starting", "running", "waiting"].includes(r.state);
   const fwBusy = !!(S.fwJob && S.fwJob.active);
   const run = $("#btn-run");
-  run.textContent = active ? "停止显示" : "开始显示";
+  run.querySelector("span").textContent = active ? "停止显示" : "开始显示";
+  run.querySelector("path").setAttribute("d", active ? "M6 6h12v12H6z" : "M6 4v16l13-8z");
   run.classList.toggle("primary", !active);
   run.disabled = fwBusy;
   run.title = fwBusy ? "请等待屏幕固件任务完成后再操作显示" : "";
@@ -475,7 +476,10 @@ function renderStatus() {
 
   const running = r.state === "running";
   const page = running && r.visible !== false && S.pages[r.page_index];
-  $("#mirror-title").textContent = page ? page.title : running && r.visible === false ? "原厂页面" : "实时预览";
+  const temporary = {aquarium:"赛博鱼缸 · 屏保", rain:"字符雨 · 屏保", clock:"时钟 · 屏保",
+    hifi_clock:"Hi-Fi 时钟 · 屏保", off:"已自动息屏", mask:"已锁定", manual:"已手动息屏"}[r.standby?.state];
+  $("#mirror-title").textContent = page ? temporary || page.title : running && r.visible === false ? "原厂页面" : "实时预览";
+  standbyPanel.updateStatus();
   $("#sb-page").textContent = page ? page.label : "";
 
   // the sidebar's little screen
@@ -832,6 +836,7 @@ function refreshMirror(version) {
     if (S.frameWanted !== S.frameVersion) refreshMirror(S.frameWanted);
   };
   next.onload = () => {
+    if (version !== S.frameVersion) { done(); return; }
     S.mirrorSrc = next.src;
     $("#mirror-img").src = next.src;
     $("#nav-mirror").src = next.src;
@@ -890,6 +895,7 @@ function renderCycle() {
     thumbs.append(mini);
   }
   const p5Btn = el("button", "pill stock-page5-btn", "设置离线 Page 5");
+  p5Btn.prepend(icon("M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM12 7v9m-4-4 4 4 4-4"));
   p5Btn.type = "button";
   p5Btn.title = "将图片、动图或视频持久化写入键盘外闪 Page 5";
   p5Btn.onclick = () => openPage5Dialog();
@@ -925,7 +931,9 @@ function renderCycle() {
       else if (Object.keys(p.options).length) sub.append(el("span", null, "已设置"));
     }
     meta.append(name, sub);
-    edit.append(box, meta, el("span", "now", "显示中"), icon("m9 6 6 6-6 6"));
+    const editLabel = el("span", "slot-label", "编辑");
+    editLabel.append(icon("m9 6 6 6-6 6"));
+    edit.append(box, meta, el("span", "now", "显示中"), editLabel);
     const tools = el("div", "tools");
     for (const offset of [-1, 1]) {
       const move = el("button", "move-page");
@@ -1574,7 +1582,7 @@ function buildLibraryCard(w, used, full) {
   card.append(preview);
   const title = el("div", "title");
   title.append(el("span", null, w.title));
-  const add = el("button", "pill add", mediaCard ? "选择文件" : "添加");
+  const add = el("button", "pill add", mediaCard ? "选择文件" : used.has(w.name) ? "再添加" : "添加");
   add.type = "button";
   add.setAttribute("aria-label", mediaCard ? "选择媒体文件" : `添加 ${w.title}`);
   add.disabled = !mediaCard && full;
@@ -1807,7 +1815,7 @@ function closeDrawer() {
   $(".shell").inert = $(".titlebar").inert = false;
   const fallback = index != null ? $$(".slot-edit")[index] : $$(".card").find(c => c.dataset.name === name)?.querySelector(".card-preview");
   const target = drawerOrigin?.isConnected ? drawerOrigin : fallback;
-  (target || $("#btn-browse")).focus({ preventScroll: true });
+  (target || $("#screen-add")).focus({ preventScroll: true });
   drawerOrigin = null;
 }
 
@@ -4984,7 +4992,7 @@ function showView(name) {
   const navFoot = $(".nav-foot");
   if (navFoot) navFoot.classList.toggle("hidden", name === "screen" || name === "keys");
   $("#views").scrollTop = 0;
-  if (name !== "screen") closeDrawer();
+  if (name !== "screen") { $("#screen-add-menu").hidePopover(); closeDrawer(); standbyPanel.close(); }
   if (KB_VIEWS[name]) showKbView(name);
   else stopRecording();
   if (name === "screen") { ensureScreenBindingData(); renderScreenActions(); renderScreenBrightness(); syncScreenDiagPolling(); }
@@ -5071,6 +5079,15 @@ function connectEvents() {
         }
         break;
       }
+      case "standby":
+        if (s) {
+          s.runner.standby = e;
+          S.frameVersion = S.frameWanted = null;
+          S.mirrorSrc = "";
+          for (const node of $$("#mirror-img, #nav-mirror, #kb-lcd-img")) node.removeAttribute("src");
+          renderStatus();
+        }
+        break;
       case "backlight":
         if (s && s.device && typeof e.percent === "number") {
           s.device.backlight = {
@@ -5127,8 +5144,48 @@ async function loadWidgets() {
   }
 }
 
+// Use the native popover for outside clicks and Escape. Arrows also work without a mouse.
+function wireScreenAdd() {
+  const add = $("#screen-add");
+  const menu = $("#screen-add-menu");
+  const items = $$("#screen-add-menu button");
+  const behavior = () => S.info?.shots || matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+  $("#views").addEventListener("scroll", () => {
+    if (menu.matches(":popover-open")) menu.hidePopover();
+  }, { passive: true });
+  add.onkeydown = e => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    menu.showPopover();
+    items[e.key === "ArrowUp" ? items.length - 1 : 0].focus();
+  };
+  menu.onkeydown = e => {
+    const i = items.indexOf(e.target);
+    const next = { ArrowDown:(i + 1) % items.length, ArrowUp:(i - 1 + items.length) % items.length,
+      Home:0, End:items.length - 1 }[e.key];
+    if (next == null) return;
+    e.preventDefault();
+    items[next].focus();
+  };
+  menu.addEventListener("click", e => {
+    if (e.target.closest("button")) menu.hidePopover();
+  }, true);
+  $("#btn-browse").onclick = () => {
+    $("#library-search").focus({ preventScroll: true });
+    $("#library-section").scrollIntoView({ block: "start", behavior: behavior() });
+  };
+  $("#back-to-cycle").onclick = () => {
+    $("#cycle-tab").focus({ preventScroll: true });
+    $("#views").scrollTo({ top: 0, behavior: behavior() });
+  };
+  $("#btn-add-media").onclick = () => addMediaQuick();
+  $("#btn-add-html").onclick = $("#btn-import-html").onclick = () => importHtmlInteractive();
+}
+
 // --- wiring ----------------------------------------------------------------------------------------------
 function wire() {
+  standbyPanel.wire();
+  wireScreenAdd();
   $("#btn-run").onclick = () => {
     const active = S.status && ["starting", "running", "waiting"].includes(S.status.runner.state);
     act(() => api("POST", `/api/runner/${active ? "stop" : "start"}`), active ? "已停止，设备已释放" : null).then(reloadStatus);
@@ -5181,10 +5238,6 @@ function wire() {
   }
   $("#btn-agent-prompt").onclick = () => act(() => window.neos.copyAgentPrompt(), "已复制提示词，粘贴给智能体即可");
   for (const b of $$("[data-knob]")) b.onclick = () => act(() => api("POST", "/api/knob", { direction: Number(b.dataset.knob) }));
-  $("#btn-browse").onclick = () => {
-    $("#library-search").focus({ preventScroll: true });
-    $("#library-section").scrollIntoView({ block: "start", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
-  };
   $("#library-search").oninput = renderLibrary;
   $("#filters").onclick = e => {
     const b = e.target.closest("[data-filter]");
@@ -5212,8 +5265,6 @@ function wire() {
   };
   $("#d-remove").onclick = async () => { if (S.drawer && (await removePage(S.drawer.index))) closeDrawer(); };
   $("#d-file").onclick = () => S.drawer && window.neos.showItem(S.drawer.widget.path);
-  $("#btn-add-media").onclick = () => addMediaQuick();
-  $("#btn-import-html").onclick = () => importHtmlInteractive();
   wirePage5Dialog();
   // Prevent Electron from navigating when local files are dropped anywhere in the window.
   document.addEventListener("dragover", e => { if (hasExternalFiles(e)) e.preventDefault(); });

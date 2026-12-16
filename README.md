@@ -106,6 +106,18 @@ irm https://raw.githubusercontent.com/Tsukumi233/aula-neos75-screen/main/tools/b
 
 ---
 
+## 屏保与息屏
+
+在 **屏幕页面 → 屏保与息屏** 打开「启用自动联动」，选好触发方式和小屏动作，点击「保存设置」。默认关闭。预览只在应用内播放，不会切换键盘画面。
+
+- **锁定或显示器熄灭** 从最先发生的事件开始计时，亮屏并解锁后恢复。也可以只跟随其中一个事件。显示器调暗不会触发。
+- **按无操作时间** 可以设为第 5 分钟开始屏保、第 15 分钟关背光。两项时间都从最后一次操作算起。可选媒体播放期间保持亮屏。
+- **小屏动作** 可选直接息屏、仅显示屏保或先屏保再息屏。屏保可选赛博鱼缸、字符雨、时钟或 Hi-Fi 时钟。临时显示不占旋钮位置，想随时看鱼或投喂，可以把鱼缸加入旋钮循环。
+
+联动启用后，锁定期间隐藏个人页面，只允许显示本地鱼缸、字符雨或黑屏。自动息屏结束后恢复原亮度，手动关闭的背光保持关闭。
+
+适用于 Windows 和 macOS 上由桌面应用驱动的实时页。系统报告显示器熄灭时才会触发，单独按显示器电源键可能没有系统事件。原厂页、电脑睡眠和 USB 断开期间由固件控制。固件不支持实时背光时，息屏只显示黑色画面。
+
 ## 平台支持
 
 | 功能 | Windows 10 / 11（x64 / ARM64） | macOS（Apple Silicon / Intel） |
@@ -219,7 +231,7 @@ sdk/.venv/bin/python tools/build_app.py --prebuilt-dir /path/to/prebuilt
 ## 致谢与灵感来源
 
 - **设计师 MSH**：致谢 AULA Neos75 官方原版屏幕视觉设计（`neos_clock`、`neos_system`、`neos_player`、`neos_hifi_clock`、`neos_hifi_meters`、`neos_hifi_player`、`neos_nixie`、`neos_media`、`neos_photo` 等页面均在官方原版视觉素材之上延展绘制）。
-- **社区用户 coolmanman**：致谢扩展功能页（专注计时、立体声电平、世界时钟、状态灯牌、双向网速、任务与额度、逐时天气、日程、会议状态、键位速查、随歌、打字节奏）与「沉浸封面」封面流样式的创意灵感。
+- **社区用户 coolmanman**：致谢扩展功能页（专注计时、立体声电平、世界时钟、状态灯牌、双向网速、任务与额度、逐时天气、日程、会议状态、键位速查、随歌、打字节奏、赛博鱼缸、字符雨）与「沉浸封面」封面流样式的创意灵感。
 - **开源作品原作者（MIT）**：[Tom Hazledine](https://codepen.io/tomhazledine/pen/RwxeVw)（CSS Cassette · 磁带）、[Paul Noble](https://codepen.io/paulnoble/pen/gbPGMZZ)（CSS Clock · Hi-Fi 表盘）、[J Lopes](https://codepen.io/offeringofpie/pen/ogveLjq)（Skeuomorphic boombox · Hi-Fi 电平表）、[K Rajtilak](https://github.com/rajtilak-2020/nixie-tube-clock)（nixie-tube-clock · 辉光管 / 数码管）、[Jordan Eldredge 等](https://github.com/captbaritone/webamp)（Webamp）。完整第三方素材与字体许可登记在 [`design/SOURCES.md`](design/SOURCES.md)。
 
 ---

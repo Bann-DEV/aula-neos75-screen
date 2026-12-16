@@ -30,6 +30,7 @@ from ..live import runner as runner_module, state_provider, timer_provider
 from ..live.platform_mac import helper_path
 from ..live.providers import ExternalMedia
 from ..live.runner import WidgetRunner
+from .standby import Standby
 from . import API_VERSION, catalog
 from .paths import Settings, cache_dir, data_dir, pages_file, remaining_reboot_silence
 
@@ -164,8 +165,12 @@ class ServiceRunner(WidgetRunner):
         return pages if pages != self.pages else None
 
     def _show(self, frame, shown):  # noqa: ANN001, ANN202
+        if self.standby and not self.standby.valid(frame):
+            return None
         before = (self.frames, self.regions)
         canvas = super()._show(frame, shown)
+        if canvas is not None and self.standby and not self.standby.accepted(frame):
+            return None
         if canvas is not None and (self.frames, self.regions) != before:
             self.updates.append(time.monotonic())
             self.last_frame = canvas
@@ -608,6 +613,8 @@ class Engine:
         caps_changed = updated.capabilities != self.settings.capabilities
         self.settings = updated
         updated.save(self.settings_path)
+        if "standby" in changes and self._runner is not None:
+            self._runner.request_repaint()
         if grants_changed:
             self.feed_policy.set_grants(updated.feed_grants)
         if caps_changed:
@@ -883,6 +890,7 @@ class Engine:
                                        on_subscriptions_changed=self._on_runner_subscriptions_changed,
                                        on_media_change=self.capabilities.on_media_track,
                                        on_foreground_change=self._on_foreground_change)
+                runner.standby = Standby(self, runner)
                 if not self.fake and screen.capabilities.knob and not runner.paged \
                         and not self.knobs.machine.capture().screen_press:
                     try:
@@ -1006,19 +1014,28 @@ class Engine:
     # --- screen events (dispatcher thread: keep short) -----------------------------------------------
 
     def _on_page(self, event) -> None:  # noqa: ANN001
+        if self.host_page is not None and event.page != self.host_page:
+            self._standby_activity()
         self.host_page = event.page
         self.bus.publish("page", {"index": event.page, "count": event.count,
                                   "label": library.page_label(event.page)})
 
     def _on_visibility(self, event) -> None:  # noqa: ANN001
         self.visible = bool(event.visible)
+        if not self.visible and (standby := getattr(self._runner, "standby", None)):
+            standby.left_slot()
         self.bus.publish("visibility", {"visible": self.visible, "reason": event.reason})
         if not self.visible and self.backlight and self.backlight.get("override"):
             stock_pct = int(self.backlight.get("stock_percent") or self.backlight.get("percent") or 80)
             self.backlight = {"percent": stock_pct, "override": False, "stock_percent": stock_pct}
             self.bus.publish("backlight", dict(self.backlight))
 
+    def _standby_activity(self) -> None:
+        if standby := getattr(self._runner, "standby", None):
+            standby.activity()
+
     def _on_knob(self, event) -> None:  # noqa: ANN001
+        self._standby_activity()
         taken = bool(getattr(event, "taken", False))
         self.bus.publish("knob", {"direction": event.direction, "knob": getattr(event, "knob", "screen"),
                                   "taken": taken})
@@ -1026,6 +1043,7 @@ class Engine:
             self.knobs.screen_turn(event.direction)
 
     def _on_button(self, event) -> None:  # noqa: ANN001
+        self._standby_activity()
         taken = bool(getattr(event, "taken", False))
         action_name = getattr(event, "action_name", str(event.action))
         self.bus.publish("button", {
@@ -1058,6 +1076,15 @@ class Engine:
 
     def set_screen_backlight(self, percent: int | None) -> dict[str, Any]:
         """Set RAM-only live PWM backlight (0..100) or restore stock brightness (None). Zero flash writes."""
+        if standby := getattr(self._runner, "standby", None):
+            with standby.lock:
+                result = self._write_backlight(percent)
+                standby.activity(manual=True)
+                standby.runner.request_repaint()
+                return result
+        return self._write_backlight(percent)
+
+    def _write_backlight(self, percent: int | None) -> dict[str, Any]:
         if percent is not None and (not isinstance(percent, int) or isinstance(percent, bool) or not 0 <= percent <= 100):
             raise ValueError("percent must be an integer 0..100 or null")
         screen = self._screen
@@ -1340,6 +1367,7 @@ class Engine:
         return self._state_provider(require_enabled=True).delete_state(namespace)
 
     def _on_knob_action(self, info: dict) -> None:
+        self._standby_activity()
         self.bus.publish("knob_action", info)
 
     def _on_update(self, frame) -> None:  # noqa: ANN001
@@ -1503,6 +1531,9 @@ class Engine:
         """The frame the screen shows now (as rendered), JPEG; None before the first frame."""
         runner = self._runner
         frame = runner.last_frame if runner is not None else None
+        if (standby := getattr(runner, "standby", None)) and (standby.stage or standby.protected):
+            if frame is None or not standby.valid(frame):
+                return None
         if frame is None:
             return self._mirror[1] if self._mirror else None
         version = self._frame_version
@@ -1676,6 +1707,7 @@ class Engine:
                        **({"backlight": dict(self.backlight)} if self.backlight is not None else {})},
             "keyboard": self.keyboard,
             "runner": {
+                "standby": runner.standby.status if getattr(runner, "standby", None) else {"state": "disabled"},
                 "state": self.runner_state, "error": self.runner_error, "error_code": self.runner_error_code,
                 "fps": runner.fps() if runner is not None else 0.0,
                 "frames": runner.frames if runner is not None else 0,

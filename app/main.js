@@ -554,7 +554,7 @@ function createWindow() {
     win = null;
     syncDockVisibility();
   });
-  if (SHOTS) win.once("ready-to-show", () => { if (win) win.show(); });
+  if (SHOTS && !HIDDEN) win.once("ready-to-show", () => { if (win) win.show(); });
 }
 
 function syncDockVisibility({ startupHidden = false } = {}) {
@@ -932,14 +932,41 @@ async function takeShots() {
   const shot = async name => {
     if (!win) return;
     win.webContents.invalidate();                 // repaint now, so the capture is not the previous frame
+    // A hidden window may not composite a theme switch or scroll until the first capture.
+    if (HIDDEN) await win.webContents.capturePage(undefined, { stayHidden: true });
     await wait(400);
-    fs.writeFileSync(path.join(dir, name), (await win.webContents.capturePage()).toPNG());
+    fs.writeFileSync(path.join(dir, name), (await win.webContents.capturePage(undefined, { stayHidden: HIDDEN })).toPNG());
   };
   await run("window.__shots.ready(120000)");
+  if (HIDDEN) await win.webContents.insertCSS("* { transition: none !important; }");
   await run("window.__shots.mirror(60000)");
   await run("window.__shots.knob(1)");          // the screen knob turns to Page 8 (fake device)
   await wait(3500);
   await shot("01-screen.png");
+  await run('document.querySelector("#screen-add").click()');
+  await shot("01-add-menu.png");
+  await run('document.querySelector("#btn-browse").click()');
+  await wait(1100);
+  await shot("04-library.png");
+  await run('document.querySelector("#back-to-cycle").click()');
+  await wait(900);
+  await run(`document.querySelector("#standby-open").click();
+    const action = document.querySelector("#standby-form [name=mode]");
+    action.value = "both"; action.dispatchEvent(new Event("change", { bubbles: true }));
+    document.querySelector("#standby-preview").click();`);
+  await wait(700);
+  await shot("01-standby.png");
+  await run('document.querySelector("#standby-open").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }))');
+  const [originalWidth, originalHeight] = win.getSize();
+  win.setSize(1120, 720);
+  await run('window.__shots.setTheme("athena")');
+  await wait(500);
+  await shot("01-screen-compact.png");
+  await run('document.querySelector("#standby-open").click()');
+  await shot("01-standby-compact.png");
+  await run('document.querySelector("#cycle-tab").click()');
+  win.setSize(originalWidth, originalHeight);
+  await run('window.__shots.setTheme("hades")');
   await run("window.__shots.openOptions()");
   await run("window.__shots.ready(60000)");
   await wait(1500);
@@ -948,9 +975,6 @@ async function takeShots() {
   await run("window.__shots.ready(60000)");
   await wait(1200);
   await shot("03-add-page.png");
-  await run("window.__shots.closeAll(); window.__shots.scrollLibrary()");
-  await wait(1500);
-  await shot("04-library.png");
   const sampleMedia = [path.join(ART, "page2_bg.jpg"), path.join(__dirname, "assets", "ring.png")].find(p => fs.existsSync(p)) || "";
   await run(`window.__shots.closeAll(); window.__shots.openPage5(${JSON.stringify({ path: sampleMedia })})`);
   await wait(800);
@@ -1229,7 +1253,7 @@ if (!app.requestSingleInstanceLock()) {
     }
     if (stopping) { e.preventDefault(); return; }
     const bridge = renderBridge;
-    bridge?.clearPages();
+    // The sender may still be drawing. Let the service release its pages before bridge.close().
     renderBridge = null;
     let cleanup;
     if (!installingUpdate && service) {

@@ -430,3 +430,4 @@ interface PlatformAdapter {
   setAutostart(enabled: boolean): void;
   autostartSupported: boolean;
 }
+declare function createScreenScene(canvas: HTMLCanvasElement, scene: string, palette: string, clock: boolean): {advance(dt: number): void; feed(): void};

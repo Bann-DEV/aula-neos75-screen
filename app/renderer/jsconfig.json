@@ -16,6 +16,7 @@
     "troubleshoot.js",
     "keyboard.js",
     "bindings.js",
+    "standby.js",
     "app.js",
     "mac-guide.js"
   ]
