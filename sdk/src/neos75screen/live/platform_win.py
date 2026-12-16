@@ -9,6 +9,8 @@ import shutil
 import subprocess
 import sys
 
+from .apple_music import is_apple_music, smtc_artist_album
+
 
 class _NvmlGpu:
     """In-process NVIDIA GPU utilization and temperature via NVML (ctypes or pynvml), avoiding a
@@ -214,6 +216,9 @@ class WindowsMediaSource:
         title = getattr(props, "title", None) or ""
         artist = getattr(props, "artist", None) or ""
         album = getattr(props, "album_title", None) or ""
+        if is_apple_music(entry["app"]):
+            artist, album = smtc_artist_album(artist, album)
+            artist = artist or getattr(props, "album_artist", None) or ""
         if not title and not artist:
             return None
         thumbnail = getattr(props, "thumbnail", None)

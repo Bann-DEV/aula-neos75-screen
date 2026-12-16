@@ -81,7 +81,7 @@ has the status bar; `<body data-status="off">` for pages without it), or none of
 | `neos_weather` | whole screen, page pill | 逐时天气（`city` 留空使用应用默认城市，`unit=c\|f`），定时拉取 Open-Meteo 实况与未来 6 小时温度曲线，断网自动回退带时间戳缓存 |
 | `neos_calendar` | whole screen, page pill | 日程与月历（`view=agenda\|month`），优先读取本机系统日历并支持 ICS 订阅链接或本地 `.ics` 文件，显示当月圆点与下一场倒计时 |
 | `neos_meeting` | whole screen, page pill | 会议状态（`view=both\|net\|audio`），同屏显示系统麦克风静音状态、输出音量、设备名与最近 60 秒双向网速波动 |
-| `neos_lyrics` | whole screen, no pill | 随歌双语歌词（`align=center\|left`，`trans=0` 隐藏译文），随播放进度同步滚动，优先匹配本地 `.lrc` 目录并可选联网查词，无词时回退曲目与封面氛围 |
+| `neos_lyrics` | whole screen, no pill | 随歌双语歌词（`align=center\|left`，`trans=0` 隐藏译文），随播放进度同步滚动，支持本地 LRC、TTML 和联网查词，无词时保留曲目与封面 |
 | `neos_typing` | whole screen, page pill | 打字节奏（`scale=100\|150\|200`），实时显示 WPM 速度表盘、今日峰值、敲击总数与连续输入时长；默认关闭，需在应用设置中手动开启 |
 | `neos_photo` | left strip or `full=1` | your picture (`src=`), like the stock custom-image page |
 
@@ -118,4 +118,6 @@ has the status bar; `<body data-status="off">` for pages without it), or none of
 - 键位速查只消费已发生的键盘读取与写入缓存及电脑端旋钮配置，不会在渲染期间额外轮询 VIA，也不暴露宏正文或程序路径；首次使用前打开桌面端「键盘」页同步一次即可看到宏、高级键和层键位。
 - 「任务与额度」可用页面库的「复制 AI 提示词」接入，详见 [Skill 接入指南](../../.claude/skills/neos75-screen/references/agent-usage.md)。只看额度时选 `neos_agent?view=quota`。例如已用 60% 可推送 `neos75ctl feed push agent --source Codex --window "5 小时:60" --json`。任务和用量独立过期，`neos75ctl feed clear agent --part quota --json` 只清用量。
 - 逐时天气、日程日历、同步歌词、播放历史与打字节奏均可在桌面端「应用设置 → 页面数据源」或 `neos75ctl capability list|set|refresh|clear|action` 中管理：天气不会按 IP 自动定位；日历优先读取本机系统日历（可选 ICS 订阅链接或本地 `.ics` 文件，链接仅保留在服务端）；播放历史默认开启（保留 7 天，可改 24 小时 / 30 天 / 永久或随时清空）；打字节奏统计默认关闭，开启后仅传递无参敲击脉冲，绝不记录键值或字符。
+- Apple Music 播放时，Windows 通过系统媒体会话、macOS 通过「音乐」自动化或「系统媒体信息」获取曲目与进度。在「随歌」页按行显示歌词，逐字 TTML 会合并成行。可在「应用设置 → 页面数据源 → 同步歌词」指定文件夹，文件名可用 `歌手 - 歌名.ttml`、`歌名 - 歌手.lrc` 或 `歌名.lrc`，三种命名都支持两种扩展名。
+- 本地文件优先。macOS 还会尝试只读匹配「音乐」已有的同步歌词缓存，缓存缺失或格式变化时会跳过。打开「允许联网查词」后，未匹配到本地歌词时会用歌名和歌手查询网易云音乐，Apple Music 曲目还可回退到 LRCLIB，查询时会附带可用的专辑和时长。关闭开关后仅使用本地来源。可用 `neos75ctl capability refresh lyrics --json` 重新匹配当前曲目。
 - 自定义页面可声明 `<body data-feeds="custom:myfeed">` 接入外部脚本推送（`neos75ctl feed push custom:myfeed --json '{"temp":26}'`），或声明 `<meta name="neos75:actions">` + `data-feeds="state:my_app" data-control="state:my_app"` 零后端代码实现跨重启持久化与硬件按键交互，均无需额外授权。

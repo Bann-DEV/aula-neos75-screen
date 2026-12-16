@@ -1,4 +1,4 @@
-"""Synchronized lyrics feed provider: LRC parser, local .lrc files, and public online lookup.
+"""Synchronized lyrics feed provider: local LRC/TTML files, Apple Music and public online lookup.
 
 Fetches lyrics asynchronously off the render loop using a monotonic generation counter so rapid
 track changes immediately clear previous lyrics and discard any stale in-flight fetch results.
@@ -8,16 +8,22 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import threading
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any
 
-from ._provider_util import parse_bool, parse_str
+from ._provider_util import USER_AGENT, finite_float, parse_bool, parse_str
+from .apple_music import cached_ttml, is_apple_music
 from .capabilities import FeedProvider
+from .ttml import parse_ttml
 
 MAX_CACHE_TRACKS = 64
 MAX_LYRICS_LINES = 400
@@ -123,8 +129,18 @@ def parse_lrc(text: str, tlyric_text: str | None = None) -> list[dict[str, Any]]
     return lines[:MAX_LYRICS_LINES]
 
 
-def _normalize_track_key(artist: str, title: str) -> tuple[str, str]:
-    return (" ".join(artist.split()).lower(), " ".join(title.split()).lower())
+@dataclass(frozen=True)
+class _Track:
+    title: str
+    artist: str
+    apple: bool = False
+    album: str = ""
+    duration: int = 0
+
+    @property
+    def key(self) -> tuple[str, ...]:
+        base = tuple(" ".join(v.split()).casefold() for v in (self.artist, self.title))
+        return base + ("apple", self.album.casefold(), str(self.duration)) if self.apple else base
 
 
 def _safe_filename_part(value: str) -> str:
@@ -141,7 +157,7 @@ def _decode_lrc_bytes(raw: bytes) -> str:
 
 
 def load_local_lrc(lyrics_dir: str, title: str, artist: str) -> list[dict[str, Any]] | None:
-    """Search `lyrics_dir` for a matching `.lrc` file without allowing path traversal."""
+    """Prefer an explicitly named LRC or TTML file within the configured folder."""
     if not lyrics_dir or not title.strip():
         return None
     try:
@@ -152,51 +168,47 @@ def load_local_lrc(lyrics_dir: str, title: str, artist: str) -> list[dict[str, A
     if not base.is_dir() or not safe_title:
         return None
 
-    candidates = list(dict.fromkeys(
-        ([f"{safe_artist} - {safe_title}.lrc", f"{safe_title} - {safe_artist}.lrc"] if safe_artist else [])
-        + [f"{safe_title}.lrc"]
-    ))
+    stems = [f"{safe_artist} - {safe_title}", f"{safe_title} - {safe_artist}"] if safe_artist else []
+    stems.append(safe_title)
+    candidates = [f"{stem}.{ext}" for stem in stems for ext in ("lrc", "ttml")]
 
-    resolved_path: Path | None = None
+    def read(path: Path) -> list[dict[str, Any]] | None:
+        try:
+            real = path.resolve()
+            if real.parent != base or not real.is_file():
+                return None
+            with real.open("rb") as stream:
+                raw = stream.read(MAX_LRC_BYTES + 1)
+            if not raw or len(raw) > MAX_LRC_BYTES:
+                return None
+            if path.suffix.lower() == ".ttml":
+                return parse_ttml(raw.decode("utf-8-sig"), max_lines=MAX_LYRICS_LINES, max_chars=MAX_LINE_LEN) or None
+            return parse_lrc(_decode_lrc_bytes(raw)) or None
+        except (OSError, RuntimeError, UnicodeError):
+            return None
+
     for name in candidates:
-        try:
-            real = (base / name).resolve()
-            if real.parent == base and real.is_file():
-                resolved_path = real
-                break
-        except OSError:
-            continue
-
-    if resolved_path is None:
-        wanted_lower = {name.lower() for name in candidates}
-        try:
-            with os.scandir(base) as entries:
-                by_lower = {
-                    e.name.lower(): Path(e.path)
-                    for e in entries
-                    if e.name.lower() in wanted_lower and e.is_file(follow_symlinks=False)
-                }
-            resolved_path = next((by_lower[n.lower()] for n in candidates if n.lower() in by_lower), None)
-        except OSError:
-            return None
-
-    if resolved_path is None:
-        return None
+        if lines := read(base / name):
+            return lines
+    wanted = {name.casefold() for name in candidates}
     try:
-        info = resolved_path.stat()
-        if not (0 < info.st_size <= MAX_LRC_BYTES):
-            return None
-        return parse_lrc(_decode_lrc_bytes(resolved_path.read_bytes())) or None
+        with os.scandir(base) as entries:
+            by_name = {e.name.casefold(): Path(e.path) for e in entries if e.name.casefold() in wanted}
     except OSError:
         return None
+    for name in candidates:
+        path = by_name.get(name.casefold())
+        if path and path.name != name and (lines := read(path)):
+            return lines
+    return None
 
 
 def _http_get_json(url: str, timeout: float = ONLINE_TIMEOUT_S) -> dict[str, Any] | None:
     req = urllib.request.Request(
         url,
         headers={
-            "User-Agent": "Mozilla/5.0 (compatible; Neos75Screen/1.0)",
-            "Referer": "https://music.163.com/",
+            "User-Agent": USER_AGENT,
+            **({"Referer": "https://music.163.com/"} if url.startswith("https://music.163.com/") else {}),
             "Accept": "application/json",
         },
     )
@@ -257,7 +269,7 @@ def _title_match_score(want_full: str, want_base: str, raw_name: str, *, is_alia
     return 0
 
 
-def _pick_netease_song_id(songs: list[Any], title: str, artist: str) -> int | None:
+def _pick_netease_song_id(songs: list[Any], title: str, artist: str, *, duration: int = 0) -> int | None:
     want_full, want_base = _compact_match(title), _base_match(title)
     if not want_full:
         return None
@@ -266,6 +278,9 @@ def _pick_netease_song_id(songs: list[Any], title: str, artist: str) -> int | No
     best_id, best_score = None, 0
     for song in songs:
         if not isinstance(song, dict) or not isinstance(sid := song.get("id"), int) or sid <= 0:
+            continue
+        duration_ms = finite_float(song.get("duration") or song.get("dt"))
+        if duration and duration_ms and abs(duration_ms / 1000 - duration) > 3:
             continue
         raw_name = str(song.get("name") or "")
         title_score = _title_match_score(want_full, want_base, raw_name)
@@ -311,14 +326,15 @@ def _is_placeholder_netease_lrc(lrc_text: str) -> bool:
     return False
 
 
-def fetch_netease_lyrics(title: str, artist: str, *, timeout: float = ONLINE_TIMEOUT_S) -> tuple[str, str | None] | None:
+def fetch_netease_lyrics(title: str, artist: str, *, timeout: float = ONLINE_TIMEOUT_S,
+                         duration: int = 0) -> tuple[str, str | None] | None:
     """Fetch public `(lrc_text, tlyric_text)` from NetEase Cloud Music without credentials."""
     query = f"{title} {artist}".strip() if artist.strip() else title.strip()
     if not query:
         return None
     search_doc = _http_get_json(f"https://music.163.com/api/search/get?s={urllib.parse.quote(query, safe='')}&type=1&limit=5&offset=0", timeout=timeout)
     songs = (search_doc.get("result") or {}).get("songs") if isinstance(search_doc, dict) and isinstance(search_doc.get("result"), dict) else None
-    song_id = _pick_netease_song_id(songs, title, artist) if isinstance(songs, list) and songs else None
+    song_id = _pick_netease_song_id(songs, title, artist, duration=duration) if isinstance(songs, list) and songs else None
     if song_id is None:
         return None
     lyric_doc = _http_get_json(f"https://music.163.com/api/song/lyric?id={song_id}&lv=1&tv=1", timeout=timeout)
@@ -331,7 +347,35 @@ def fetch_netease_lyrics(title: str, artist: str, *, timeout: float = ONLINE_TIM
     return lrc_text, (tlyric if isinstance(tlyric, str) and tlyric.strip() else None)
 
 
-OnlineFetcher = Callable[[str, str], tuple[str, str | None] | list[dict[str, Any]] | None]
+def _fetch_lrclib(track: _Track) -> tuple[str, None] | None:
+    """Only use synchronized records matching the current artist, title and known duration."""
+    params = {"track_name": track.title, "artist_name": track.artist}
+    if track.album:
+        params["album_name"] = track.album
+    if track.duration:
+        params["duration"] = str(track.duration)
+    try:
+        doc = _http_get_json("https://lrclib.net/api/get?" + urllib.parse.urlencode(params))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None
+        raise
+    if not doc or doc.get("instrumental"):
+        return None
+    duration = finite_float(doc.get("duration"))
+    if track.duration and (not duration or abs(duration - track.duration) > 2):
+        return None
+    if _compact_match(str(doc.get("trackName") or "")) != _compact_match(track.title):
+        return None
+    artists = _split_artist_tokens(str(doc.get("artistName") or ""))
+    if set(_split_artist_tokens(track.artist)).isdisjoint(artists):
+        return None
+    lrc = doc.get("syncedLyrics")
+    return (lrc, None) if isinstance(lrc, str) and not _is_placeholder_netease_lrc(lrc) else None
+
+
+OnlineResult = tuple[str, str | None] | list[dict[str, Any]] | str | None
+OnlineFetcher = Callable[[str, str], OnlineResult]
 
 
 class LyricsProvider(FeedProvider):
@@ -339,7 +383,7 @@ class LyricsProvider(FeedProvider):
 
     name = "lyrics"
     title = "同步歌词"
-    description = "按当前曲目异步读取本地 .lrc 歌词或公开歌词源，支持双语译文。"
+    description = "随播放进度显示双语歌词，支持本地 LRC、TTML 和联网查词。"
     topic_prefix = "lyrics"
     exact_topic = True
     opt_in = False
@@ -354,11 +398,11 @@ class LyricsProvider(FeedProvider):
         online_fetcher: OnlineFetcher | None = None,
     ) -> None:
         super().__init__(hub, cache_root=cache_root, log=log)
-        self._online_fetcher: OnlineFetcher = online_fetcher or fetch_netease_lyrics
+        self._online_fetcher = online_fetcher
         self._closed = False
         self._generation = 0
-        self._current_track: dict[str, Any] | None = None
-        self._cache: OrderedDict[tuple[str, str], list[dict[str, Any]]] = OrderedDict()
+        self._current_track: _Track | None = None
+        self._cache: OrderedDict[tuple[str, ...], list[dict[str, Any]]] = OrderedDict()
         self._threads: set[threading.Thread] = set()
 
     def default_config(self) -> dict[str, Any]:
@@ -377,10 +421,6 @@ class LyricsProvider(FeedProvider):
         cfg["online"] = parse_bool(raw, "online", cfg["online"])
         return cfg
 
-    def _has_playable_track_locked(self) -> bool:
-        t = self._current_track
-        return bool(t and t.get("has_media") and str(t.get("title") or "").strip())
-
     def configure(self, config: Mapping[str, Any]) -> None:
         validated = self.validate_config(config)
         should_resolve = was_disabled = False
@@ -395,7 +435,7 @@ class LyricsProvider(FeedProvider):
             if not validated["enabled"]:
                 self._generation += 1
                 self._error, self._state, was_disabled = None, "disabled", True
-            elif self._active_keys and not self._closed and self._has_playable_track_locked():
+            elif self._active_keys and not self._closed and self._current_track is not None:
                 should_resolve = True
             else:
                 self._state = "idle"
@@ -423,26 +463,28 @@ class LyricsProvider(FeedProvider):
             if not matched:
                 self._generation += 1
                 return
-            trigger = (not prev_active) and self._has_playable_track_locked()
+            trigger = (not prev_active) and self._current_track is not None
         if trigger:
             self._resolve_current_track(force=False)
 
     def on_media_track(self, track: Mapping[str, Any] | None) -> None:
         """React to active playback track changes without blocking the caller."""
-        has_media = bool(track and track.get("has_media"))
         title = str(track.get("title") or "") if track else ""
-        artist = str(track.get("artist") or "") if track else ""
-        identity = (has_media, title, artist)
+        current = None
+        if track and track.get("has_media") and title.strip():
+            apple = is_apple_music(str(track.get("app") or ""), str(track.get("source") or ""))
+            current = _Track(title, str(track.get("artist") or ""), apple,
+                             str(track.get("album") or "") if apple else "",
+                             max(0, round(finite_float(track.get("dur")) or 0)) if apple else 0)
 
         with self._lock:
-            prev = self._current_track
-            if prev is not None and identity == (bool(prev.get("has_media")), str(prev.get("title") or ""), str(prev.get("artist") or "")):
+            if current == self._current_track:
                 return
-            self._current_track = {"has_media": has_media, "title": title, "artist": artist}
+            self._current_track = current
             self._generation += 1
             if not self._is_enabled_locked() or self._closed:
                 return
-            clear_only = not has_media or not title.strip()
+            clear_only = current is None
             is_active = bool(self._active_keys)
             if clear_only:
                 self._error, self._state = None, ("empty" if is_active else "idle")
@@ -455,10 +497,8 @@ class LyricsProvider(FeedProvider):
         with self._lock:
             if not self._is_enabled_locked() or self._closed:
                 return
-            if self._has_playable_track_locked():
-                t = self._current_track
-                assert t is not None
-                self._cache.pop(_normalize_track_key(str(t.get("artist") or ""), str(t.get("title") or "")), None)
+            if self._current_track is not None:
+                self._cache.pop(self._current_track.key, None)
             else:
                 self._cache.clear()
                 self.hub.clear_provider(self.topic_prefix, state="empty")
@@ -493,35 +533,31 @@ class LyricsProvider(FeedProvider):
         with self._lock:
             if self._closed or not self._is_enabled_locked() or (not ignore_subscription and not self._active_keys):
                 return
-            if not self._has_playable_track_locked():
+            track = self._current_track
+            if track is None:
                 self._state = "empty"
                 self.hub.clear_provider(self.topic_prefix, state="empty")
                 return
-            assert self._current_track is not None
-            title, artist = str(self._current_track["title"]), str(self._current_track.get("artist") or "")
-            key = _normalize_track_key(artist, title)
+            title, artist, key = track.title, track.artist, track.key
             if not force and key in self._cache:
                 lines = self._cache[key]
                 self._cache.move_to_end(key)
                 self._error = None
                 self._state = "ready" if lines else "empty"
                 payload = {"title": title, "artist": artist, "lines": [dict(r) for r in lines]} if lines else None
-                cached_hit = True
-            else:
-                self._generation += 1
-                gen = self._generation
-                lyrics_dir, online = str(self._config.get("lyrics_dir") or ""), bool(self._config.get("online", True))
-                self._state, payload, cached_hit = "loading", None, False
+                self._publish_result(payload, already_cleared=already_cleared)
+                return
+            self._generation += 1
+            gen = self._generation
+            lyrics_dir, online = str(self._config.get("lyrics_dir") or ""), bool(self._config.get("online", True))
+            self._state = "loading"
 
-        if cached_hit:
-            self._publish_result(payload, already_cleared=already_cleared)
-            return
         if not already_cleared:
             self.hub.clear_provider(self.topic_prefix, state="empty")
 
         worker = threading.Thread(
             target=self._fetch_worker,
-            args=(gen, title, artist, lyrics_dir, online, ignore_subscription),
+            args=(gen, track, lyrics_dir, online, ignore_subscription),
             name=f"neos75-lyrics-{gen}",
             daemon=True,
         )
@@ -529,30 +565,59 @@ class LyricsProvider(FeedProvider):
             self._threads.add(worker)
         worker.start()
 
-    def _put_cache_locked(self, key: tuple[str, str], lines: list[dict[str, Any]]) -> None:
+    def _put_cache_locked(self, key: tuple[str, ...], lines: list[dict[str, Any]]) -> None:
         self._cache[key] = [dict(row) for row in lines]
         self._cache.move_to_end(key)
         while len(self._cache) > MAX_CACHE_TRACKS:
             self._cache.popitem(last=False)
 
+    def _fetch_online(self, gen: int, track: _Track) -> OnlineResult:
+        with self._lock:
+            if gen != self._generation:
+                return None
+        if self._online_fetcher:
+            return self._online_fetcher(track.title, track.artist)
+        if not track.apple or not track.artist.strip():
+            return fetch_netease_lyrics(track.title, track.artist)
+        # Preserve bilingual lyrics when available. A temporary failure must not turn
+        # into a cached miss even if the second source has no matching record.
+        error = None
+        try:
+            if result := fetch_netease_lyrics(track.title, track.artist, duration=track.duration):
+                return result
+        except (OSError, HTTPException, ValueError) as exc:
+            error = exc
+        with self._lock:
+            if gen != self._generation:
+                return None
+        result = _fetch_lrclib(track)
+        if not result and error:
+            raise error
+        return result
+
     def _fetch_worker(
         self,
         gen: int,
-        title: str,
-        artist: str,
+        track: _Track,
         lyrics_dir: str,
         online: bool,
         ignore_subscription: bool,
     ) -> None:
+        title, artist = track.title, track.artist
         lines: list[dict[str, Any]] | None = None
         err_msg: str | None = None
         cacheable = True
         try:
             if lyrics_dir:
                 lines = load_local_lrc(lyrics_dir, title, artist)
-            if lines is None and online:
+            if not lines and track.apple and sys.platform == "darwin":
+                root = Path.home() / "Library/Caches/com.apple.Music"
+                for text in cached_ttml(root, title, artist, track.album, track.duration):
+                    if lines := parse_ttml(text, max_lines=MAX_LYRICS_LINES, max_chars=MAX_LINE_LEN):
+                        break
+            if not lines and online:
                 try:
-                    fetched = self._online_fetcher(title, artist)
+                    fetched = self._fetch_online(gen, track)
                     if isinstance(fetched, list):
                         lines = [
                             {
@@ -571,7 +636,7 @@ class LyricsProvider(FeedProvider):
                     cacheable, err_msg = False, str(exc)
                     self.log(f"lyrics online lookup failed: {exc}")
 
-            key = _normalize_track_key(artist, title)
+            key = track.key
             with self._lock:
                 if gen != self._generation or self._closed or not self._is_enabled_locked() or (not ignore_subscription and not self._active_keys):
                     return
@@ -581,7 +646,7 @@ class LyricsProvider(FeedProvider):
                 self._error = err_msg
                 self._state = "ready" if final_lines else "empty"
                 payload = {"title": title, "artist": artist, "lines": [dict(r) for r in final_lines]} if final_lines else None
-            self._publish_result(payload)
+                self._publish_result(payload)
         finally:
             with self._lock:
                 self._threads.discard(threading.current_thread())

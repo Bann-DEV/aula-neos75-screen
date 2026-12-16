@@ -768,6 +768,24 @@ def page_frame(*gestures: str, active: bool = True, dt: int = 0,
 
 
 @browser
+def test_apple_music_ttml_follows_playback_and_seek() -> None:
+    from neos75screen.live.ttml import parse_ttml
+
+    track = {"app": "Apple Music", "title": "Tide", "artist": "Wave", "has_media": True, "dur": 180}
+    lines = parse_ttml("""<tt xmlns="http://www.w3.org/ns/ttml"><body><div>
+        <p begin="00:04.500"><span>Sea</span> <span>breeze</span><span role="x-translation">海风</span></p>
+        <p begin="00:09.250">Sunset</p>
+    </div></body></tt>""")
+    feeds = {"lyrics": {"state": "ready", "value": {**track, "lines": lines}}}
+    with contextlib.closing(cdp.launch(["--allow-file-access-from-files"])) as chrome:
+        with contextlib.closing(offline_tab(chrome, "neos_lyrics?sample=0")) as tab:
+            for pos, playing, expected in [(1, True, ["···", ""]), (4.5, True, ["Sea breeze", "海风"]),
+                                           (10, False, ["Sunset", ""]), (6, False, ["Sea breeze", "海风"])]:
+                cdp.update_widget(tab, {**track, "playing": playing, "pos": pos, "feeds": feeds})
+                assert tab.evaluate("() => ['lyric','translation'].map(id => document.getElementById(id).textContent)") == expected
+
+
+@browser
 def test_pomodoro_wall_clock_and_gestures_offline() -> None:
     with contextlib.closing(cdp.launch(["--allow-file-access-from-files"])) as chrome:
         with contextlib.closing(offline_tab(chrome, "neos_pomodoro?work=10&rounds=2")) as tab:

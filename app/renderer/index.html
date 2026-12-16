@@ -446,7 +446,7 @@
             <div class="cap-head">
               <div>
                 <div class="cap-title"><span>同步歌词</span><span class="chip hidden" id="cap-lyrics-state"></span></div>
-                <div class="dim">优先读取本地 .lrc 歌词目录，找不到时可按曲目联网查词。</div>
+                <div class="dim">优先读取本地 LRC 或 TTML 歌词，找不到时可联网查词。</div>
               </div>
               <div class="cap-inline-switch">
                 <label class="cap-switch-lbl" for="cap-lyrics-online">允许联网查词</label>
@@ -454,8 +454,8 @@
               </div>
             </div>
             <div class="file-row">
-              <label class="visually-hidden" for="cap-lyrics-dir">本地 .lrc 文件夹</label>
-              <input class="field" type="text" id="cap-lyrics-dir" placeholder="可选：本地 .lrc 歌词文件夹" autocomplete="off" spellcheck="false">
+              <label class="visually-hidden" for="cap-lyrics-dir">本地歌词文件夹</label>
+              <input class="field" type="text" id="cap-lyrics-dir" placeholder="可选：本地歌词文件夹" autocomplete="off" spellcheck="false">
               <button type="button" class="pill" id="cap-lyrics-pick">选择文件夹…</button>
               <button type="button" class="pill ghost hidden" id="cap-lyrics-clear">清除</button>
             </div>

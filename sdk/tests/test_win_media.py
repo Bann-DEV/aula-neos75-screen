@@ -60,6 +60,19 @@ def _manager(sessions, current=None):
     )
 
 
+@pytest.mark.parametrize("app,artist,album,expected", [
+    ("AppleInc.AppleMusic_winabc!App", "A & B — 海岸", "", ("A & B", "海岸")),
+    (r"C:\Music\AppleMusic.exe", "A – 海岸", "海岸", ("A", "海岸")),
+    ("Apple Music", "A — B", "Album", ("A — B", "Album")),
+    ("Spotify.exe", "A — B", "", ("A — B", "")),
+])
+def test_apple_music_smtc_metadata(app, artist, album, expected):
+    session = _session(app=app, artist=artist, album=album, pos_s=42)
+    row = asyncio.run(WindowsMediaSource().sample(_manager([session])))
+    assert (row["artist"], row["album"]) == expected
+    assert (row["pos"], row["dur"]) == (42, 180)
+
+
 def test_smtc_extrapolates_fixed_anchor_with_rate_and_no_snapback():
     t0 = datetime(2026, 12, 11, 12, 0, 0, tzinfo=timezone.utc)
     wall = [t0 + timedelta(seconds=30)]

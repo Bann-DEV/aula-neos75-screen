@@ -48,6 +48,8 @@ from .. import constants as c
 from ..errors import DeviceLost, FrameRejected, Neos75Error
 from ..imaging import encode_jpeg
 from . import cdp, feeds as feeds_mod, library, media_source, render
+from ._provider_util import finite_float
+from .apple_music import is_apple_music
 from .pacing import DEFAULT_FPS, MIN_FPS, AdaptiveFPS, IdlePoll, page_rates, wait_for_frame
 from .regions import (MAX_PIXELS as REGION_MAX_PIXELS, MAX_REGIONS as REGION_MAX_COUNT,
                       dirty_regions, live_regions, solid_fill_rects)
@@ -698,7 +700,7 @@ class WidgetRunner:
         if cb is None:
             return
         if data is None or not data.get("has_media"):
-            key: tuple = (False, "", "", "", "", "")
+            key: tuple = (False,)
             payload: dict | None = None
         else:
             title = str(data.get("title") or "")
@@ -708,13 +710,20 @@ class WidgetRunner:
             artwork_id = str(data.get("artwork_id") or "")
             artwork = str(data.get("artwork") or "")
             artwork_color = str(data.get("artwork_color") or "")
-            key = (True, title, artist, album, app, artwork_id)
+            source = str(data.get("source") or "")
+            # Apple Music sometimes publishes duration after the track. Position and cover
+            # updates must not repeatedly start a lyrics lookup.
+            duration = finite_float(data.get("dur")) or 0
+            duration_key = round(duration) if is_apple_music(app, source) else 0
+            key = (True, title, artist, album, app, artwork_id, source, duration_key)
             payload = {
                 "has_media": True,
                 "title": title,
                 "artist": artist,
                 "album": album,
                 "app": app,
+                "source": source,
+                "dur": duration,
                 "artwork_id": artwork_id,
                 "artwork": artwork,
                 "artwork_color": artwork_color,
