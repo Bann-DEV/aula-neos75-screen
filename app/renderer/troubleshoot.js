@@ -47,6 +47,11 @@ function firmwareTarget(probe, info) {
  * }} FirmwareUpgradeInfo
  */
 
+function screenReconnectPaused(status) {
+  return status?.runner?.state === "error" &&
+    (status.runner.error_code || status.device?.error_code) === "SCREEN_UNSTABLE";
+}
+
 /**
  * Determine whether the connected realtime screen is running an older patched firmware
  * that can be upgraded in place to the latest bundled patch version.
@@ -57,7 +62,7 @@ function firmwareTarget(probe, info) {
  * @returns {FirmwareUpgradeInfo | null}
  */
 function getFirmwareUpgradeInfo(status, probe, info) {
-  if (!status || (status.service && status.service.fake) || (probe && probe.fake)) return null;
+  if (!status || status.service?.fake || probe?.fake || probe?.dfu_present || screenReconnectPaused(status)) return null;
   const d = status.device || {};
   if (d.state !== "connected" || d.realtime !== true) return null;
   const caps = d.capabilities || {};
@@ -94,8 +99,9 @@ function getFirmwareUpgradeInfo(status, probe, info) {
  * @param {any} status
  */
 function isStockScreenStatus(status) {
-  if (!status || (status.service && status.service.fake)) return false;
+  if (!status || status.service?.fake || screenReconnectPaused(status)) return false;
   const d = status.device || {};
+  if (d.realtime === true || (d.state !== "connected" && d.state !== "error")) return false;
   const r = status.runner || {};
   if (r.error_code === "STOCK_FIRMWARE" || d.error_code === "STOCK_FIRMWARE") return true;
   if (d.realtime === false && (d.state === "connected" || (d.state === "error" && Boolean(d.build || d.model)))) return true;
@@ -118,6 +124,26 @@ function diagnoseScreenIssue(status) {
   const rawError = (r.error || d.error) ? String(r.error || d.error) : null;
   const code = String(r.error_code || d.error_code || "");
 
+  if (screenReconnectPaused(status)) {
+    return {
+      code: "SCREEN_UNSTABLE",
+      severity: "warn",
+      badge: "已暂停自动重连",
+      title: "屏幕启动后反复断开",
+      shortStatus: "连接不稳定，已暂停自动重连",
+      idleText: "请在「屏幕固件」中验证显示",
+      summary: "请保持供电，待屏幕稳定后手动验证显示。验证会启动当前页面，不刷写固件。",
+      steps: [],
+      faqId: "reboot-wait",
+      rawError,
+      model,
+      actions: [
+        { id: "diag-fw", label: "前往屏幕固件", action: "firmware", primary: true },
+        { id: "diag-log", label: "查看日志", action: "log" },
+      ],
+    };
+  }
+
   // 1. Stock firmware: USB screen is healthy, just needs our realtime patch to unlock Page 7-14.
   if (isStockScreenStatus(status)) {
     return {
@@ -130,7 +156,7 @@ function diagnoseScreenIssue(status) {
       summary: `电脑已正常识别到键盘屏幕${modelNote}。原厂固件不支持电脑实时推送 Page 7–14，一键刷入本项目实时屏幕固件即可解锁（自动备份原厂，随时无损还原）。`,
       steps: [
         "先彻底退出官方 Aula Hub（含右下角系统托盘图标），避免占用屏幕通信。",
-        "点击「去一键刷入 →」按界面提示完成刷写（约 1 分钟，纯离线、不动 Bootloader）。",
+        "点击「去一键刷入 →」按界面提示完成刷写，请保持连接，等待自动验证。",
         "如暂不想刷固件，仍可正常使用改键、旋钮、宏、灯光与「写入离线 Page 5」。",
       ],
       faqId: "zg06",
@@ -148,20 +174,18 @@ function diagnoseScreenIssue(status) {
   if ((r.state === "stopped" || r.state === "stopping") && !rawError && d.state !== "error") return null;
   if (r.state === "starting" && !rawError && d.state !== "error") return null;
 
-  // 2. Waiting for the 20s screen MCU boot animation after reconnect/flash.
+  // 2. The service may extend the boot wait after a failed first connection.
   if (code === "SCREEN_BOOTING" || (rawError && /开机动画|handshake not ready|正在启动/i.test(rawError))) {
+    const waiting = code === "SCREEN_BOOTING" && r.error ? String(r.error) : "正在等待屏幕启动稳定…";
     return {
       code: "SCREEN_BOOTING",
       severity: "warn",
       badge: "开机就绪中",
-      title: "检测到键盘屏幕，正在等待开机动画完成…",
-      shortStatus: "等待屏幕开机（约 20 秒）",
-      idleText: "屏幕刚重新上电，等待开机完成（约 20 秒）…",
-      summary: "键盘屏幕重新上电或刷写重启后需要约 20 秒完成开机初始化，软件会自动建立连接，期间请勿拔插 USB 线。",
-      steps: [
-        "保持 USB 数据线直连，静待约 20 秒自动重连。",
-        "若超过 30 秒仍未连接，可先确认已退出 Aula Hub 后点击「重启显示」。",
-      ],
+      title: "正在等待键盘屏幕启动",
+      shortStatus: waiting,
+      idleText: waiting,
+      summary: "请保持 USB 连接，屏幕启动稳定后会自动连接。",
+      steps: [],
       faqId: "reboot-wait",
       rawError,
       model,
@@ -209,7 +233,7 @@ function diagnoseScreenIssue(status) {
       idleText: "渲染器不可用 · 请查看排障步骤",
       summary: `键盘屏幕连接正常${modelNote}。服务已尝试使用系统浏览器渲染页面，未找到可用程序。`,
       steps: [
-        "桌面版请退出并重新打开应用，以重新连接内置渲染器。独立运行后台服务时，请安装 Edge 或 Chrome（macOS 亦支持 Brave / Chromium）。",
+        "桌面版请点击「重启显示」。独立运行后台服务时，请安装 Edge 或 Chrome（macOS 亦支持 Brave / Chromium）。",
         "安装完成后无需重装本软件，直接点击下方「重启显示」即可。",
       ],
       faqId: "browser",
@@ -263,8 +287,8 @@ function diagnoseScreenIssue(status) {
       summary: `电脑已找到屏幕${modelNote}，但实时指令没有收到预期回复。最常见原因是官方 Aula Hub 在后台抢占了屏幕接口，或 USB 链路不稳定。`,
       steps: [
         "优先检查电脑右下角系统托盘，彻底退出官方 Aula Hub 或其他会访问键盘屏幕的程序。",
-        "改插主板直连 USB 口，或拔掉键盘 USB 线重插并等待 20 秒开机完成。",
-        "如曾用 Aula Hub 升级过屏幕，可前往「屏幕固件」检查并重新刷入最新实时补丁。",
+        "在「屏幕固件」中点击「验证显示」，等待自动重连并验证当前画面。",
+        "若仍失败，在同一页面点击「导出诊断记录」。",
       ],
       faqId: "aula-hub",
       rawError,
@@ -400,7 +424,7 @@ const FAQ_ITEMS = [
     points: [
       "屏幕 HID 接口同一时刻只能由一个程序稳定通信；如果官方 Aula Hub 在系统托盘常驻，可能导致画面卡顿、指令超时或刷固件时无法切换 DFU。",
       "使用本软件的实时屏幕、写入 Page 5 或刷写/还原屏幕固件前，请先右键电脑右下角托盘里的 Aula Hub 图标选择完全退出。",
-      "如果想临时换回 Aula Hub 使用，在本软件「屏幕页面」点「停止显示」（或退出本软件）即可立刻释放设备。",
+      "如果想临时换回 Aula Hub 使用，在「屏幕页面」点「停止显示」即可释放设备。",
     ],
   },
   {
@@ -413,7 +437,7 @@ const FAQ_ITEMS = [
     points: [
       "只擦写 App 区（0x08000–0x7EFFF），绝不触碰 Bootloader 与 Config 配置扇区；写入前会核验官方原厂固件 SHA-256，遇到未适配的新版本会只读备份后安全中止，绝不盲刷。",
       "首次刷写会自动在 ~/Tools/aula_neos75_backup 保存完整原厂备份，并在写入后逐字节回读校验。",
-      "即使换了电脑或删掉了本机备份，也可以在「屏幕固件」点击「一键还原原厂固件」，软件会直接从键盘闪存无损剥离补丁并核验完整官方 SHA-256 还原；同样兼容先退出本软件后用官方 Aula Hub 覆盖刷回。",
+      "在「屏幕固件」的「高级选项与恢复原厂」中可选择「恢复原厂」。换电脑或缺少本机备份时，软件会从键盘读取原厂固件并校验后还原。",
     ],
     actions: [
       { label: "前往屏幕固件 →", view: "firmware" },
@@ -427,10 +451,10 @@ const FAQ_ITEMS = [
     keywords: ["zadig", "winusb", "dfu", "驱动", "5542:1000", "安装驱动", "刷写失败", "第三步", "有线", "白屏"],
     lead: "键盘和屏幕各有一颗主控。屏幕切换到升级模式时可能白屏，电脑也可能响起 USB 提示音，打字不受影响。",
     points: [
-      "更新期间请保持连接。若提示等待升级接口超时，此时还没写入固件。请先退出官方 Aula Hub，在屏幕恢复显示 20 秒后点「检查状态」。",
+      "写入期间请保持连接。若写入结束后仍处于升级模式，点「验证显示」等待自动重连，无需重复刷写。",
       "Windows 下可在白屏时打开设备管理器，查看新增设备的「属性 → 详细信息 → 硬件 ID」。屏幕升级接口为 VID_5542&PID_1000，代码 28 表示缺少驱动。",
       "向导提示缺驱动时打开 Zadig，只给 5542 1000 安装 WinUSB。找不到就取消，切勿改动键盘或正常屏幕接口 5542 0001。",
-      "若仍超时，请在更新结束后换电脑上的 USB 接口直连。反馈时请附上「屏幕固件 → 查看运行日志」和白屏期间的设备状态。",
+      "若仍超时，请在「屏幕固件」中选择「导出诊断记录」，反馈时附上记录和白屏期间的设备状态。",
     ],
     actions: [
       { label: "前往屏幕固件 →", view: "firmware" },
@@ -591,7 +615,7 @@ function buildDiagnosticReport(ctx) {
   if (d.capabilities?.patch_version) {
     lines.push(`屏幕补丁 V${d.capabilities.patch_version} · ${d.capabilities.dual_hid ? "支持双通道 HID" : "常规 HID"}`);
     if (d.capabilities.dual_hid && d.dual_hid) {
-      lines.push(`当前使用${d.dual_hid.active ? "双通道" : "单通道"} HID · 双通道已显示 ${d.dual_hid.frames ?? 0} 帧`);
+      lines.push(`当前使用${d.dual_hid.active ? "双通道" : "常规"} HID · 双通道已显示 ${d.dual_hid.frames ?? 0} 帧`);
       if (d.dual_hid.error) lines.push(`双通道回退原因 · ${d.dual_hid.error}`);
     }
   }

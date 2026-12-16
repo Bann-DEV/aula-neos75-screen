@@ -17,9 +17,11 @@ Automates the full safe workflow while keeping every hardware safety guard intac
      erase/manifest boundary tracking (`tools/flash.py`), auto-restore on the same device ONLY if
      an erase was actually attempted and readback was not yet verified, enforce 20 s silent boot on
      ALL exit paths (normal, restore, rollback, error), and verify HELLO flags and variant.
+     For release installs, keep the renderer stopped and recheck after the trial window.
 
 Usage:
     firmware/.venv/Scripts/python -B tools/patch_screen.py              # auto-detect & flash
+    firmware/.venv/Scripts/python -B tools/patch_screen.py --verify-display  # wait for boot, verify existing pages, no flash
     firmware/.venv/Scripts/python -B tools/patch_screen.py --restore    # restore stock firmware
     firmware/.venv/Scripts/python -B tools/patch_screen.py --dry-run    # offline build + flash plan
     firmware/.venv/Scripts/python -B tools/patch_screen.py --dry-run --ep0-bench  # experimental HID benchmark
@@ -78,6 +80,8 @@ EP0_VARIANT_LABELS = {'ep0': 'EP0 测速实验', 'lab': 'EP0 Lab 测速实验', 
                       'bulk': 'USB Bulk 测速实验', 'dual': '双通道 HID 实验'}
 EP0_FEATURE_BYTES = {'lab': 1024, 'wide': 2048, 'bulk': 2048, 'dual': 2048}
 OFFICIAL_CLOUD_STOCK_TARGET = 'cloud_20260906_2047'
+BASELINE_TARGETS = (OFFICIAL_CLOUD_STOCK_TARGET, 'beta_20261111_0021')
+SCREEN_MODEL = 'ZG06_2.31_V2.0'
 OFFICIAL_CLOUD_STOCK_URL = 'https://hubapi.aulacn.com/user/BIN/getFile/420'
 # When AULA publishes a newer screen firmware on official CDN (with `Target.cdn_url` populated),
 # setting `OFFICIAL_UPGRADE_TARGET` enables seamless one-click base upgrade for older-firmware users
@@ -96,7 +100,8 @@ def active_upgrade_target() -> make_patch.Target | None:
 
 def _trial_notice(variant: str | None) -> str:
     if variant is None:
-        return '请保持键盘通电，运行满 60 秒且 GUI 回调达到 1000 次后会自动确认试运行，无需发送图像。'
+        return ('无需发送图像。固件须运行满 60 秒且 GUI 回调达到 1000 次，支持双通道的版本还需等待通道空闲。'
+                '请继续保持通电，首次启动后至少 2 分钟内不要拔插。')
     if variant == 'dual':
         return ('双通道 HID 实验固件须在本次上电后成功显示至少一帧双通道图像，'
                 '运行满 60 秒且 GUI 回调达到 1000 次后才会确认试运行。')
@@ -106,6 +111,16 @@ def _trial_notice(variant: str | None) -> str:
 
 
 BOOT_WAIT_S = 20
+# Count from a working HELLO, not from USB manifestation. V6 cannot report the
+# persistent trial flag. Two replies establish liveness, not flash confirmation.
+RELEASE_OBSERVE_S = 65
+RECONNECT_WAIT_S = 190
+SERVICE_CONNECT_S = 105  # the service can wait 85 s on a protected reconnect
+FIRST_FRAME_S = 35
+DISPLAY_OBSERVE_S = 10
+DISPLAY_RELEASES = make_patch.RELEASES
+DFU_WAIT_HINT = ('请保持有线供电，暂勿重刷或拔插。若停在 DFU Bootloader，请静置约 3 分钟，'
+                 '恢复正常画面后继续通电至少 2 分钟。若仍停留或反复回到升级模式，请保留运行日志和原厂备份。')
 DFU_WAIT_S = 30 if sys.platform == 'win32' else 15
 DEFAULT_BACKUP_DIR = Path(os.environ.get('NEOS75_BACKUP') or Path.home() / 'Tools' / 'aula_neos75_backup')
 
@@ -147,6 +162,10 @@ class _LogCaptureStream(io.TextIOBase):
 
 class CancelledByUser(RuntimeError):
     """Raised when the user cooperatively cancels a flasher job before any erase has started."""
+
+
+class DisplayUnverified(RuntimeError):
+    """A safe-to-show reason why startup or live display could not be verified."""
 
 
 class DfuConnectionTimeout(RuntimeError):
@@ -262,6 +281,19 @@ class GuiBridge:
 
 
 _GUI: GuiBridge | None = None
+
+
+def _checkpoint(phase: str, **data) -> None:
+    """Machine-readable milestones without device paths, serial numbers or user files."""
+    if _GUI is not None and hasattr(_GUI, 'emit'):
+        _GUI.emit(dict(type='checkpoint', phase=phase, **data))
+
+
+def _record_reply(phase: str, info: dict | None) -> None:
+    """Keep the actual reply for diagnosis even if it fails validation."""
+    reply = info or {}
+    _checkpoint(phase, build=reply.get('build'), version=reply.get('patch_version'),
+                flags=reply.get('flags'), flags2=reply.get('flags2'), realtime=reply.get('realtime'))
 
 
 @dataclass
@@ -555,8 +587,18 @@ def run_probe_json(backup_dir: Path) -> int:
         'driver_mode': 'winusb' if sys.platform == 'win32' else 'native',
         'zadig_needed': sys.platform == 'win32',
         'supports_backup_free_restore': True,
+        'supports_baseline_restore': True,
+        'baseline_targets': [
+            dict(name=t.name, build_string=t.build_string, stock_shas=list(t.stock_shas))
+            for t in make_patch.TARGETS if t.name in BASELINE_TARGETS
+        ],
         'supports_cloud_fallback': True,
         'latest_patch_version': LATEST_PATCH_VERSION,
+        'release_catalog': [
+            dict(version=v, flags=profile.flags, flags2=profile.flags2,
+                 builds=[t.build_string for t in make_patch.release_targets(v)])
+            for v, profile in DISPLAY_RELEASES.items()
+        ],
         'latest_flags': LATEST_FLAGS,
         'latest_flags2': LATEST_FLAGS2,
         'prebuilt_ready': prebuilt_ready,
@@ -1517,7 +1559,7 @@ def download_official_cloud_stock(cache_path: Path | None = None,
     except Exception as exc:  # noqa: BLE001
         raise RuntimeError(
             f'从狼蛛官方服务器下载兼容原厂基线失败（{exc}）。\n'
-            '您的原厂固件已完整备份，设备未被擦写；请检查网络连接后重试。'
+            '本次未擦写设备，请检查网络连接后重试。'
         ) from exc
 
     raw = bytes(buf)
@@ -1537,6 +1579,153 @@ def download_official_cloud_stock(cache_path: Path | None = None,
     except OSError:
         pass
     return target, padded
+
+
+def _baseline_target(ui: make_patch.UiPack) -> make_patch.Target:
+    """One unpatched baseline per supported external UI generation. Never switch UI in this flow."""
+    matches = [t for t in make_patch.TARGETS if t.name in BASELINE_TARGETS and t.paired_ui_pack() == ui]
+    dfu_flash.require(len(matches) == 1, '当前屏幕资源没有唯一匹配的官方基准，未写入。')
+    return matches[0]
+
+
+def _target_for_build(build: str) -> make_patch.Target:
+    for t in make_patch.TARGETS:
+        if build.split() == t.build_string.split():
+            return t
+    raise ValueError('当前构建未经适配，无法确认与官方基准兼容，未写入。')
+
+
+def read_baseline_ui(session) -> make_patch.UiPack:
+    """Identify the resource generation independently of a potentially damaged App."""
+    banner = session.read_external_ui_header()
+    pack = next((ui for ui in make_patch.UI_PACKS if ui.banner == banner), None)
+    dfu_flash.require(pack is not None, '无法识别外部屏幕资源，未写入。')
+    # Read exactly one validated UI payload. The gate permits reads only above the user media area.
+    size = pack.payload_bytes
+    data = session.read(pack.address, size + (-size % dfu_flash.SECTOR))
+    dfu_flash.require(digest(data[:size]) == pack.payload_sha256, '外部屏幕资源校验失败，未写入。')
+    return pack
+
+
+def _public_baseline() -> bytes:
+    expected = make_patch.target_by_name(OFFICIAL_CLOUD_STOCK_TARGET)
+    target, stock = download_official_cloud_stock()
+    dfu_flash.require(target == expected and digest(stock) == expected.sha256,
+                      '官方公开版基准 SHA-256 不符，未写入。')
+    return stock
+
+
+def _paired_local_stock(directory: Path, target: make_patch.Target, boot: bytes,
+                        serial: str | None) -> tuple[Path, bytes]:
+    """A damaged private build needs one unambiguous verified original for this device."""
+    matches = {}
+    for row in discover_backups(directory):
+        if not serial or row.get('target') != target.name or not row.get('valid'):
+            continue
+        path = Path(row['path'])
+        if not (path / 'backup_meta.json').is_file():
+            continue
+        try:
+            t, _, stock, _ = verify_backup_dir(path, expected_bootloader=boot,
+                                                expected_serial=serial, require_manifest=True)
+        except (OSError, ValueError):
+            continue
+        if t == target:
+            matches[digest(stock)] = path, stock
+    dfu_flash.require(len(matches) == 1, '未找到唯一匹配此屏幕的内测版原厂备份，不能混刷公开版。未写入。')
+    return next(iter(matches.values()))
+
+
+def _baseline_plan(device_app: bytes, ui: make_patch.UiPack, *, public: bytes | None = None,
+                   hid_build: str | None = None, backup_dir: Path | None = None,
+                   boot: bytes | None = None, config: bytes | None = None,
+                   serial: str | None = None) -> RestorePlanInfo:
+    target = _baseline_target(ui)
+    dfu_flash.require(len(device_app) == make_patch.APP_SIZE, '需要完整的 App 快照。')
+    if boot is not None:
+        verify_bootloader_sanity(boot, target)
+    try:
+        original, original_stock, state = make_patch.unpatch_to_stock(device_app)
+    except ValueError:
+        original, original_stock, state = None, None, 'unknown'
+    banner = original.build_string if original else extract_build_string(device_app)
+    if banner != '未知原厂版本':
+        dfu_flash.require(_target_for_build(banner).paired_ui_pack() == ui,
+                          '片内 App 与外部屏幕资源不匹配，已拒绝跨版本混刷。')
+    if hid_build is not None:
+        dfu_flash.require(_target_for_build(hid_build).paired_ui_pack() == ui and
+                          (banner == '未知原厂版本' or banner.split() == hid_build.split()),
+                          '进入升级模式前后构建或屏幕资源不一致，未写入。')
+    saved, created = None, False
+    if original is not None and backup_dir is not None:
+        assert boot is not None and config is not None
+        saved, created = ensure_verified_backup(backup_dir, boot, original_stock, config, original,
+                                                device_serial=serial)
+    if target.name == OFFICIAL_CLOUD_STOCK_TARGET:
+        stock = _public_baseline() if public is None else public
+        label = '狼蛛官方公开版（云端 420）'
+    else:
+        stock = original_stock
+        if stock is None:
+            dfu_flash.require(backup_dir is not None and boot is not None,
+                              '内测版 App 已损坏，需要此屏幕匹配的内测版原厂备份。')
+            saved, stock = _paired_local_stock(backup_dir, target, boot, serial)
+        label = '与屏幕资源匹配的官方内测原版'
+    dfu_flash.require(digest(stock) in target.stock_shas and make_patch.check_input(stock)[0] == target,
+                      '官方基准校验未通过，未写入。')
+    return RestorePlanInfo(target, boot or b'', stock, 'baseline', label, saved, state, created,
+                           target.build_string, banner)
+
+
+def _verify_baseline_rollback(restore: RestorePlanInfo, snapshot: Path, device_app: bytes, config: bytes,
+                              serial: str | None, image: bytes) -> bytes:
+    """Recheck originals after confirmation. A damaged snapshot is never a rollback image."""
+    for (name, _), expected in zip(BACKUP_FILES, (restore.ref_boot, device_app, config)):
+        dfu_flash.require((snapshot / name).read_bytes() == expected, '刷前快照已变化，未写入。')
+    if restore.backup_dir is None:
+        return image  # Nothing usable survived. Only retry the exact, confirmed official image.
+    target, _, stock, _ = verify_backup_dir(
+        restore.backup_dir, expected_bootloader=restore.ref_boot, expected_serial=serial, require_manifest=True,
+        expected_config_sha=digest(config) if restore.device_state != 'unknown' else None,
+    )
+    expected = (make_patch.unpatch_to_stock(device_app)[1] if restore.device_state != 'unknown'
+                else restore.stock_app)
+    dfu_flash.require(stock == expected, '原机备份在确认后发生变化，未写入。')
+    rollback = _build_restore_image(stock, device_app, target)
+    return rollback.ljust(len(image), b'\xff')
+
+
+def _verify_baseline_boot(target: make_patch.Target, first: dict | None = None) -> dict:
+    if first is None:
+        path = wait_for_normal_hid(cancellable=True)
+        first = probe_hid_screen()
+        dfu_flash.require(first and first.get('path') == path, '官方基准启动期间屏幕接口变化，未通过验收。')
+    _record_reply('baseline_hello', first)
+    dfu_flash.require(first.get('model') == SCREEN_MODEL and first.get('realtime') is False
+                      and (first.get('build') or '').split() == target.build_string.split(),
+                      '重启后的型号、构建或补丁状态与官方基准不一致，未通过验收。')
+    observe_release_startup(first, target.build_string)
+    _record_reply('baseline_verified', first)
+    return first
+
+
+def _dry_baseline(data: bytes, ui_path: Path | None) -> int:
+    device = data if len(data) == make_patch.APP_SIZE else data.ljust(make_patch.APP_SIZE, b'\xff')
+    if ui_path is None:
+        ui = make_patch.unpatch_to_stock(device)[0].paired_ui_pack()
+        dfu_flash.require(ui is not None, '缺少匹配的外部屏幕资源。')
+    else:
+        plan = dfu_flash.ExternalUiPlan(ui_path.read_bytes())
+        ui = next((pack for pack in make_patch.UI_PACKS if plan.sha256 == pack.payload_sha256), None)
+        dfu_flash.require(ui is not None, '未登记的屏幕资源。')
+    result = _baseline_plan(device, ui)
+    image = _build_restore_image(result.stock_app, device, result.target)
+    print(json.dumps(dict(mode='restore', restore_source='baseline', target=result.target.name,
+                          ui_pack=ui.name, ui_verified=ui_path is not None, device_state=result.device_state,
+                          stock_sha256=digest(result.stock_app), sha256=digest(result.stock_app),
+                          sectors=0 if result.stock_app == device else len(dfu_flash.Plan(image).sectors)),
+                     ensure_ascii=False, indent=2))
+    return 0
 
 
 @dataclass(frozen=True)
@@ -1754,13 +1943,13 @@ def dump_flash_regions(session: dfu_flash.Session, out_dir: Path) -> tuple[bytes
     return bootloader, app, config
 
 
-def pause_service() -> tuple[object | None, bool]:
-    """If `neos75d` is running with an active runner, stop it and CONFIRM the screen device is released."""
+def pause_service() -> tuple[object | None, str | None, str | None]:
+    """Stop the runner, confirm HID release, and preserve whether it was connected or still waiting."""
     try:
         from neos75screen.service.client import Client, ServiceUnavailable
         from neos75screen.service.paths import discovery_file
     except Exception:  # noqa: BLE001
-        return None, False
+        return None, None, None
     try:
         client = Client.discover(timeout=20.0)
     except ServiceUnavailable as exc:
@@ -1777,8 +1966,11 @@ def pause_service() -> tuple[object | None, bool]:
                     f'检测到本地屏幕服务 neos75d（PID {pid}）仍在运行，但健康检查超时或无响应：{exc}\n'
                     '为避免双进程争抢屏幕 USB 设备，已安全中止。请先完全退出 Neos75 屏幕桌面软件后重试。'
                 ) from exc
-        return None, False
+        return None, None, None
     status = client.get('/api/status')
+    if (status.get('service') or {}).get('fake'):
+        raise DisplayUnverified('模拟设备无法验证真机显示，请退出模拟模式。')
+    previous_session = (status.get('device') or {}).get('session_id')
     runner_state = (status.get('runner') or {}).get('state')
     dev_state = (status.get('device') or {}).get('state')
     if runner_state in ('starting', 'running', 'waiting') or dev_state not in (None, 'idle', 'disconnected'):
@@ -1790,13 +1982,16 @@ def pause_service() -> tuple[object | None, bool]:
             r_state = (cur.get('runner') or {}).get('state')
             d_state = (cur.get('device') or {}).get('state')
             if r_state == 'stopped' and d_state in (None, 'idle', 'disconnected'):
-                return client, True
+                if runner_state == 'running' and dev_state == 'connected':
+                    return client, 'running', previous_session
+                pending = runner_state in ('starting', 'running', 'waiting')
+                return client, 'waiting' if pending else None, previous_session
             time.sleep(0.3)
         raise RuntimeError(
             '本地屏幕服务 neos75d 未在超时内释放屏幕设备（runner 未停止）。'
             '请先关闭 Neos75 屏幕桌面软件后重试，避免双进程争抢 USB。'
         )
-    return client, False
+    return client, None, previous_session
 
 
 def resume_service(client: object | None, was_running: bool) -> None:
@@ -1840,11 +2035,18 @@ def probe_hid_screen() -> dict | None:
                     patch_version=int(hello.patch_version))
 
 
+def _require_no_screen_hid() -> None:
+    if unique_screen_path() is not None:
+        raise RuntimeError('同时检测到正常屏幕接口和 DFU 升级接口，已停止操作，未写入。'
+                           '请确认只连接了一把键盘，待屏幕状态稳定后重新检查。')
+
+
 def verify_confirmed_dfu_device(expected):
     """Re-enumerate before erase. The writer keeps the original device reference from backup."""
     _, dev = find_dfu_device()
     if dev is None:
         raise RuntimeError('确认后 DFU 设备已断开，已停止写入。')
+    _require_no_screen_hid()
     actual = _dfu_identity(dev)
     _check_dfu_identity(expected, actual)
     if expected['address'] is not None and actual['address'] != expected['address']:
@@ -1878,6 +2080,14 @@ def probe_dfu(*, log_errors: bool = True):
     return backend, dev, problem
 
 
+def _require_no_dfu() -> None:
+    """Never use a previous HID response to dismiss a newly enumerated bootloader."""
+    _, dev, problem = probe_dfu()
+    if dev is not None or problem is not None:
+        raise RuntimeError('读取屏幕状态后仍检测到 DFU（5542:1000），无法确认正常启动。'
+                           '请确认只连接了一把键盘。' + DFU_WAIT_HINT)
+
+
 def _prompt_winusb(reason: str) -> None:
     """Offer the same manual, device-specific driver instructions in the GUI and CLI."""
     zadig = bundled_zadig_path()
@@ -1907,7 +2117,7 @@ def _prompt_winusb(reason: str) -> None:
         raise CancelledByUser('已取消驱动安装引导，未写入固件。请等待屏幕自动恢复。')
 
 
-def open_dfu_with_driver_help(wait_s: float = DFU_WAIT_S):  # noqa: ANN201
+def open_dfu_with_driver_help(wait_s: float = DFU_WAIT_S, *, allow_ext_ui_read: bool = False):  # noqa: ANN201
     """Wait for a unique DFU screen and open a validated read-only session.
 
     Only a confirmed missing driver triggers Zadig. Never substitute a PnP
@@ -1949,7 +2159,8 @@ def open_dfu_with_driver_help(wait_s: float = DFU_WAIT_S):  # noqa: ANN201
                 )
         else:
             try:
-                session = dfu_flash.Session(backend, dev, allow_config_prepare=sys.platform == 'darwin')
+                read_options = {'allow_ext_ui_read': True} if allow_ext_ui_read else {}
+                session = dfu_flash.Session(backend, dev, allow_config_prepare=sys.platform == 'darwin', **read_options)
                 break
             except (NotImplementedError, OSError) as exc:
                 kind, hint = dfu_ops.classify_dfu_open_error(exc, sys.platform)
@@ -1988,7 +2199,7 @@ def _write_session(backend, dev, plan, *, extra_plans=()):
 
 
 def write_image_with_recovery(backend, dev, image: bytes, stock_backup: bytes,
-                              ref_bootloader: bytes, backup_dir: Path,
+                              ref_bootloader: bytes, backup_dir: Path | None,
                               *, extra_plans=()) -> FlashOutcome:  # noqa: ANN001
     """Flash `image` (and optional validated `extra_plans`, e.g. ExternalUiPlan) using `flash.Session`;
     auto-restore `stock_backup` ONLY if an erase was actually attempted AND readback was not yet verified.
@@ -2055,7 +2266,7 @@ def write_image_with_recovery(backend, dev, image: bytes, stock_backup: bytes,
             ) from exc
 
         print(f'\n  !!! 写入或回读校验失败（已触发擦除）：{exc}', flush=True)
-        print('  正在尝试向同一台 DFU 设备自动回刷原厂备份以保护设备…', flush=True)
+        print('  正在尝试向同一台 DFU 设备写入已核验的原厂固件…', flush=True)
         restore_plan = dfu_flash.Plan(stock_backup)
         restored = False
 
@@ -2115,6 +2326,8 @@ def write_image_with_recovery(backend, dev, image: bytes, stock_backup: bytes,
                     finally:
                         rs.close()
                 except Exception as rec_exc:  # noqa: BLE001
+                    if backup_dir is None:
+                        raise RuntimeError('官方基准恢复未完成，请保持连接，检查升级接口后再恢复官方基准。') from rec_exc
                     print(
                         f'  自动恢复已安全停止：{rec_exc}\n'
                         f'  您的原厂备份完整保存在：{backup_dir}\n'
@@ -2134,7 +2347,7 @@ def write_image_with_recovery(backend, dev, image: bytes, stock_backup: bytes,
                 pass
 
 
-def wait_for_reboot_silence(deadline: float) -> None:
+def wait_for_reboot_silence(deadline: float, *, cancellable: bool = False) -> None:
     """Enforce the remaining 20 s HID silence window after any DFU manifestation/reboot."""
     rem = deadline - time.monotonic()
     if rem <= 0:
@@ -2142,6 +2355,8 @@ def wait_for_reboot_silence(deadline: float) -> None:
     print(f'  等待屏幕重启静默期（还剩 {int(rem + 0.999)} 秒，请勿插拔键盘或发送 HID 指令）…', flush=True)
     step_s = 1.0 if _GUI is not None else 5.0
     while True:
+        if cancellable:
+            _check_cancelled()
         rem = deadline - time.monotonic()
         if rem <= 0:
             _emit_progress('boot', 100.0, '重启静默期结束，正在验收通信…')
@@ -2157,6 +2372,8 @@ def wait_for_reboot_silence(deadline: float) -> None:
 
 
 def _matches_patch(info: dict, ep0_variant: str | None, min_patch_version: int = LATEST_PATCH_VERSION) -> bool:
+    if not ep0_variant and min_patch_version in DISPLAY_RELEASES and min_patch_version != LATEST_PATCH_VERSION:
+        return _supported_release(info) and info['patch_version'] == min_patch_version
     if not info.get('realtime') or (int(info.get('flags') or 0) & LATEST_FLAGS) != LATEST_FLAGS:
         return False
     version = int(info.get('patch_version') or 0)
@@ -2180,33 +2397,232 @@ def wait_and_verify_boot(silence_deadline: float, expect_realtime: bool, backup_
     """Wait out the 20 s HID silence deadline after DFU exit, then verify screen version & HELLO."""
     wait_for_reboot_silence(silence_deadline)
     info = None
-    last_err: Exception | None = None
+    last_err = None
     for _ in range(10):
         try:
             info = probe_hid_screen()
             if info is not None:
                 break
         except Exception as exc:  # noqa: BLE001
-            last_err = exc
+            last_err = type(exc).__name__  # keep OS paths and USB instance IDs out of the terminal event
         time.sleep(1.0)
     if info is None:
         detail = f'（最后错误：{last_err}）' if last_err else ''
-        raise RuntimeError(
-            f'重启后未检测到屏幕 HID（5542:0001）{detail}。请检查 USB 连接；'
-            f'若异常可运行 `{dfu_ops.restore_command(backup_dir)}` 恢复原厂。'
-        )
+        _require_no_dfu()
+        raise RuntimeError(f'重启后未检测到屏幕 HID（5542:0001）{detail}。请检查 USB 连接。' + DFU_WAIT_HINT)
     if expect_realtime:
         if not _matches_patch(info, ep0_variant, min_patch_version):
-            expected = (f'EP0 实验版 patch_version = {make_patch.EP0_PATCH_VERSION}, flags2 = 0x{EP0_VARIANT_FLAGS[ep0_variant]:X}'
-                        if ep0_variant else f'patch_version >= {min_patch_version}, flags2 = 0x{LATEST_FLAGS2:X}')
-            raise RuntimeError(
-                f'重启后实时协议验收未通过（期望 {expected}, flags = {LATEST_FLAGS}，实得 {info}）。\n'
-                f'如果屏幕处于异常状态，请运行 `{dfu_ops.restore_command(backup_dir)}` 恢复原厂。'
-            )
+            _record_reply('hello_mismatch', info)
+            if ep0_variant:
+                expected = f'EP0 实验版 patch_version = {make_patch.EP0_PATCH_VERSION}, flags2 = 0x{EP0_VARIANT_FLAGS[ep0_variant]:X}'
+            elif profile := DISPLAY_RELEASES.get(min_patch_version):
+                expected = f'V{min_patch_version} 正式版，flags = {profile.flags}，flags2 = 0x{profile.flags2:X}'
+            else:
+                expected = f'补丁版本至少为 V{min_patch_version}'
+            raise RuntimeError(f'重启后实时协议验收未通过（期望 {expected}）。' + DFU_WAIT_HINT)
     else:
         if info['realtime']:
-            raise RuntimeError(f'恢复原厂后仍检测到实时协议：{info}')
+            raise RuntimeError('恢复原厂后仍检测到实时协议，请检查屏幕状态。')
     return info
+
+
+def observe_release_startup(first: dict, expected_build: str, *, cancellable: bool = False) -> None:
+    """Keep the service paused across the first trial window. Never reflash on a lost reply."""
+    if first['build'].split() != expected_build.split() or not first.get('path'):
+        raise RuntimeError('启动后的屏幕接口或官方构建与写入目标不符，无法完成验收。' + DFU_WAIT_HINT)
+    print(f'  首次通信正常，保持屏幕服务暂停 {RELEASE_OBSERVE_S} 秒后再次核对启动状态，请勿拔插…', flush=True)
+    deadline = time.monotonic() + RELEASE_OBSERVE_S
+    # Enumerate only. Do not start a stream that could overlap the stock
+    # trial-confirmation routine, or probe a replacement device after disconnect.
+    while (remaining := deadline - time.monotonic()) > 0:
+        if cancellable:
+            _check_cancelled()
+        _emit_progress('trial', 100 * (1 - remaining / RELEASE_OBSERVE_S),
+                       f'正在等待屏幕稳定运行，还需约 {int(remaining + 0.999)} 秒，请勿拔插…')
+        time.sleep(min(1.0, remaining))
+        if unique_screen_path() != first['path']:
+            _require_no_dfu()
+            raise RuntimeError('试运行期间屏幕断开或接口发生变化，未完成启动验收。' + DFU_WAIT_HINT)
+    _require_no_dfu()
+    if cancellable:
+        _check_cancelled()
+    try:
+        final = probe_hid_screen()
+    except Exception as exc:
+        raise RuntimeError('屏幕试运行后通信失败。' + DFU_WAIT_HINT) from exc
+    if first != final:
+        _record_reply('trial_mismatch', final)
+        raise RuntimeError('屏幕试运行前后的接口、版本或能力应答不一致，未完成启动验收。' + DFU_WAIT_HINT)
+    _require_no_dfu()
+    _emit_progress('trial', 100, '屏幕启动通信复验通过。')
+
+
+def wait_for_normal_hid(*, cancellable: bool = False):
+    """Observe enumeration only. Never open DFU or send a report to make it leave."""
+    deadline = time.monotonic() + RECONNECT_WAIT_S
+    previous = None
+    while True:
+        if cancellable:
+            _check_cancelled()
+        _, dfu, problem = probe_dfu()
+        path = unique_screen_path()
+        interfaces = (path is not None, dfu is not None or problem is not None)
+        if previous != interfaces:
+            _checkpoint('enumeration', state='hid' if interfaces[0] else 'absent', dfu_present=interfaces[1])
+            previous = interfaces
+        if path is not None:
+            if dfu is not None or problem is not None:
+                raise DisplayUnverified('同时检测到屏幕和升级接口，请只连接一把键盘，待状态稳定后再验证。')
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise DisplayUnverified('未等到屏幕恢复正常接口，请保持供电并检查连接。本次没有重新刷写。')
+        _emit_progress('reconnect', 100 * (1 - remaining / RECONNECT_WAIT_S),
+                       f'等待屏幕自行启动，最多还需 {int(remaining + 0.999)} 秒，请保持连接。')
+        time.sleep(min(1.0, remaining))
+
+    _emit_progress('reconnect', 100, '已发现正常屏幕接口。')
+    deadline = time.monotonic() + BOOT_WAIT_S
+    try:
+        while (remaining := deadline - time.monotonic()) > 0:
+            if cancellable:
+                _check_cancelled()
+            _emit_progress('boot', 100 * (1 - remaining / BOOT_WAIT_S),
+                           f'等待屏幕完成开机，还需约 {int(remaining + 0.999)} 秒。')
+            time.sleep(min(1.0, remaining))
+            if unique_screen_path() != path:
+                raise DisplayUnverified('屏幕在启动期间断开或发生变化。' + DFU_WAIT_HINT)
+        _require_no_dfu()
+    except BaseException:
+        dfu_ops.record_reboot_silence(BOOT_WAIT_S)
+        raise
+    _emit_progress('boot', 100, '准备检查屏幕固件。')
+    return path
+
+
+def _supports_build(version: int, build: str) -> bool:
+    return any(build.split() == t.build_string.split() for t in make_patch.release_targets(version))
+
+
+def _supported_release(info: dict) -> bool:
+    version = info.get('patch_version')
+    profile = DISPLAY_RELEASES.get(version)
+    return (profile is not None and info.get('realtime') is True and info.get('proto_version') == 2
+            and info.get('flags') == profile.flags and info.get('flags2') == profile.flags2
+            and _supports_build(version, info.get('build') or ''))
+
+
+def verify_release_boot(expected_build: str | None = None, expected_version: int | None = None,
+                        *, first: dict | None = None, verify_only: bool = False) -> dict:
+    """Use the existing post-flash HELLO or wait for a read-only recovery before the first HELLO."""
+    if first is None:
+        path = wait_for_normal_hid(cancellable=verify_only)
+        if verify_only:
+            _check_cancelled()
+            step(3, 4, '核验正式版固件与启动状态')
+        first = probe_hid_screen()
+        if not first or first.get('path') != path:
+            raise DisplayUnverified('屏幕未正常应答或接口发生变化。' + DFU_WAIT_HINT)
+    if not _supported_release(first) or (expected_version is not None and first['patch_version'] != expected_version):
+        _record_reply('hello_mismatch', first)
+        raise DisplayUnverified('未识别到与当前底包匹配的正式版，请检查屏幕固件版本。')
+    _record_reply('hello', first)
+    observe_release_startup(first, expected_build or first['build'], cancellable=verify_only)
+    _checkpoint('startup_checked', build=first['build'], version=first['patch_version'])
+    return first
+
+
+def verify_service_display(client, previous_session: str | None, info: dict, *, cancellable: bool = False) -> dict:
+    """Start exactly once after lock release. Only the service owns HID from here on."""
+    if client is None:
+        raise DisplayUnverified('未找到本机屏幕服务，请启动桌面软件后再验证显示。')
+
+    def status():
+        try:
+            result = client.get('/api/status', timeout=2.0)
+        except Exception:
+            raise DisplayUnverified('无法读取屏幕服务状态，请检查桌面软件是否正在运行。') from None
+        device = result.get('device') or {}
+        if (result.get('service') or {}).get('fake') or device.get('fake'):
+            raise DisplayUnverified('模拟设备无法验证真机显示。')
+        return device, result.get('runner') or {}
+
+    before, runner = status()
+    if runner.get('state') not in ('stopped', 'error') or before.get('state') not in ('idle', 'disconnected'):
+        raise DisplayUnverified('屏幕服务状态已变化，未重复启动显示，请重新验证。')
+    if cancellable:
+        _check_cancelled()
+    _emit_progress('display', 0, '正在启动当前页面。')
+    try:
+        client.post('/api/runner/start', timeout=3.0)
+    except Exception:
+        raise DisplayUnverified('无法确认显示服务已启动，请检查桌面软件的运行状态。') from None
+
+    deadline = time.monotonic() + SERVICE_CONNECT_S
+    session = observed_at = None
+    dual_required = None
+    last_confirmed = last_dual = 0
+    while True:
+        if cancellable:
+            _check_cancelled()
+        device, runner = status()
+        now = time.monotonic()
+        active = runner.get('state')
+        code = runner.get('error_code') or device.get('error_code')
+        if active in ('stopping', 'stopped', 'error') or device.get('state') in ('error', 'absent'):
+            raise DisplayUnverified('显示服务已停止或屏幕已断开，未能确认显示。请保持供电并检查运行日志。')
+        if session is None and device.get('state') != 'connected':
+            if code not in (None, 'SCREEN_BOOTING') or now >= deadline:
+                raise DisplayUnverified('显示服务未能连接屏幕，请保持供电并检查连接。')
+            _emit_progress('display', 5, '正在等待显示服务连接屏幕。')
+        else:
+            sid = device.get('session_id')
+            if device.get('state') != 'connected' or not isinstance(sid, str) or not sid or (
+                    sid in (previous_session, before.get('session_id')) or (session is not None and sid != session)):
+                raise DisplayUnverified('显示连接已中断、重建或无法确认新会话，请检查屏幕状态。')
+            if session is None:
+                session, deadline = sid, now + FIRST_FRAME_S
+            caps = device.get('capabilities') or {}
+            if ((device.get('build') or '').split() != info['build'].split()
+                    or any(caps.get(k) != info[k] for k in ('patch_version', 'flags', 'flags2', 'proto_version'))):
+                raise DisplayUnverified('显示服务连接的屏幕固件与刚才验收的版本不一致。')
+            trace = device.get('display_trace') or {}
+            dual = device.get('dual_hid') or {}
+            if (code or runner.get('error') or device.get('error') or trace.get('first_error') or dual.get('error')
+                    or active not in ('starting', 'running') or (observed_at is not None and active != 'running')):
+                raise DisplayUnverified('页面显示期间发生错误，未能验证持续显示。请检查屏幕服务日志。')
+            confirmed, dual_ok = trace.get('confirmed', 0), trace.get('dual_confirmed', 0)
+            if (type(confirmed) is not int or type(dual_ok) is not int or confirmed < last_confirmed
+                    or dual_ok < last_dual or dual_ok > confirmed):
+                raise DisplayUnverified('屏幕确认计数异常，无法验证显示。')
+            last_confirmed, last_dual = confirmed, dual_ok
+            dual_active = dual.get('active')
+            if (not isinstance(dual_active, bool) or (dual_required is not None and dual_active != dual_required)
+                    or (not DISPLAY_RELEASES[info['patch_version']].flags2 & 0x400 and (dual_active or dual_ok))):
+                raise DisplayUnverified('显示通道发生变化，未能验证稳定显示。')
+            dual_required = dual_active
+            if active == 'running' and confirmed and (not dual_required or dual_ok):
+                if observed_at is None:
+                    observed_at = now
+                    # Retain only the service's random public correlation ID and
+                    # numeric frame latency, never arbitrary service payloads.
+                    public_id = sid if re.fullmatch(r'[0-9a-f]{16}', sid) else None
+                    latency = trace.get('first_ms')
+                    first_ms = latency if type(latency) is int and latency >= 0 else None
+                    _checkpoint('first_frame', session_id=public_id, confirmed=confirmed, dual_confirmed=dual_ok,
+                                first_ms=first_ms, dual_active=dual_required)
+                elapsed = now - observed_at
+                if elapsed >= DISPLAY_OBSERVE_S:
+                    _emit_progress('display', 100, '屏幕已确认前台画面，持续显示验证通过。')
+                    return dict(confirmed=confirmed, dual_confirmed=dual_ok, dual_active=dual_required,
+                                session_id=public_id, observed_s=int(elapsed), first_ms=first_ms)
+                _emit_progress('display', 50 + elapsed * 50 / DISPLAY_OBSERVE_S,
+                               f'屏幕已确认画面，继续观察约 {int(DISPLAY_OBSERVE_S - elapsed + 0.999)} 秒。')
+            elif now >= deadline:
+                raise DisplayUnverified('尚未收到前台画面确认。请启用自定义页面并将屏幕切到该页，再验证显示。')
+            else:
+                _emit_progress('display', 20, '等待屏幕确认第一张画面，请将屏幕切到自定义页面。')
+        time.sleep(0.5)
 
 
 def _build_ep0(stock: bytes, target: make_patch.Target, outdir: Path, variant: str = 'ep0') -> tuple[bytes, dict]:
@@ -2221,15 +2637,23 @@ def _build_ep0(stock: bytes, target: make_patch.Target, outdir: Path, variant: s
     return image, meta
 
 
+def _prebuilt_for(version: int) -> bool:
+    return make_patch.prebuilt_ready(version=version) if version != LATEST_PATCH_VERSION else make_patch.prebuilt_ready()
+
+
 def _build_release(stock: bytes, target: make_patch.Target, outdir: Path, *,
-                   use_prebuilt: bool, allow_unapproved: bool) -> tuple[bytes, dict]:
+                   use_prebuilt: bool, allow_unapproved: bool, version: int = LATEST_PATCH_VERSION) -> tuple[bytes, dict]:
     """Pin to this exact padded stock, including the presence or absence of its DFU suffix."""
+    dfu_flash.require(version in make_patch.RELEASE_VERSIONS, '不支持此正式版补丁')
+    if version != LATEST_PATCH_VERSION:
+        dfu_flash.require(not allow_unapproved, f'V{version} 只能使用已登记的正式版')
     if use_prebuilt:
-        image, meta = make_patch.apply_prebuilt(stock, outdir)
+        image, meta = (make_patch.apply_prebuilt(stock, outdir, version=version)
+                       if version != LATEST_PATCH_VERSION else make_patch.apply_prebuilt(stock, outdir))
     else:
-        image, meta = make_patch.build(stock, 'release', outdir)
+        image, meta = make_patch.build(stock, make_patch.RELEASE_VARIANTS[version], outdir)
     if not allow_unapproved:
-        expected = make_patch.approved_sha(target, stock)
+        expected = make_patch.approved_sha(target, stock, version=version)
         actual = digest(image)
         dfu_flash.require(actual == expected,
                           f'生成补丁产物 SHA-256（{actual}）与 {target.name} 的已验收发布摘要（{expected}）不一致，已拒绝刷写。\n'
@@ -2242,12 +2666,15 @@ def _build_release(stock: bytes, target: make_patch.Target, outdir: Path, *,
 
 def run_dry(input_path: Path | None, backup_dir: Path, restore: bool,
             *, restore_source: str = 'auto', allow_unapproved: bool = False,
-            ui_image_path: Path | None = None, ep0_variant: str | None = None) -> int:
+            ui_image_path: Path | None = None, ep0_variant: str | None = None,
+            release_version: int = LATEST_PATCH_VERSION) -> int:
     src = input_path or (backup_dir / 'app_8000_7F000.bin')
     if not src.is_file():
         raise FileNotFoundError(f'未找到固件备份文件：{src}')
     data = src.read_bytes()
     if restore:
+        if restore_source == 'baseline':
+            return _dry_baseline(data, ui_image_path)
         if restore_source == 'backup':
             try:
                 target, device = make_patch.check_input(data)
@@ -2284,9 +2711,9 @@ def run_dry(input_path: Path | None, backup_dir: Path, restore: bool,
         approved = make_patch.ep0_fingerprint(padded, ep0_variant)[1]
     else:
         image, meta = _build_release(padded, target, outdir,
-                                     use_prebuilt=not allow_unapproved and make_patch.prebuilt_ready(),
-                                     allow_unapproved=allow_unapproved)
-        approved = make_patch.approved_sha(target, padded)
+                                     use_prebuilt=not allow_unapproved and _prebuilt_for(release_version),
+                                     allow_unapproved=allow_unapproved, version=release_version)
+        approved = make_patch.approved_sha(target, padded, version=release_version)
     actual_sha = digest(image)
     plan = dfu_flash.Plan(image)
     summary: dict[str, object] = {
@@ -2296,8 +2723,8 @@ def run_dry(input_path: Path | None, backup_dir: Path, restore: bool,
         'patch_version': meta['patch_version'],
         'variant': meta['variant'],
         'experimental': ep0_variant is not None,
-        'flags': LATEST_FLAGS,
-        'flags2': EP0_VARIANT_FLAGS[ep0_variant] if ep0_variant else LATEST_FLAGS2,
+        'flags': DISPLAY_RELEASES[release_version].flags,
+        'flags2': EP0_VARIANT_FLAGS[ep0_variant] if ep0_variant else DISPLAY_RELEASES[release_version].flags2,
         'patched_sha256': actual_sha,
         'approved_sha256': approved,
         'patched_bytes': len(image),
@@ -2340,8 +2767,8 @@ def main(argv: list[str] | None = None) -> int:
     global _GUI
     ap = argparse.ArgumentParser(description=f'AULA Neos75 屏幕固件安全刷写工具，默认安装 V{LATEST_PATCH_VERSION} 双通道 HID 正式版')
     ap.add_argument('--restore', action='store_true', help='从已校验的备份或设备闪存无损恢复原厂屏幕固件')
-    ap.add_argument('--restore-source', choices=('auto', 'backup', 'unpatch'), default='auto',
-                    help='恢复来源：自动选择、本机原厂备份或从设备闪存重建')
+    ap.add_argument('--restore-source', choices=('auto', 'backup', 'unpatch', 'baseline'), default='auto',
+                    help='恢复来源：自动、本机备份、闪存重建或与屏幕资源匹配的官方基准')
     ep0 = ap.add_mutually_exclusive_group()
     ep0.add_argument('--ep0-bench', action='store_const', const='ep0', dest='ep0_variant',
                      help='实验性 HID EP0 Output 测速固件，测速成功后才可确认试运行')
@@ -2356,6 +2783,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--dry-run', action='store_true', help='离线干跑：自动识别固件并试编译，不访问 USB 设备')
     ap.add_argument('--probe-json', action='store_true', help='快速只读探测本机备份、编译工具链与 DFU 状态（JSON）')
     ap.add_argument('--gui-json', action='store_true', help='桌面端结构化 JSON 事件流交互模式')
+    ap.add_argument('--release-version', type=int, choices=make_patch.RELEASE_VERSIONS,
+                    help='指定当前原厂底包对应的正式版本，配合 --force 可重装同一版')
+    ap.add_argument('--verify-display', action='store_true',
+                    help='等待屏幕自行启动并通过本机服务验证当前页面，不进入 DFU 或写入固件')
+    ap.add_argument('--expect-dfu', action='store_true', help='仅继续已有 DFU 会话，若屏幕已启动则停止，不再主动进入 DFU')
     ap.add_argument('--input', type=Path, help='配合 --dry-run 指定测试用的固件文件')
     ap.add_argument('--ui-image', type=Path, help='配合 --dry-run 验证配套的外部屏幕 UI 资源包（0x70080000）')
     ap.add_argument('--backup', type=Path, default=DEFAULT_BACKUP_DIR,
@@ -2369,11 +2801,27 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--allow-unknown-bootloader', action='store_true',
                     help='（仅开发者）允许未知稳定指纹的新批次 Bootloader')
     args = ap.parse_args(argv)
+    baseline = args.restore_source == 'baseline'
+    if baseline and (args.probe_json or args.yes or args.force or args.allow_unknown_bootloader
+                     or args.allow_unapproved_build or args.allow_unregistered_patch):
+        ap.error('官方基准恢复必须核对设备并确认写入，不能与跳过确认、强制覆盖或开发选项组合。')
+    if args.release_version is not None and (
+            args.restore or args.verify_display or args.ep0_variant or args.probe_json or args.ui_image is not None
+            or args.allow_unapproved_build or args.allow_unregistered_patch or args.allow_unknown_bootloader):
+        ap.error('--release-version 仅可用于正式补丁安装或离线验证，不能与恢复、实验版或开发选项组合。')
+    if args.verify_display and (args.restore or args.ep0_variant or args.dry_run or args.probe_json or args.expect_dfu
+                                or args.force or args.yes or args.allow_unapproved_build
+                                or args.allow_unregistered_patch or args.allow_unknown_bootloader):
+        ap.error('--verify-display 仅验证当前显示，不能与刷写、恢复、探测或开发选项组合。')
     if args.ep0_variant and (args.restore or args.gui_json or args.probe_json or args.ui_image is not None
                              or args.allow_unapproved_build or args.allow_unregistered_patch or args.allow_unknown_bootloader):
         ap.error('EP0 实验固件仅支持命令行刷写或离线干跑，不能与恢复、GUI、探测、UI 资源包或 --allow-* 组合。')
+    if args.expect_dfu and args.force and args.release_version is None:
+        ap.error('继续升级模式时强制重装需要明确指定正式版本。')
+    if args.release_version is not None and args.gui_json and args.yes:
+        ap.error('手动选版必须在桌面端确认写入。')
     if not args.restore and args.restore_source != 'auto':
-        ap.error('--restore-source backup / unpatch 仅可配合 --restore 使用。')
+        ap.error('--restore-source 仅可配合 --restore 使用。')
     if args.input is not None and not args.dry_run:
         ap.error('--input 仅可配合 --dry-run 使用；真机刷写始终从键盘闪存直接读取并识别。')
     if args.ui_image is not None and not args.dry_run:
@@ -2396,8 +2844,14 @@ def main(argv: list[str] | None = None) -> int:
     active_backup_dir = args.backup
     try:
         print('=== AULA Neos75 屏幕固件一键刷写工具（支持出厂版、官方云端版与 2026-11 内测版）===', flush=True)
-        patch_version = make_patch.EP0_PATCH_VERSION if args.ep0_variant else LATEST_PATCH_VERSION
-        if args.ep0_variant:
+        release_version = args.release_version or LATEST_PATCH_VERSION
+        patch_version = make_patch.EP0_PATCH_VERSION if args.ep0_variant else release_version
+        manual = args.release_version is not None
+        profile = DISPLAY_RELEASES[release_version]
+        release_label = '双通道 HID 正式版' if profile.flags2 & 0x400 else '单通道 HID 正式版'
+        if args.verify_display:
+            print('  仅验证已安装固件和当前页面，不进入升级模式，不写入固件。', flush=True)
+        elif args.ep0_variant:
             print(f'  已选择旧版 V{patch_version} 实验固件，仅使用当前原厂基线。{_trial_notice(args.ep0_variant)}', flush=True)
             if args.ep0_variant == 'bulk':
                 print('  屏幕将重新枚举为 HID + USB Bulk 复合设备，VID/PID 仍为 5542:0001，应用态 USB 序列号增加 B 后缀。', flush=True)
@@ -2405,22 +2859,27 @@ def main(argv: list[str] | None = None) -> int:
                 feature_bytes = EP0_FEATURE_BYTES[args.ep0_variant]
                 label = '双通道 HID' if args.ep0_variant == 'dual' else args.ep0_variant.title()
                 print(f'  {label} 版会在 HID 报告描述符中新增 {feature_bytes} 字节的 Feature 报告。', flush=True)
+        elif manual:
+            print(f'  已指定 V{release_version} {release_label}，保持当前官方底包及原有 DFU 后缀状态。', flush=True)
+        elif baseline:
+            print('  恢复官方基准。只写屏幕 App 区，保留引导程序、配置及外部资源。', flush=True)
         elif not args.restore:
             print(f'  默认安装 V{patch_version} 双通道 HID 正式版，支持 64 字节 Output 和 2048 字节 Feature 报告。', flush=True)
         if args.dry_run:
             return run_dry(args.input, args.backup, args.restore, restore_source=args.restore_source,
                            allow_unapproved=args.allow_unapproved_build, ui_image_path=args.ui_image,
-                           ep0_variant=args.ep0_variant)
+                           ep0_variant=args.ep0_variant, release_version=release_version)
 
-        total_steps = 5 if args.restore else 6
-        use_prebuilt = not (args.restore or args.ep0_variant or args.allow_unapproved_build) and make_patch.prebuilt_ready()
+        total_steps = 4 if args.verify_display else 5 if args.restore else 6
+        needs_engine = not (args.restore or args.verify_display)
+        use_prebuilt = needs_engine and not (args.ep0_variant or args.allow_unapproved_build) and _prebuilt_for(release_version)
         step1_title = (
-            '检查桌面服务与冲突程序' if args.restore
+            '检查桌面服务与冲突程序' if not needs_engine
             else ('检查桌面服务、冲突程序与内置补丁' if use_prebuilt else '检查桌面服务、冲突程序与编译工具链')
         )
         step(1, total_steps, step1_title)
         # Prepare/check patch engine (prebuilt runtime or Arm GCC) BEFORE touching USB/HID so we never enter DFU and fail later.
-        if not args.restore:
+        if needs_engine:
             if use_prebuilt:
                 print('  已检测到内置预编译固件补丁（免下载编译工具链）。', flush=True)
             elif _GUI is not None:
@@ -2432,54 +2891,120 @@ def main(argv: list[str] | None = None) -> int:
         _check_cancelled()
         flash_lock = dfu_ops.FlashMutex().acquire()
         reboot_silence_until = 0.0
-        svc_client, svc_was_running = None, False
+        svc_client, prior_runner, previous_session = None, None, None
+        # Only a verified normal boot can restart rendering. In particular,
+        # a read-only DFU result or rollback is not a successful boot check.
+        resume_allowed = False
+
+        def finish_release(mode: str, info: dict, summary: str, **details) -> int:
+            """Hand ownership to the service once. Never resume again in finally."""
+            nonlocal flash_lock
+            flash_lock.release()
+            flash_lock = None
+            display = None
+            if args.verify_display or prior_runner:
+                step(total_steps, total_steps, '确认屏幕实际显示当前页面')
+                display = verify_service_display(svc_client, previous_session, info, cancellable=args.verify_display)
+                summary += '屏幕已确认前台画面，持续显示验证通过。'
+            else:
+                summary += '显示服务原本未启动，尚未验证画面。可选择“验证显示”或使用 --verify-display。'
+            print(f'  {summary}', flush=True)
+            if _GUI is not None:
+                _GUI.done(mode, summary, info=info, display_verified=display is not None, display=display, **details)
+            return 0
+
         try:
-            svc_client, svc_was_running = pause_service()
+            svc_client, prior_runner, previous_session = pause_service()
+            if args.verify_display and svc_client is None:
+                raise DisplayUnverified('未找到本机屏幕服务，请启动桌面软件后再验证显示。')
             remaining = dfu_ops.remaining_reboot_silence()
             if remaining:
-                wait_for_reboot_silence(time.monotonic() + remaining)
+                wait_for_reboot_silence(time.monotonic() + remaining, cancellable=args.verify_display)
             _check_cancelled()
+            if args.verify_display:
+                step(2, total_steps, '等待屏幕自行启动')
+                info = verify_release_boot(verify_only=True)
+                return finish_release('verify', info, f"V{info['patch_version']} 正式版启动验证通过。")
             step(2, total_steps, '探测键盘屏幕状态（HID / DFU）')
             _, dfu_dev, dfu_problem = probe_dfu()
+            _checkpoint('probe', dfu_present=dfu_dev is not None or dfu_problem is not None)
             hid_was_realtime = False
+            public_stock = None
+            hid_info: dict | None = None
             hid_stock_info: dict | None = None
             if dfu_dev is None and dfu_problem is None:
+                if args.expect_dfu:
+                    raise RuntimeError('屏幕已离开升级模式，本次未写入。请保持供电，等待正常显示后重新检查状态。')
+                waiting_path = None
+                # A manual install is also available from a stopped/unstable
+                # session. There is no previous live connection proving uptime.
+                idle_install = (manual or baseline) and svc_client is not None and prior_runner is None
+                if idle_install and unique_screen_path() is None:
+                    raise RuntimeError('未找到正常屏幕接口或升级接口，请保持连接后重新检查状态。')
+                if (prior_runner == 'waiting' or idle_install) and (not args.restore or baseline) and not args.ep0_variant:
+                    waiting_path = wait_for_normal_hid(cancellable=True)
                 try:
                     hid_info = probe_hid_screen()
                 except Exception as exc:  # noqa: BLE001
                     raise RuntimeError(f'读取屏幕 HID 状态失败（通信超时或异常，无法判断当前固件状态）：{exc}') from exc
                 if hid_info is None:
                     raise RuntimeError('未检测到 Neos75 键盘屏幕（HID 5542:0001 或 DFU 5542:1000）。请确认键盘通过 USB 有线连接电脑。')
+                if waiting_path is not None and hid_info.get('path') != waiting_path:
+                    raise DisplayUnverified('屏幕接口发生变化，已停止操作，请重新检查。')
+                _require_no_dfu()
                 hid_was_realtime = bool(hid_info.get('realtime'))
+                _record_reply('before', hid_info)
                 if not hid_was_realtime:
                     hid_stock_info = hid_info
                 print(f"  屏幕型号：{hid_info['model']}  当前构建：{hid_info['build']}", flush=True)
-                up_target = None if args.ep0_variant else active_upgrade_target()
+                if baseline:
+                    # Download before sending the DFU entry command whenever HID is available.
+                    resume_allowed = prior_runner == 'running'
+                    dfu_flash.require(hid_info.get('model') == SCREEN_MODEL, '屏幕型号与官方基准不匹配，未写入。')
+                    current = _target_for_build(hid_info['build'])
+                    if _baseline_target(current.paired_ui_pack()).name == OFFICIAL_CLOUD_STOCK_TARGET:
+                        public_stock = _public_baseline()
+                    _check_cancelled()
+                    resume_allowed = False
+                if manual and not _supports_build(release_version, hid_info.get('build') or ''):
+                    resume_allowed = prior_runner == 'running'
+                    raise RuntimeError(f'当前原厂底包不支持 V{release_version} 正式版，未进入升级模式，未写入。')
+                up_target = None if args.ep0_variant or manual else active_upgrade_target()
                 base_upgrade_available = (
                     up_target is not None
                     and str(hid_info.get('build') or '').strip() != up_target.build_string
                 )
-                if (not args.restore and _matches_patch(hid_info, args.ep0_variant)
+                # Explicit selection requires an exact version and protocol profile.
+                matches = ((_supported_release(hid_info) and hid_info['patch_version'] == release_version)
+                           if manual else _matches_patch(hid_info, args.ep0_variant))
+                if (not args.restore and matches
                         and not base_upgrade_available
                         and not args.force):
-                    label = EP0_VARIANT_LABELS[args.ep0_variant] + '固件' if args.ep0_variant else '双通道 HID 正式版'
-                    force_hint = '可指定 --force' if _GUI is None else '可勾选「强制重新刷写」'
-                    msg = (f"检测到屏幕已运行{label}（第 {hid_info['patch_version']} 版，flags={LATEST_FLAGS}），"
-                           f"无需重复刷写。如需强制覆盖重刷，{force_hint}。")
+                    label = EP0_VARIANT_LABELS[args.ep0_variant] + '固件' if args.ep0_variant else release_label
+                    msg = (f"检测到屏幕已运行{label}（第 {hid_info['patch_version']} 版，flags={profile.flags}），"
+                           "无需重复刷写。若刚完成升级，请在正常显示后保持通电至少 2 分钟。")
+                    if not args.ep0_variant and _supported_release(hid_info):
+                        if prior_runner == 'waiting':
+                            verify_release_boot(first=hid_info)
+                        return finish_release('already_latest', hid_info, msg, backup_dir=active_backup_dir)
                     print(f'  {msg}')
                     if _GUI is not None:
                         _GUI.done('already_latest', msg, backup_dir=active_backup_dir, info=hid_info)
+                    # One HELLO must not bypass a pending reconnect's boot wait.
+                    resume_allowed = bool(args.ep0_variant and prior_runner == 'running')
                     return 0
                 # Note: for --restore, never trust `realtime=False` alone (HELLO could time out); always inspect DFU flash!
                 print('  正在发送 DFU 进入指令（尚不擦写闪存，读取备份并识别版本后会再次确认）…', flush=True)
                 enter_dfu_via_hid(expected_path=hid_info.get('path'))
                 time.sleep(1.5)
             else:
+                _require_no_screen_hid()
                 print('  检测到屏幕已处于 DFU 模式（5542:1000）。', flush=True)
 
             step(3, total_steps, '正在等待系统识别屏幕升级接口…')
-            backend, dev, ro_session = open_dfu_with_driver_help()
-            run_ts = datetime.now().strftime('%Y%m%d_%H%M%S')
+            backend, dev, ro_session = (open_dfu_with_driver_help(allow_ext_ui_read=True)
+                                        if baseline else open_dfu_with_driver_help())
+            run_ts = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
             # Keep transient per-run snapshots outside `args.backup` so fresh permanent backups publish via one atomic dir rename.
             run_dir = args.backup.parent / f'{args.backup.name}_runs' / run_ts
             try:
@@ -2487,16 +3012,26 @@ def main(argv: list[str] | None = None) -> int:
                 dev_identity = _dfu_identity(dev)
                 dev_serial = dev_identity['serial']
                 bootloader, device_app, config = dump_flash_regions(ro_session, run_dir / 'pre')
+                if baseline:
+                    verify_bootloader_sanity(bootloader, make_patch.target_by_name(OFFICIAL_CLOUD_STOCK_TARGET))
+                    _emit_progress('backup', 65, '正在核对屏幕资源和官方基准…')
+                    paired_ui = read_baseline_ui(ro_session)
+                    _checkpoint('baseline_ui', target=paired_ui.name, sha256=paired_ui.payload_sha256)
             finally:
                 ro_session.close()
             print(f'  本次刷前只读快照已保存到：{run_dir / "pre"}', flush=True)
 
             if args.restore:
-                restore = resolve_restore_source(
-                    device_app, bootloader, args.backup, source_mode=args.restore_source,
-                    default_backup_dir=DEFAULT_BACKUP_DIR.expanduser().resolve(),
-                    dev_serial=dev_serial, allow_unknown_bootloader=args.allow_unknown_bootloader, config=config,
-                )
+                if baseline:
+                    restore = _baseline_plan(device_app, paired_ui, public=public_stock,
+                                             hid_build=hid_info['build'] if hid_info else None,
+                                             backup_dir=args.backup, boot=bootloader, config=config, serial=dev_serial)
+                else:
+                    restore = resolve_restore_source(
+                        device_app, bootloader, args.backup, source_mode=args.restore_source,
+                        default_backup_dir=DEFAULT_BACKUP_DIR.expanduser().resolve(),
+                        dev_serial=dev_serial, allow_unknown_bootloader=args.allow_unknown_bootloader, config=config,
+                    )
                 target = restore.target
                 if restore.backup_dir is not None:
                     active_backup_dir = restore.backup_dir
@@ -2509,11 +3044,23 @@ def main(argv: list[str] | None = None) -> int:
                                restore_source=restore.source_kind, restore_source_label=restore.source_label,
                                device_state=restore.device_state, stock_sha256=confirmed_stock_sha,
                                sha256=confirmed_stock_sha, write_sha256=None, sectors=0, range=None)
+                if baseline:
+                    details['snapshot_dir'] = str(run_dir / 'pre')
+                    _checkpoint('baseline_selected', target=target.name, build=target.build_string,
+                                sha256=confirmed_stock_sha, state=restore.device_state)
                 if restore.backup_dir is not None:
                     print(f'  恢复来源：{restore.source_label}（{restore.backup_dir}）', flush=True)
                 else:
                     print(f'  恢复来源：{restore.source_label}', flush=True)
                 if digest(device_app) == confirmed_stock_sha and (not args.force or restore.source_kind == 'device_stock'):
+                    if baseline:
+                        step(5, total_steps, '基准已匹配，等待屏幕自行启动')
+                        info = _verify_baseline_boot(target)
+                        msg = '官方基准及启动状态已核验，无需重复刷写。'
+                        print(msg, flush=True)
+                        if _GUI is not None:
+                            _GUI.done('already_stock', msg, info=info, baseline_verified=True, **details)
+                        return 0
                     if restore.source_kind == 'device_stock':
                         msg = (f'设备当前已运行完整未修改的原厂固件（{build_label_str}），无需恢复。'
                                '重新插拔键盘 USB 线即可回到正常显示。')
@@ -2523,7 +3070,7 @@ def main(argv: list[str] | None = None) -> int:
                     if _GUI is not None:
                         _GUI.done('already_stock', msg, **details)
                     return 0
-                assert restore.backup_dir is not None
+                assert baseline or restore.backup_dir is not None
                 plan = dfu_flash.Plan(_build_restore_image(restore.stock_app, device_app, target))
                 details.update(write_sha256=plan.sha256, sectors=len(plan.sectors),
                                range=f'0x{plan.sectors[0]:05X}..0x{plan.end - 1:05X}')
@@ -2532,30 +3079,40 @@ def main(argv: list[str] | None = None) -> int:
                 tail_note = ('设备正在运行原厂代码，但闪存尾部仍有残留数据；本次恢复将清空这些扇区。'
                              if restore.device_state == 'stock_with_tail' else '')
                 print(f'  将恢复原厂固件：{target_label}（{build_label_str}，共 {len(plan.sectors)} 扇区，SHA-256={confirmed_stock_sha[:16]}…）', flush=True)
+                prompt = (f'确认将屏幕重置到{restore.source_label}（{build_label_str}）？'
+                          '将移除补丁，只写 App 区，不改屏幕资源和配置。'
+                          if baseline else tail_note + '确认将已校验的原厂备份写回屏幕 App 区（不动 Bootloader 与 Config）？')
                 if not confirm_before_write(
-                    tail_note + '确认将已校验的原厂备份写回屏幕 App 区（不动 Bootloader 与 Config）？',
+                    prompt,
                     args.yes,
                     details={'mode': 'restore', **details},
                 ):
-                    msg = '已取消恢复，未擦写设备（屏幕当前停留在 DFU，重新插拔键盘 USB 线即可退出）。'
+                    msg = '已取消恢复，未擦写设备。请保持供电，等待屏幕自行启动。'
                     print(f'  {msg}')
                     if _GUI is not None:
                         _GUI.done('cancelled', msg, **details)
                     return 0
                 step(4, total_steps, '写入原厂固件并全量回读校验')
                 # Re-verify backup on disk AFTER confirmation, locking the exact confirmed stock App SHA-256.
-                _, ref_boot, stock_app, _, _ = verify_backup_dir_any(
-                    active_backup_dir,
-                    expected_bootloader=bootloader,
-                    expected_app_sha=confirmed_stock_sha,
-                    expected_serial=dev_serial, require_manifest=require_manifest,
-                    expected_config_sha=digest(config) if reconstructed else None,
-                    allow_custom_stock=(target is None),
-                )
-                image = _build_restore_image(stock_app, device_app, target)
+                if baseline:
+                    dfu_flash.require(digest(restore.stock_app) == confirmed_stock_sha
+                                      and confirmed_stock_sha in target.stock_shas, '官方基准在确认后发生变化。')
+                    ref_boot, image = bootloader, _build_restore_image(restore.stock_app, device_app, target)
+                    rollback = _verify_baseline_rollback(restore, run_dir / 'pre', device_app, config, dev_serial, image)
+                else:
+                    _, ref_boot, stock_app, _, _ = verify_backup_dir_any(
+                        active_backup_dir, expected_bootloader=bootloader,
+                        expected_app_sha=confirmed_stock_sha,
+                        expected_serial=dev_serial, require_manifest=require_manifest,
+                        expected_config_sha=digest(config) if reconstructed else None,
+                        allow_custom_stock=(target is None),
+                    )
+                    rollback = image = _build_restore_image(stock_app, device_app, target)
                 try:
                     verify_confirmed_dfu_device(dev_identity)
-                    outcome = write_image_with_recovery(backend, dev, image, image, ref_boot, active_backup_dir)
+                    outcome = write_image_with_recovery(backend, dev, image, rollback, ref_boot, restore.backup_dir)
+                    _checkpoint('readback_verified', target=target_label, sectors=len(plan.sectors),
+                                sha256=confirmed_stock_sha)
                     if outcome.reboot_triggered:
                         reboot_silence_until = max(reboot_silence_until, time.monotonic() + BOOT_WAIT_S)
                 except BaseException:
@@ -2564,10 +3121,19 @@ def main(argv: list[str] | None = None) -> int:
                     raise
                 step(5, total_steps, '等待重启并验收')
                 info = wait_and_verify_boot(reboot_silence_until, expect_realtime=False, backup_dir=active_backup_dir)
+                _require_no_dfu()
+                if baseline:
+                    _verify_baseline_boot(target, info)
+                    msg = f"已恢复官方基准并通过启动核验。{info['build']}，当前未安装补丁。"
+                    print(msg, flush=True)
+                    if _GUI is not None:
+                        _GUI.done('restore', msg, info=info, baseline_verified=True, **details)
+                    return 0
                 msg = f"验收通过！已无损恢复原厂固件：{info['model']} / {info['build']}"
                 print(f'  {msg}')
                 if _GUI is not None:
                     _GUI.done('restore', msg, info=info, **details)
+                resume_allowed = True
                 return 0
 
             step(4, total_steps, '自动识别固件版本并生成校验补丁' if use_prebuilt else '自动识别固件版本并编译对应补丁')
@@ -2576,17 +3142,25 @@ def main(argv: list[str] | None = None) -> int:
                 dev_serial=str(dev_serial) if dev_serial else None,
                 allow_unregistered_patch=args.allow_unregistered_patch,
                 allow_unknown_bootloader=args.allow_unknown_bootloader,
-                allow_cloud_fallback=not args.ep0_variant,
-                allow_base_upgrade=not args.ep0_variant,
+                allow_cloud_fallback=not args.ep0_variant and not manual,
+                allow_base_upgrade=not args.ep0_variant and not manual,
                 hid_was_realtime=hid_was_realtime,
                 hid_stock_info=hid_stock_info,
                 transient_rollback_dir=run_dir / 'rollback_stock',
             )
             target = patch_src.target
+            if manual:
+                make_patch.release_target(target, release_version)  # recheck the actual DFU backup
+                if hid_info and hid_info.get('build', '').split() != target.build_string.split():
+                    raise RuntimeError('读取的底包与进入升级模式前不一致，未写入。')
             stock_app = patch_src.build_stock_app
             active_backup_dir = patch_src.backup_dir
             print(f'  识别成功：{target.name}（{target.build_string}）', flush=True)
-            variant_label = EP0_VARIANT_LABELS.get(args.ep0_variant, '双通道 HID 正式版')
+            trial_row = bootloader[dfu_flash.TRIAL_ROW_OFF:dfu_flash.TRIAL_ROW_OFF + dfu_flash.TRIAL_ROW_LEN]
+            trial_active = trial_row == dfu_flash.TRIAL_ROW_ACTIVE
+            _checkpoint('backup_checked', target=target.name, build=target.build_string, trial_pending=trial_active)
+            print('  刷前试运行标志：' + ('尚未确认' if trial_active else '已清除'), flush=True)
+            variant_label = EP0_VARIANT_LABELS.get(args.ep0_variant, release_label)
             if patch_src.source_kind == 'official_base_upgrade':
                 print(
                     f'  已验证最新官方基线（{target.build_string}），将从 {patch_src.device_build_string} 无缝升级至新基线 + '
@@ -2623,8 +3197,21 @@ def main(argv: list[str] | None = None) -> int:
                 image, meta = _build_ep0(stock_app, target, build_dir, args.ep0_variant)
             else:
                 image, meta = _build_release(stock_app, target, build_dir, use_prebuilt=use_prebuilt,
-                                             allow_unapproved=args.allow_unapproved_build)
+                                             allow_unapproved=args.allow_unapproved_build, version=release_version)
             actual_sha = digest(image)
+            _checkpoint('image_checked', version=patch_version, sha256=actual_sha, bytes=len(image))
+            # A reset before trial confirmation can lead straight back to DFU.
+            # We already hold the whole App readback, including unused sectors.
+            # Do not erase the same image or issue a manifest from a read-only session.
+            if (not args.force and not args.ep0_variant and patch_src.source_kind == 'device_patch'
+                    and device_app == image.ljust(make_patch.APP_SIZE, b'\xff')):
+                status = '试运行标志尚未清除。' if trial_active else '试运行标志已清除。'
+                print(f'  整个 App 区与第 {patch_version} 版补丁完全一致。{status}等待屏幕自行启动，不重新刷写。', flush=True)
+                step(5, total_steps, '等待屏幕自行启动，不重复刷写')
+                info = verify_release_boot(target.build_string, patch_version)
+                return finish_release('already_latest', info, f'已核对 V{patch_version} 正式版，未重复刷写，启动验证通过。',
+                                      backup_dir=active_backup_dir, sectors=0, trial_pending=trial_active,
+                                      build_string=target.build_string, sha256=actual_sha)
             write_image = _pad_patch_write_image(image, device_app)
             plan = dfu_flash.Plan(write_image)
             build_label = '内置补丁核验通过' if use_prebuilt else '编译并核验通过'
@@ -2632,6 +3219,10 @@ def main(argv: list[str] | None = None) -> int:
                   f"({len(write_image)} 字节，擦写 0x{plan.sectors[0]:05X}..0x{plan.end - 1:05X})", flush=True)
             if args.ep0_variant:
                 confirm_text = f'原厂备份和 {variant_label}固件已校验。确认写入屏幕 App 区（不动 Bootloader 与 Config）？'
+            elif manual:
+                action = '强制刷入' if args.force else '刷入'
+                confirm_text = (f'已校验备份及 {target.build_string} 对应的 V{patch_version} {variant_label}。'
+                                f'保留当前原厂底包、屏幕配置和电脑上的页面。确认{action} V{patch_version}？')
             elif patch_src.source_kind == 'official_base_upgrade':
                 confirm_text = (
                     f'已保留你原有的原厂备份（{patch_src.device_build_string}），'
@@ -2658,8 +3249,8 @@ def main(argv: list[str] | None = None) -> int:
                     'source_kind': patch_src.source_kind,
                     'device_build_string': patch_src.device_build_string,
                     'patch_version': patch_version,
-                    'flags': LATEST_FLAGS,
-                    'flags2': EP0_VARIANT_FLAGS[args.ep0_variant] if args.ep0_variant else LATEST_FLAGS2,
+                    'flags': profile.flags,
+                    'flags2': EP0_VARIANT_FLAGS[args.ep0_variant] if args.ep0_variant else profile.flags2,
                     'backup_dir': str(active_backup_dir),
                     'sha256': actual_sha,
                     'bytes': len(write_image),
@@ -2667,7 +3258,7 @@ def main(argv: list[str] | None = None) -> int:
                     'range': f'0x{plan.sectors[0]:05X}..0x{plan.end - 1:05X}',
                 },
             ):
-                msg = '已取消写入，未擦写设备（原厂备份已保存，重新插拔键盘 USB 线即可退出 DFU）。'
+                msg = '已取消写入，未擦写设备。原厂备份已保存，请保持供电，可在「屏幕固件」中验证显示。'
                 print(f'  {msg}')
                 if _GUI is not None:
                     _GUI.done('cancelled', msg, backup_dir=active_backup_dir)
@@ -2687,6 +3278,7 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 verify_confirmed_dfu_device(dev_identity)
                 outcome = write_image_with_recovery(backend, dev, write_image, verified_rollback_app, ref_boot, active_backup_dir)
+                _checkpoint('readback_verified', version=patch_version, sectors=len(plan.sectors), sha256=actual_sha)
                 if outcome.reboot_triggered:
                     reboot_silence_until = max(reboot_silence_until, time.monotonic() + BOOT_WAIT_S)
             except BaseException:
@@ -2702,7 +3294,21 @@ def main(argv: list[str] | None = None) -> int:
                 min_patch_version=1 if args.allow_unapproved_build else patch_version,
                 ep0_variant=args.ep0_variant,
             )
+            if args.ep0_variant:
+                _require_no_dfu()
+            else:
+                try:
+                    verify_release_boot(target.build_string, patch_version, first=info)
+                except (Exception, KeyboardInterrupt):
+                    # A lost interface can signal a second reboot. Respect a new
+                    # silence window before releasing the lock and resuming the service.
+                    reboot_silence_until = time.monotonic() + BOOT_WAIT_S
+                    dfu_ops.record_reboot_silence(BOOT_WAIT_S)
+                    raise
             confirmation = _trial_notice(args.ep0_variant)
+            if not args.ep0_variant:
+                return finish_release('patch', info, f'V{patch_version} 正式版启动验证通过。{confirmation}',
+                                      backup_dir=active_backup_dir)
             msg = (
                 f"成功！{variant_label}已生效：{info['model']} / {info['build']}（proto={info['proto_version']}, "
                 f"patch={info['patch_version']}, flags={info['flags']}, flags2=0x{int(info.get('flags2') or 0):X}）。{confirmation}"
@@ -2711,6 +3317,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f'您的原厂备份保存在：{active_backup_dir}')
             if _GUI is not None:
                 _GUI.done('patch', msg, backup_dir=active_backup_dir, info=info)
+            resume_allowed = True
             return 0
         finally:
             # Enforce the 20 s HID silence window on EVERY exit path BEFORE releasing the flash lock or resuming service.
@@ -2719,16 +3326,31 @@ def main(argv: list[str] | None = None) -> int:
                     wait_for_reboot_silence(reboot_silence_until)
                 except KeyboardInterrupt:
                     print('  已中断静默等待，跳过自动恢复 neos75d（请等待满 20 秒后再操作屏幕）。', flush=True)
-                    svc_was_running = False
-            flash_lock.release()
-            resume_service(svc_client, svc_was_running)
+                    resume_allowed = False
+            if flash_lock is not None:
+                flash_lock.release()
+                if resume_allowed and prior_runner:
+                    resume_service(svc_client, True)
     except CancelledByUser as exc:
+        if args.verify_display:
+            if _GUI is not None:
+                _GUI.done('cancelled', '已取消显示验证，未刷写固件。', display_verified=False)
+            else:
+                print('已取消显示验证，未刷写固件。')
+            return 0
         if _GUI is not None:
             _GUI.done('cancelled', str(exc), backup_dir=active_backup_dir if active_backup_dir.is_dir() else None)
             return 0
         print(f'\n{exc}')
         return 0
     except Exception as exc:  # noqa: BLE001
+        if args.verify_display or isinstance(exc, DisplayUnverified):
+            message = str(exc) if isinstance(exc, DisplayUnverified) else '无法验证屏幕启动状态。' + DFU_WAIT_HINT
+            if _GUI is not None:
+                _GUI.error(message, code='DISPLAY_UNVERIFIED')
+            else:
+                print(message, file=sys.stderr)
+            return 1
         if _GUI is not None:
             if isinstance(exc, DfuConnectionTimeout):
                 _GUI.error(str(exc), code='DFU_TIMEOUT')

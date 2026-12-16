@@ -146,11 +146,15 @@ for (const ending of ["done", "error", "exit", "spawn error", "spawn throws"]) {
       assert.equal(start().ok, false);
       assert.deepEqual(calls, ["prevent-app-suspension"]);
       if (ending === "done" || ending === "error") {
+        proc.stdout.emit("data", Buffer.from('{"type":"progress","phase":"trial","percent":0}\n'));
+        assert.equal(vm.runInContext("cancelFirmwareJob().ok", h.context), false);
         proc.stdout.emit("data", Buffer.from(JSON.stringify({ type: ending }) + "\n"));
-        assert.deepEqual(calls, ["prevent-app-suspension", 0]);
+        assert.equal(vm.runInContext("flasherState.writing", h.context), true);
+        assert.deepEqual(calls, ["prevent-app-suspension"], "protect the service restart after the result");
       }
       if (ending === "spawn error") proc.emit("error", new Error("synthetic error"));
       else proc.emit("exit", ending === "done" ? 0 : 1);
+      proc.emit("close", ending === "done" ? 0 : 1);
     }
     assert.deepEqual(calls, ["prevent-app-suspension", 0]);
   });

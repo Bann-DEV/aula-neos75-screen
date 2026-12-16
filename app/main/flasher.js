@@ -2,10 +2,58 @@
 // Extracted from app/main.js with dependency injection so both Electron and unit-test harnesses can drive it cleanly.
 "use strict";
 
+const { createFirmwareHistory } = require("./firmware-trace");
+
 const ZADIG_URL = "https://zadig.akeo.ie/";
 const LATEST_PATCH_VERSION = 6;
 const LATEST_FLAGS = 255;
 const LATEST_FLAGS2 = 0x43f;
+// Pin full padded stock App images separately from download and write-slice hashes.
+const BASELINE_TARGETS = [
+  { name: "cloud_20260906_2047", build_string: "V1.0.3 Sep  6 2026 20:47:09",
+    stock_shas: ["74f2fa47a76206526ade19dc66c398fa18dbfecf779c008b4470cf63706a726b"] },
+  { name: "beta_20261111_0021", build_string: "V1.0.3 Nov 11 2026 00:21:02",
+    stock_shas: ["04f51db018753ea54293b880d8f15790afa4c504e2d5b1bc9e4fc29c2f014cc8",
+      "c9ee32bb7ba8a75d92153420c7b4108f909c2499fc09d312830bd681e8c10376"] },
+];
+
+/** @param {unknown} build */
+function normalizedBuild(build) {
+  return typeof build === "string" ? build.trim().replace(/\s+/g, " ") : "";
+}
+
+/** @param {FlasherEvent | FlasherPromptDetails | undefined} details */
+function matchesBaseline(details) {
+  return details?.restore_source === "baseline" && BASELINE_TARGETS.some(target =>
+    details.target === target.name && normalizedBuild(details.build_string) === normalizedBuild(target.build_string)
+    && target.stock_shas.includes(details.stock_sha256 || ""));
+}
+
+/** @param {FlasherEvent} result @param {string | null} confirmedSha */
+function verifiedBaseline(result, confirmedSha) {
+  const consent = result.mode === "restore" ? confirmedSha === result.stock_sha256
+    : result.mode === "already_stock" && confirmedSha === null;
+  return consent && matchesBaseline(result) && result.baseline_verified === true
+    && result.info?.realtime === false && result.info.model === "ZG06_2.31_V2.0"
+    && normalizedBuild(result.info.build) === normalizedBuild(result.build_string);
+}
+
+const RELEASE_PROFILES = new Map([
+  [3, { flags: 127, flags2: 0 }],
+  [4, { flags: 127, flags2: 0 }],
+  [5, { flags: 255, flags2: 0x3f }],
+  [LATEST_PATCH_VERSION, { flags: LATEST_FLAGS, flags2: LATEST_FLAGS2 }],
+]);
+
+/**
+ * @param {number | undefined} version
+ * @param {{patch_version?: number, flags?: number, flags2?: number} | undefined} details
+ */
+function matchesRelease(version, details) {
+  const profile = version === undefined ? undefined : RELEASE_PROFILES.get(version);
+  return !!profile && !!details && details.patch_version === version
+    && details.flags === profile.flags && details.flags2 === profile.flags2;
+}
 
 /**
  * @param {object} deps
@@ -29,9 +77,12 @@ function createFlasher(deps) {
   const { fs, path, spawn, shell, processObj, ROOT, PACKAGED, WINDOWS, MAC, FAKE, SHOTS, dataDir, pythonPath, getWindow } = deps;
 
   const SUPPORTED_OS = WINDOWS || MAC;
+  const history = createFirmwareHistory(fs, path, dataDir);
 
   /** @type {import("child_process").ChildProcess | null} */
   let flasherProc = null;
+  /** @type {string | null} */
+  let baselineConfirmedSha = null;
   /** @type {import("child_process").ChildProcess | null} */
   let zadigProc = null;
 
@@ -39,6 +90,7 @@ function createFlasher(deps) {
   const flasherState = {
     active: false,
     writing: false,
+    force: false,
     mode: null,
     step: 0,
     total: 6,
@@ -87,12 +139,17 @@ function createFlasher(deps) {
 
   /** @param {FlasherEvent} evt */
   function pushFlasherEvent(evt) {
+    history.record(evt);
+    if (evt.type === "checkpoint") return;
     if (evt.type === "step") {
       flasherState.step = evt.step || 0;
       flasherState.total = evt.total || 6;
       flasherState.title = evt.title || "";
       flasherState.progress = null;
     } else if (evt.type === "progress") {
+      if (flasherState.mode !== "verify" && ["flash", "boot", "trial", "display"].includes(evt.phase || "")) {
+        flasherState.writing = true;
+      }
       flasherState.progress = { phase: evt.phase || "", percent: evt.percent || 0, detail: evt.detail || "" };
     } else if (evt.type === "prompt") {
       flasherState.prompt = /** @type {FlasherPrompt} */ (evt);
@@ -153,6 +210,7 @@ function createFlasher(deps) {
       latest_flags2: LATEST_FLAGS2,
       state: snapshotFlasherState(),
     });
+    if (flasherState.active) return Promise.resolve({ ...makeBase(), baseline_targets: BASELINE_TARGETS });
     if (!SUPPORTED_OS || !fs.existsSync(paths.script) || SHOTS || FAKE) {
       return Promise.resolve({
         ...makeBase(),
@@ -185,11 +243,19 @@ function createFlasher(deps) {
         clearTimeout(timer);
         resolve({ ...makeBase(), error: String(e.message || e), backups: [], supported_targets: [] });
       });
-      p.on("exit", code => {
+      p.on("close", code => {
         clearTimeout(timer);
         if (code === 0) {
           try {
             const parsed = JSON.parse(out.trim());
+            if (parsed.supports_baseline_restore === true) {
+              parsed.baseline_targets = BASELINE_TARGETS.filter(target =>
+                Array.isArray(parsed.baseline_targets) && parsed.baseline_targets.some(item =>
+                  item?.name === target.name && normalizedBuild(item.build_string) === normalizedBuild(target.build_string)
+                  && Array.isArray(item.stock_shas) && item.stock_shas.length === target.stock_shas.length
+                  && target.stock_shas.every(sha => item.stock_shas.includes(sha))));
+              parsed.supports_baseline_restore = parsed.baseline_targets.length === BASELINE_TARGETS.length;
+            }
             resolve({ ...makeBase(), ...parsed, state: snapshotFlasherState(), error: null });
             return;
           } catch (e) {
@@ -211,18 +277,36 @@ function createFlasher(deps) {
     if (!SUPPORTED_OS) return { ok: false, error: "刷写屏幕固件需要 Windows 或 macOS。" };
     if (FAKE) return { ok: false, error: "模拟设备模式下不执行真机刷写。" };
     if (flasherProc) return { ok: false, error: "已有刷写任务正在进行中。" };
-    const mode = opts && opts.mode === "restore" ? "restore" : opts && opts.mode === "patch" ? "patch" : null;
-    if (!mode) return { ok: false, error: "无效的刷写模式。" };
+    const mode = opts?.mode;
+    if (!["patch", "restore", "verify"].includes(mode)) return { ok: false, error: "无效的固件操作。" };
+    const explicitVersion = opts.targetVersion;
+    if (explicitVersion !== undefined && (mode !== "patch" || !RELEASE_PROFILES.has(explicitVersion))) {
+      return { ok: false, error: "此操作不支持指定的补丁版本。" };
+    }
+    if (mode === "verify" && (opts.force || opts.expectDfu || opts.backupDir || opts.restoreSource !== undefined)) {
+      return { ok: false, error: "验证显示不能附带刷写或恢复选项。" };
+    }
+    const targetVersion = mode === "patch" ? opts.targetVersion ?? LATEST_PATCH_VERSION : undefined;
     const restoreSource = opts.restoreSource === undefined ? "auto" : opts.restoreSource;
-    if (!["auto", "backup", "unpatch"].includes(restoreSource) || (mode !== "restore" && restoreSource !== "auto")) {
+    if (!["auto", "backup", "unpatch", "baseline"].includes(restoreSource) || (mode !== "restore" && restoreSource !== "auto")) {
       return { ok: false, error: "无效的原厂固件恢复来源。" };
+    }
+    const baseline = restoreSource === "baseline";
+    if (baseline && (opts.force || opts.backupDir !== undefined)) {
+      return { ok: false, error: "恢复官方基准不能指定备份目录或强制重刷。" };
     }
 
     const paths = resolveFlasherPaths();
     if (!fs.existsSync(paths.script)) return { ok: false, error: `找不到刷写脚本：${paths.script}` };
 
     const cliArgs = ["-B", paths.script, "--gui-json"];
+    if (mode === "verify") cliArgs.push("--verify-display");
+    if (explicitVersion !== undefined) cliArgs.push("--release-version", String(explicitVersion));
     if (mode === "restore") cliArgs.push("--restore", "--restore-source", restoreSource);
+    if (opts.expectDfu === true) {
+      if (opts.force && explicitVersion === undefined) return { ok: false, error: "升级模式下强制重刷须明确选择版本。" };
+      cliArgs.push("--expect-dfu");
+    }
     if (opts && opts.force === true) cliArgs.push("--force");
     if (opts.backupDir != null && typeof opts.backupDir !== "string") {
       return { ok: false, error: "原厂备份目录必须是路径字符串。" };
@@ -239,13 +323,18 @@ function createFlasher(deps) {
       cliArgs.push("--backup", bd);
     }
 
+    baselineConfirmedSha = null;
     Object.assign(flasherState, {
       active: true,
       writing: false,
       mode,
+      restoreSource: mode === "restore" ? restoreSource : undefined,
+      targetVersion,
+      force: opts.force === true,
       step: 0,
-      total: mode === "restore" ? 5 : 6,
-      title: mode === "restore" ? "正在启动无损恢复流程…" : "正在启动一键刷写流程…",
+      total: mode === "verify" ? 4 : mode === "restore" ? 5 : 6,
+      title: baseline ? "正在准备恢复官方基准…" : mode === "verify" ? "正在验证显示…"
+        : mode === "restore" ? "正在准备恢复原机固件…" : "正在启动一键刷写流程…",
       prompt: null,
       progress: null,
       logs: [],
@@ -254,7 +343,8 @@ function createFlasher(deps) {
     let proc;
     try {
       deps.onPowerProtection(true);
-      pushFlasherEvent({ type: "started", mode, total: flasherState.total });
+      pushFlasherEvent({ type: "started", mode, total: flasherState.total, targetVersion,
+        restoreSource: flasherState.restoreSource, force: opts.force === true });
       proc = spawn(paths.py, cliArgs, {
         windowsHide: true,
         env: flasherEnv(paths),
@@ -267,9 +357,13 @@ function createFlasher(deps) {
       return { ok: false, error: message };
     }
     flasherProc = proc;
+    // A UTF-8 code point may straddle two pipe reads.
+    proc.stdout?.setEncoding?.("utf8");
+    proc.stderr?.setEncoding?.("utf8");
     let stdoutBuf = "";
     let stderrBuf = "";
-    let gotTerminalEvent = false;
+    /** @type {FlasherEvent | null} */
+    let terminal = null;
 
     if (proc.stdout) {
       proc.stdout.on("data", chunk => {
@@ -282,8 +376,10 @@ function createFlasher(deps) {
           try {
             const evt = JSON.parse(line);
             if (evt && typeof evt === "object" && typeof evt.type === "string") {
-              if (evt.type === "done" || evt.type === "error") gotTerminalEvent = true;
-              pushFlasherEvent(evt);
+              // The script reports completion before releasing the flash lock and
+              // resuming the service. Keep the UI protected until the pipes close.
+              if (evt.type === "done" || evt.type === "error") terminal = evt;
+              else pushFlasherEvent(evt);
               continue;
             }
           } catch { /* fall through to log */ }
@@ -306,18 +402,30 @@ function createFlasher(deps) {
       flasherState.active = false;
       flasherState.writing = false;
       flasherState.prompt = null;
-      if (!gotTerminalEvent) pushFlasherEvent({ type: "error", message: `无法启动刷写进程：${e.message || e}` });
+      pushFlasherEvent({ type: "error", message: `无法启动刷写进程：${e.message || e}` });
     });
-    proc.on("exit", code => {
+    proc.on("close", code => {
+      if (flasherProc !== proc) return;  // Failed spawn already reported.
+      if (terminal && code === 0 && terminal.type === "done" && terminal.mode !== "cancelled") {
+        if (baseline ? !verifiedBaseline(terminal, baselineConfirmedSha) || flasherState.prompt !== null
+          : terminal.restore_source === "baseline" || terminal.baseline_verified === true) {
+          terminal = { type: "error", code: "RESULT_MISMATCH", message: "未收到与所选恢复目标一致的启动结果，请检查屏幕状态。" };
+        } else if ((mode === "verify" && (terminal.mode !== "verify" || terminal.display_verified !== true)) ||
+            (explicitVersion !== undefined &&
+             ((terminal.mode !== "patch" && terminal.mode !== "already_latest") ||
+              !matchesRelease(explicitVersion, terminal.info)))) {
+          terminal = { type: "error", code: "RESULT_MISMATCH", message: "未收到匹配目标的验收结果，请重新验证显示。" };
+        }
+      }
       if (stderrBuf.trim()) pushFlasherEvent({ type: "log", level: "warn", text: stderrBuf.trim() });
       flasherProc = null;
       flasherState.active = false;
       flasherState.writing = false;
       flasherState.prompt = null;
-      if (!gotTerminalEvent) {
-        if (code === 0) pushFlasherEvent({ type: "done", mode, summary: "操作已完成。" });
-        else pushFlasherEvent({ type: "error", message: `刷写进程异常退出（code ${code}），请查看详细日志。` });
-      }
+      if (terminal && (code === 0 || terminal.type === "error")) pushFlasherEvent(terminal);
+      else pushFlasherEvent({ type: "error", message: code === 0
+        ? "未收到固件操作结果，请先检查屏幕状态。"
+        : `刷写进程异常退出（code ${code}），请查看详细日志。` });
     });
     return { ok: true };
   }
@@ -334,11 +442,19 @@ function createFlasher(deps) {
     const allowed = kind === "confirm_write" ? ["confirm", "cancel"] : ["continue", "cancel"];
     if (!allowed.includes(action)) return { ok: false, error: `无效的操作指令：${action}` };
     if (kind === "confirm_write" && action === "confirm") {
-      flasherState.writing = true;
+      const details = flasherState.prompt.details;
+      if (flasherState.mode === "verify" || details?.mode !== flasherState.mode ||
+          (flasherState.restoreSource === "baseline" ? !matchesBaseline(details) : details?.restore_source === "baseline") ||
+          (flasherState.mode === "patch" && !matchesRelease(flasherState.targetVersion, details))) {
+        return { ok: false, error: "写入目标与本次选择不符，请取消后重新检查。" };
+      }
     }
-    flasherState.prompt = null;
+    const confirmedSha = flasherState.prompt.details?.stock_sha256;
     try {
       flasherProc.stdin.write(JSON.stringify({ id, action }) + "\n", "utf8");
+      flasherState.prompt = null;
+      if (action === "confirm") flasherState.writing = true;
+      if (action === "confirm" && flasherState.restoreSource === "baseline") baselineConfirmedSha = confirmedSha || null;
       return { ok: true };
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -353,7 +469,7 @@ function createFlasher(deps) {
       return replyFirmwarePrompt(flasherState.prompt.id, "cancel");
     }
     if (flasherState.writing) {
-      return { ok: false, error: "正在写入闪存或等待 20 秒重启静默期，为保护硬件无法强制终止，请等待当前步骤完成。" };
+      return { ok: false, error: "屏幕固件正在写入、重启或自动验证，请保持连接，等待完成。" };
     }
     const proc = flasherProc;
     try {

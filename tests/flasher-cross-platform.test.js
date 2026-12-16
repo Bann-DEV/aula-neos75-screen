@@ -31,8 +31,10 @@ for (const platform of ["darwin", "win32"]) {
       const venv = path.join("root", "firmware", ".venv", windows ? "Scripts/python.exe" : "bin/python");
       assert.equal(probe.py, packaged ? "runtime-python" : venv);
       assert.deepEqual(probe.args, ["-B", script, "--probe-json"]);
-      probe.child.stdout.emit("data", Buffer.from('{"dfu_present":true}'));
       probe.child.emit("exit", 0);
+      // Node can emit exit before the last stdout chunk has arrived.
+      probe.child.stdout.emit("data", Buffer.from('{"dfu_present":true}'));
+      probe.child.emit("close", 0);
       const result = await pending;
       assert.ok(result.supported && result.supports_backup_free_restore && result.dfu_present);
       assert.equal(result.latest_patch_version, 6);
@@ -41,14 +43,34 @@ for (const platform of ["darwin", "win32"]) {
       assert.equal(result.driver_mode, windows ? "winusb" : "native");
       assert.equal(result.zadig_needed, windows);
       assert.equal(Boolean(probe.env.NEOS75_ZADIG), windows);
+      assert.equal(flasher.startFirmwareJob({ mode: "patch", expectDfu: true, force: true }).ok, false);
       for (const mode of ["patch", "restore"]) {
         const restore = mode === "restore";
-        assert.ok(flasher.startFirmwareJob({ mode, restoreSource: restore ? "unpatch" : "auto" }).ok);
+        assert.ok(flasher.startFirmwareJob({ mode, restoreSource: restore ? "unpatch" : "auto", expectDfu: packaged }).ok);
         const job = spawns.at(-1);
-        assert.deepEqual(job.args, ["-B", script, "--gui-json", ...(restore ? ["--restore", "--restore-source", "unpatch"] : [])]);
+        assert.deepEqual(job.args, ["-B", script, "--gui-json", ...(restore ? ["--restore", "--restore-source", "unpatch"] : []),
+          ...(packaged ? ["--expect-dfu"] : [])]);
         assert.equal(job.py, probe.py);
         assert.equal(flasher.startFirmwareJob({ mode }).ok, false);
+        if (restore) {
+          for (const phase of ["flash", "boot"]) {
+            job.child.stdout.emit("data", Buffer.from(JSON.stringify({ type: "progress", phase }) + "\n"));
+            assert.equal(flasher.cancelFirmwareJob().ok, false);
+          }
+        }
+        if (!restore) job.child.stdout.emit("data", Buffer.from('{"type":"done","mode":"awaiting_boot"}\n'));
+        const whileClosing = await flasher.probeFirmwareStatus();
+        assert.ok(whileClosing.state.active);
+        assert.equal(whileClosing.state.lastResult, null);
+        assert.equal(whileClosing.dfu_present, undefined);
         job.child.emit("exit", 0);
+        job.child.stdout.emit("data", Buffer.from('{"type":"log","text":"service resumed"}\n'));
+        job.child.emit("close", 0);
+        assert.equal(flasher.flasherState.active, false);
+        assert.deepEqual(flasher.flasherState.logs, ["service resumed"]);
+        assert.equal(flasher.flasherState.writing, false);
+        if (!restore) assert.equal(flasher.flasherState.lastResult.mode, "awaiting_boot");
+        else assert.equal(flasher.flasherState.lastResult.type, "error", "exit 0 alone cannot confirm a flash");
       }
       if (!windows) assert.equal((await flasher.openZadigTool()).ok, false);
       assert.deepEqual(external, []);

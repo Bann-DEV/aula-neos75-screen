@@ -35,6 +35,9 @@ test("diagnoseScreenIssue identifies stock firmware (current and legacy service)
   assert.match(d1.summary, /ZG06_2\.31_V2\.0.*并非报错代码/);
   assert.ok(d1.actions.some(a => a.action === "firmware" && a.id === "btn-goto-firmware"));
   assert.equal(ts.isStockScreenStatus(current), true);
+  for (const device of [{ state: "absent" }, { state: "connecting" }, { state: "connected", realtime: true }]) {
+    assert.equal(ts.isStockScreenStatus({ ...current, device }), false, "a stale runner error cannot identify the screen");
+  }
 
   // Backward compatibility: older service marked stock firmware as device.state === "error".
   const legacy = {
@@ -47,6 +50,20 @@ test("diagnoseScreenIssue identifies stock firmware (current and legacy service)
   assert.ok(d2);
   assert.equal(d2.code, "STOCK_FIRMWARE");
   assert.equal(d2.faqId, "zg06");
+});
+
+test("paused reconnects take precedence over stale absent, stock, and update indications", () => {
+  for (const device of [{ state: "absent" }, { state: "connected", realtime: false },
+    { state: "connected", realtime: true, capabilities: { patch_version: 5 } }]) {
+    const status = { service: {}, device, runner: { state: "error", error_code: "SCREEN_UNSTABLE" } };
+    const diagnosis = ts.diagnoseScreenIssue(status);
+    assert.equal(diagnosis.code, "SCREEN_UNSTABLE");
+    assert.match(diagnosis.summary, /保持供电.*稳定.*手动/);
+    assert.deepEqual(Array.from(diagnosis.actions, x => x.action), ["firmware", "log"]);
+    assert.match(diagnosis.summary, /验证显示.*不刷写/);
+    assert.equal(ts.isStockScreenStatus(status), false);
+    assert.equal(ts.getFirmwareUpgradeInfo(status), null);
+  }
 });
 
 test("diagnoseScreenIssue handles absent, booting, browser, timeout, config, unknown, healthy, and fake states", () => {
@@ -84,6 +101,11 @@ test("diagnoseScreenIssue handles absent, booting, browser, timeout, config, unk
   });
   assert.equal(booting.code, "SCREEN_BOOTING");
   assert.equal(booting.faqId, "reboot-wait");
+  const trial = ts.diagnoseScreenIssue({
+    runner: { state: "waiting", error: "检测到屏幕，等待启动稳定（约 85 秒）…", error_code: "SCREEN_BOOTING" },
+  });
+  assert.match(trial.shortStatus, /85 秒/);
+  assert.doesNotMatch([trial.idleText, trial.summary, ...trial.steps].join(" "), /20 秒|30 秒|重启显示/);
 
   const noBrowser = ts.diagnoseScreenIssue({
     service: { fake: false },
@@ -180,7 +202,7 @@ test("diagnostics distinguish a V6 firmware capability from runtime fallback", (
     } },
   });
   assert.match(report, /屏幕补丁 V6 · 支持双通道 HID/);
-  assert.match(report, /当前使用单通道 HID · 双通道已显示 17 帧/);
+  assert.match(report, /当前使用常规 HID · 双通道已显示 17 帧/);
   assert.match(report, /Feature write timed out/);
 });
 

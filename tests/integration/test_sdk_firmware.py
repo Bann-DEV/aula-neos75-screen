@@ -10,6 +10,7 @@ Run from the repository root with the firmware venv (which has unicorn) after `p
 from __future__ import annotations
 
 import io
+import os
 import sys
 from pathlib import Path
 
@@ -17,17 +18,18 @@ import pytest
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "firmware" / "tests"))
+sys.path[:0] = [str(ROOT / "firmware"), str(ROOT / "firmware" / "tests")]
 
-from emulator import Machine  # noqa: E402  (firmware test harness)
+import make_patch  # noqa: E402
+from emulator import BUILD, Machine  # noqa: E402  (firmware test harness)
 from neos75screen import Screen  # noqa: E402
 from neos75screen.transport import MockTransport  # noqa: E402
 
 GUI_PASSES_PER_REPORT = 6
 
 
-def connect(variant: str = "dev") -> tuple[Screen, Machine]:
-    machine = Machine(variant)
+def connect(variant: str = "dev", *, build_dir: Path | None = None) -> tuple[Screen, Machine]:
+    machine = Machine(variant, build_dir=build_dir)
 
     def responder(report: bytes):
         before = len(machine.sent)
@@ -57,6 +59,38 @@ def test_hello_matches_firmware(variant: str) -> None:
     assert hello.patch_version >= 2
     assert hello.max_frame_bytes == 172804
     assert hello.buffers >= 1
+
+
+@pytest.mark.parametrize("version", make_patch.RELEASE_VERSIONS)
+def test_selected_release_can_show_full_and_region_frames(tmp_path: Path, version: int) -> None:
+    from neos75screen.imaging import encode_jpeg
+
+    source = Path(os.getenv("NEOS75_USB_BUILD") or BUILD) / "neos75_rt_release.bin"
+    target, stock, _ = make_patch.unpatch_to_stock(source.read_bytes().ljust(make_patch.APP_SIZE, b"\xff"))
+    if target not in make_patch.release_targets(version):
+        pytest.skip(f"V{version} was never released for {target.name}")
+    variant = make_patch.RELEASE_VARIANTS[version]
+    image, _ = make_patch.build(stock, variant, tmp_path)
+    assert make_patch.digest(image) == make_patch.approved_sha(target, stock, version=version)
+    screen, machine = connect(variant, build_dir=tmp_path)
+    hello = screen.hello()
+    profile = make_patch.RELEASES[version]
+    assert (hello.patch_version, hello.flags, hello.flags2) == (version, profile.flags, profile.flags2)
+    assert screen.show(Image.new("RGB", (480, 360), "black")).shown
+    tile = encode_jpeg(Image.new("RGB", (64, 32), "red"), 85)
+    assert screen.show_region(tile, 96, 48).shown
+    state = machine.state()
+    if version < 5:
+        assert machine.invalidated[-1] == (state.image, (96, 48, 159, 79))
+        canvas = state.rgb
+    else:
+        canvas = state.front
+    # The emulated decoder writes one incrementing word per pair of pixels.
+    for row in (0, 31):
+        offset = canvas + ((48 + row) * 480 + 96) * 2
+        expected = 0xa0000000 + row * 32
+        assert machine.uc.mem_read(offset, 4) == expected.to_bytes(4, "little")
+    screen.leave()
 
 
 def test_enter_status_leave() -> None:

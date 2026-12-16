@@ -1625,6 +1625,8 @@ button.pill.fw-cta:active { opacity: .92; }
 .fw-maint-list { padding: 0 22px 10px; border-top: 1px solid var(--line); }
 .fw-maint-list .setting:last-child { border-bottom: 0; }
 .fw-maint-title { font-size: 13.5px; color: var(--text-strong); margin-bottom: 2px; }
+.fw-version-controls { display: flex; flex: none; align-items: center; gap: 8px; }
+.fw-version-controls .field { width: 76px; }
 .fw-backup-setting { align-items: flex-start; flex-direction: column; gap: 10px; }
 .fw-backup-controls { display: flex; align-items: center; gap: 8px; width: 100%; flex-wrap: wrap; }
 .fw-restore-select { flex: 1; min-width: 240px; max-width: 520px; }

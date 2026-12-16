@@ -13,6 +13,7 @@ const { pathToFileURL } = require("url");
 const { spawn, execFile, execFileSync } = require("child_process");
 const { startRenderBridge } = require(path.join(__dirname, "main", "render"));
 const { createFlasher, LATEST_PATCH_VERSION, LATEST_FLAGS, LATEST_FLAGS2 } = require(path.join(__dirname, "main", "flasher"));
+const { firmwareReport } = require(path.join(__dirname, "main", "firmware-trace"));
 const { createUpdater, isPrereleaseVersion, resolveUpdateChannel, resolveUpdateSource } = require(path.join(__dirname, "main", "updater"));
 const { ensurePackagedCustomDir } = require(path.join(__dirname, "main", "custom-dir"));
 const { createMacGuideController } = require(path.join(__dirname, "main", "mac-guide"));
@@ -538,7 +539,7 @@ function createWindow() {
         dialog.showMessageBox(win, {
           type: "warning",
           title: "正在刷写屏幕固件",
-          message: "屏幕固件正在安全写入或重启静默保护中，请等待完成（通常只需 30 秒），不要关闭软件或拔掉键盘。",
+          message: "屏幕固件正在写入、重启或自动验证，请保持连接，不要关闭软件。",
           buttons: ["知道了"],
         });
       }
@@ -730,6 +731,22 @@ ipcMain.handle("open-external-url", async (e, rawUrl) => {
   return true;
 });
 ipcMain.handle("firmware-status", e => (isMainWindowFrame(e) ? probeFirmwareStatus() : { supported: false }));
+ipcMain.handle("firmware-export-trace", async e => {
+  if (!isMainWindowFrame(e) || !win) return { ok: false, error: "未授权的调用来源" };
+  try {
+    const { canceled, filePath } = await dialog.showSaveDialog(win, {
+      title: "导出屏幕诊断记录", defaultPath: "Neos75Screen-trace-" + Date.now() + ".json",
+      filters: [{ name: "JSON", extensions: ["json"] }],
+    });
+    if (canceled || !filePath) return { ok: false, canceled: true };
+    const live = service && await request(service.port, "GET", "/api/status", service.token).catch(() => null);
+    const report = firmwareReport(fs, path, dataDir(), app.getVersion(), process.platform, live?.device);
+    await fs.promises.writeFile(filePath, JSON.stringify(report, null, 2) + "\n", "utf8");
+    return { ok: true };
+  } catch {
+    return { ok: false, error: "无法保存诊断记录，请选择可写入的位置。" };
+  }
+});
 ipcMain.handle("firmware-start", (e, opts) => {
   if (!isMainWindowFrame(e)) return { ok: false, error: "未授权的调用来源" };
   if (snapshotUpdateJob().active) return { ok: false, error: "正在下载或安装应用更新，请等待完成或取消后再刷写屏幕固件。" };
@@ -1112,7 +1129,7 @@ if (!app.requestSingleInstanceLock()) {
         dialog.showMessageBox(win, {
           type: "warning",
           title: "正在刷写屏幕固件",
-          message: "屏幕固件正在安全写入或重启静默保护中，请等待完成（通常只需 30 秒），不要关闭软件或拔掉键盘。",
+          message: "屏幕固件正在写入、重启或自动验证，请保持连接，不要关闭软件。",
           buttons: ["知道了"],
         });
       }

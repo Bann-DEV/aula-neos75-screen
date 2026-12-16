@@ -50,6 +50,8 @@ PROFILES = {
     "v1": Profile(1, (320, 320), (160, 20)),
     "v2": Profile(2, PANEL, (0, 0)),
     "v2-knob": Profile(2, PANEL, (0, 0), knob=True),
+    "v3l": Profile(3, PANEL, (0, 0), knob=True),
+    "v4": Profile(4, PANEL, (0, 0), knob=True),
     "v5": Profile(5, PANEL, (0, 0), knob=True, v5=True),
     "v6": Profile(6, PANEL, (0, 0), knob=True, v5=True),
 }
@@ -109,12 +111,15 @@ class FakeScreen:
         self.v5 = self.profile.v5
         self.stock_image = stock_image if stock_image is not None else (PANEL if self.v5 else (320, 320))
         self.host_timeout_ms = host_timeout_ms
+        paged = self.profile.patch_version >= 3
+        if profile in ("v3l", "v4") and keyboard_status is None:
+            keyboard_status = bytes(26)  # both releases advertise all seven base flags, without extensions
         self.keyboard_status = keyboard_status  # 26 raw bytes; HELLO flags bit 1 when set (knob profile)
-        self.host_pages = host_pages or self.v5  # HELLO flags bit 2: sub 06 and page events
-        self.region = self.v5 if region is None else region
-        self.page_cache = self.v5 if page_cache is None else page_cache
-        self.page_tag = self.v5 if page_tag is None else page_tag
-        self.knob_takeover = knob_takeover or self.v5  # HELLO flags bit 6: sub 07 (turns only reported)
+        self.host_pages = host_pages or paged  # HELLO flags bit 2: sub 06 and page events
+        self.region = paged if region is None else region
+        self.page_cache = paged if page_cache is None else page_cache
+        self.page_tag = paged if page_tag is None else page_tag
+        self.knob_takeover = knob_takeover or paged  # HELLO flags bit 6: sub 07 (turns only reported)
         self.flags2 = 0x43F if profile == "v6" else (_V5_FLAGS2 if self.v5 else 0)
         self.max_region_bytes = _V5_REGION_BYTES if self.v5 else 81920
         self.cache_pool_bytes = _V5_CACHE_BYTES if self.v5 else 90880

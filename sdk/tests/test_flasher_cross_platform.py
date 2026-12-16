@@ -25,6 +25,8 @@ import flash
 import make_patch
 import patch_screen
 
+_TEST_MUTEX_SUFFIX = f'-test-flasher-{os.getpid()}'
+
 
 @pytest.fixture(autouse=True)
 def offline(tmp_path, monkeypatch):
@@ -32,6 +34,13 @@ def offline(tmp_path, monkeypatch):
     monkeypatch.setenv('HOME', str(tmp_path / 'profile'))
     monkeypatch.setenv('USERPROFILE', str(tmp_path / 'profile'))
     monkeypatch.setenv('APPDATA', str(tmp_path / 'appdata'))
+    # Real kernel locking, isolated from the desktop and concurrent test workers.
+    if os.name == 'nt':
+        acquire = dfu_ops.acquire_win_mutex
+        monkeypatch.setattr(dfu_ops, 'acquire_win_mutex',
+                            lambda name, timeout_ms: acquire(name + _TEST_MUTEX_SUFFIX, timeout_ms))
+    else:
+        monkeypatch.setattr(dfu_ops.tempfile, 'gettempdir', lambda: str(tmp_path))
     monkeypatch.setattr(transport, '_hidapi', lambda: pytest.fail('unexpected real HID'))
     monkeypatch.setattr(patch_screen, 'find_dfu_device', lambda: pytest.fail('unexpected real USB'))
 
@@ -208,8 +217,11 @@ def test_rollback_reuses_handle_without_setting_configuration(tmp_path, monkeypa
 
 
 def test_cross_process_mutex_and_silence(tmp_path):
-    env = dict(os.environ, PYTHONPATH=str(ROOT / 'tools'))
-    script = """import dfu_ops, os
+    env = dict(os.environ, PYTHONPATH=str(ROOT / 'tools'), TMPDIR=str(tmp_path))
+    script = f"""import dfu_ops, os
+if os.name == 'nt':
+    acquire = dfu_ops.acquire_win_mutex
+    dfu_ops.acquire_win_mutex = lambda name, timeout_ms: acquire(name + {_TEST_MUTEX_SUFFIX!r}, timeout_ms)
 with dfu_ops.FlashMutex():
     dfu_ops.record_reboot_silence(20)
     os._exit(0)
@@ -267,6 +279,7 @@ def test_darwin_entry_version_and_opaque_path(monkeypatch, capsys):
 @pytest.mark.parametrize('changes', [{}, {'bus': None}, {'port_numbers': ()}, {'port_numbers': (3,)},
                                       {'address': 9}, {'serial_number': 'other'}])
 def test_confirmation_reenumerates_physical_identity(changes, monkeypatch):
+    monkeypatch.setattr(patch_screen, 'unique_screen_path', lambda: None)
     expected = dfu_ops.dfu_identity(device())
     assert expected == {'serial': 'UB32', 'bus': 0, 'ports': (1, 3), 'address': 7}
     current = device(**changes)
@@ -276,6 +289,325 @@ def test_confirmation_reenumerates_physical_identity(changes, monkeypatch):
             patch_screen.verify_confirmed_dfu_device(expected)
     else:
         patch_screen.verify_confirmed_dfu_device(expected)
+
+
+@pytest.mark.parametrize('during_confirmation', [False, True])
+def test_mixed_hid_and_dfu_blocks_before_read_or_erase(tmp_path, monkeypatch, during_confirmation):
+    dev = device()
+    monkeypatch.setattr(patch_screen, 'find_dfu_device', lambda: ('backend', dev))
+    monkeypatch.setattr(patch_screen, 'unique_screen_path', lambda: b'other-screen')
+    monkeypatch.setattr(patch_screen, 'open_dfu_with_driver_help', lambda: pytest.fail('must not open DFU'))
+    monkeypatch.setattr(patch_screen, 'pause_service', lambda: (None, None, None))
+    monkeypatch.setattr(patch_screen, 'ensure_aula_hub_closed', lambda: None)
+    monkeypatch.setattr(dfu_ops, 'FlashMutex', Mock())
+    with pytest.raises(RuntimeError, match='同时检测到'):
+        if during_confirmation:
+            patch_screen.verify_confirmed_dfu_device(dfu_ops.dfu_identity(dev))
+        else:
+            patch_screen.main(['--restore', '--backup', str(tmp_path)])
+
+
+def test_dfu_resume_cannot_send_booted_screen_back_to_dfu(tmp_path, monkeypatch):
+    monkeypatch.setattr(patch_screen, 'probe_dfu', lambda: (None, None, None))
+    client = Mock()
+    monkeypatch.setattr(patch_screen, 'pause_service', lambda: (client, 'waiting', 'old'))
+    monkeypatch.setattr(patch_screen, 'ensure_aula_hub_closed', lambda: None)
+    monkeypatch.setattr(patch_screen, 'probe_hid_screen', lambda: pytest.fail('do not open HID'))
+    monkeypatch.setattr(dfu_ops, 'FlashMutex', Mock())
+    args = ['--restore', '--expect-dfu', '--backup', str(tmp_path)]
+    with pytest.raises(RuntimeError, match='已离开升级模式'):
+        patch_screen.main(args)
+    client.post.assert_not_called()
+    with pytest.raises(SystemExit) as exc:
+        patch_screen.main([*args, '--force'])
+    assert exc.value.code == 2
+
+
+def test_dfu_reappears_before_already_latest_result(tmp_path, monkeypatch):
+    responses = iter([(None, None, None), (None, device(), None)])
+    monkeypatch.setattr(patch_screen, 'probe_dfu', lambda: next(responses))
+    client = Mock()
+    monkeypatch.setattr(patch_screen, 'pause_service', lambda: (client, 'running', 'old'))
+    monkeypatch.setattr(patch_screen, 'ensure_aula_hub_closed', lambda: None)
+    monkeypatch.setattr(make_patch, 'prebuilt_ready', lambda: True)
+    monkeypatch.setattr(patch_screen, 'probe_hid_screen', lambda: dict(
+        model='screen', build='cloud', path='hid', realtime=True, flags=255,
+        flags2=make_patch.RELEASE_FLAGS2, patch_version=make_patch.PATCH_VERSION))
+    monkeypatch.setattr(dfu_ops, 'FlashMutex', Mock())
+    with pytest.raises(RuntimeError, match='仍检测到 DFU'):
+        patch_screen.main(['--backup', str(tmp_path)])
+    client.post.assert_not_called()
+
+
+def _release_info(version=6):
+    return dict(path='private-hid-path', model='screen', build=make_patch.TARGETS[0].build_string,
+                realtime=True, proto_version=2, patch_version=version, flags=255,
+                flags2=0x43F if version == 6 else 0x3F)
+
+
+def _live_status(version=6):
+    caps = _release_info(version)
+    build = caps.pop('build')
+    dual = version == 6
+    return {'runner': {'state': 'running'},
+            'device': {'state': 'connected', 'session_id': 'private-session', 'build': build,
+                       'capabilities': caps, 'dual_hid': {'active': dual, 'error': None},
+                       'display_trace': {'seq': 9, 'stage': 'done', 'channel': 'dual' if dual else 'ba',
+                                         'bytes': 9600, 'confirmed': 1, 'dual_confirmed': int(dual),
+                                         'cache_confirmed': 2, 'first_ms': 650, 'first_error': None}}}
+
+
+IDLE = {'runner': {'state': 'stopped'}, 'device': {'state': 'idle'}}
+
+
+@pytest.mark.parametrize('runner, device_state, expected_start', [
+    ('running', 'connected', 0), ('running', 'absent', 85),
+    ('starting', 'connecting', 85), ('waiting', 'connecting', 85),
+    ('waiting', 'connected', 85), ('error', 'idle', None), ('stopped', 'idle', None),
+])
+def test_already_latest_waits_before_starting_a_pending_runner(
+        tmp_path, monkeypatch, runner, device_state, expected_start):
+    from neos75screen.service.client import Client
+
+    now = [0.]
+    monkeypatch.setattr(patch_screen, 'time', SimpleNamespace(
+        monotonic=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0] + seconds)))
+    client = Mock()
+    posts = []
+    states = iter([{'runner': {'state': runner}, 'device': {'state': device_state, 'session_id': 'old'}}, IDLE, IDLE])
+    client.get.side_effect = lambda *a, **kw: next(states, _live_status())
+    client.post.side_effect = lambda path, **kw: posts.append((path, now[0]))
+    monkeypatch.setattr(Client, 'discover', lambda **kwargs: client)
+    monkeypatch.setattr(dfu_ops, 'FlashMutex', Mock())
+    monkeypatch.setattr(patch_screen, 'ensure_aula_hub_closed', lambda: None)
+    monkeypatch.setattr(patch_screen, 'active_upgrade_target', lambda: None)
+    monkeypatch.setattr(make_patch, 'prebuilt_ready', lambda: True)
+    monkeypatch.setattr(patch_screen, 'probe_dfu', lambda: (None, None, None))
+    monkeypatch.setattr(patch_screen, 'unique_screen_path', lambda: _release_info()['path'])
+    monkeypatch.setattr(patch_screen, 'probe_hid_screen', _release_info)
+    monkeypatch.setattr(patch_screen, 'enter_dfu_via_hid', lambda **kw: pytest.fail('unexpected DFU entry'))
+    assert patch_screen.main(['--backup', str(tmp_path)]) == 0
+    if expected_start is None:
+        assert not posts
+    else:
+        assert posts == [('/api/runner/stop', 0), ('/api/runner/start', expected_start)]
+        assert now[0] >= expected_start + 10
+
+
+@pytest.mark.parametrize('version, boot_at', [(5, 0), (6, 180)])
+def test_verify_display_waits_without_opening_dfu_and_checks_a_new_session(
+        monkeypatch, capsys, version, boot_at):
+    from neos75screen.service.client import Client
+
+    now = [0.]
+    mutex, client = Mock(), Mock()
+    starts, probes = [], []
+    monkeypatch.setattr(patch_screen, 'time', SimpleNamespace(
+        monotonic=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0] + seconds)))
+    monkeypatch.setattr(sys, 'stdin', io.StringIO())
+    monkeypatch.setattr(dfu_ops, 'FlashMutex', lambda: mutex)
+    monkeypatch.setattr(Client, 'discover', lambda **kw: client)
+    monkeypatch.setattr(patch_screen, 'ensure_aula_hub_closed', lambda: None)
+    monkeypatch.setattr(patch_screen, 'probe_dfu', lambda: (None, device() if now[0] < boot_at else None, None))
+    monkeypatch.setattr(patch_screen, 'unique_screen_path',
+                        lambda: _release_info()['path'] if now[0] >= boot_at else None)
+    for name in ('enter_dfu_via_hid', 'open_dfu_with_driver_help', 'write_image_with_recovery', 'ensure_toolchain_ready'):
+        monkeypatch.setattr(patch_screen, name, lambda *a, **kw: pytest.fail('verification must not flash'))
+
+    def probe():
+        assert not mutex.acquire.return_value.release.called
+        probes.append(now[0])
+        return _release_info(version)
+
+    def start(path, **kw):
+        mutex.acquire.return_value.release.assert_called_once()
+        assert path == '/api/runner/start'
+        starts.append(now[0])
+
+    def status(path, **kw):
+        assert path == '/api/status'
+        if not starts:
+            return IDLE
+        if now[0] - starts[0] < 85:
+            return {'runner': {'state': 'waiting', 'error_code': 'SCREEN_BOOTING'}, 'device': {'state': 'connecting'}}
+        result = _live_status(version)
+        if version == 6:
+            result['device']['session_id'] = 'faabddca903115ef'
+        return result
+
+    monkeypatch.setattr(patch_screen, 'probe_hid_screen', probe)
+    client.post.side_effect = start
+    client.get.side_effect = status
+    assert patch_screen.main(['--gui-json', '--verify-display']) == 0
+    assert probes == [boot_at + 20, boot_at + 85] and starts == [boot_at + 85]
+    assert now[0] >= starts[0] + 85 + 10
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [e['step'] for e in events if e['type'] == 'step'] == [1, 2, 3, 4]
+    assert {'reconnect', 'boot', 'trial', 'display'} <= {e.get('phase') for e in events}
+    done = events[-1]
+    assert done['type'] == 'done' and done['mode'] == 'verify' and done['display_verified']
+    assert done['info']['patch_version'] == version and done['display']['dual_confirmed'] == int(version == 6)
+    assert done['display']['session_id'] == ('faabddca903115ef' if version == 6 else None)
+    assert done['display']['observed_s'] >= 10 and 'private-' not in json.dumps(events)
+    first = next(e for e in events if e.get('phase') == 'first_frame')
+    assert first['session_id'] == done['display']['session_id'] and first['first_ms'] == done['display']['first_ms']
+
+
+@pytest.mark.parametrize('fault', [
+    'stale', 'reconnect', 'removed', 'error', 'dual_error', 'dual_off', 'cache_only', 'missing_dual',
+    'wrong_version', 'old_service', 'service_lost', 'already_running', 'fake', 'counter_reset',
+])
+def test_live_verification_rejects_unconfirmed_or_interrupted_display(monkeypatch, fault):
+    now = [0.]
+    monkeypatch.setattr(patch_screen, 'time', SimpleNamespace(
+        monotonic=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0] + seconds)))
+    client = Mock()
+
+    def status(path, **kw):
+        if not client.post.called and fault != 'already_running':
+            return IDLE
+        result = _live_status()
+        dev = result['device']
+        trace = dev['display_trace']
+        if fault == 'stale':
+            dev['session_id'] = 'old'
+        elif fault == 'cache_only':
+            trace.update(confirmed=0, dual_confirmed=0)
+        elif fault == 'missing_dual':
+            trace['dual_confirmed'] = 0
+        elif fault == 'old_service':
+            dev.pop('session_id')
+        elif fault == 'fake':
+            dev['fake'] = True
+        elif now[0] >= 9.5:
+            if fault == 'reconnect':
+                dev['session_id'] = 'private-replacement'
+            elif fault == 'removed':
+                dev['state'] = 'absent'
+            elif fault == 'error':
+                trace['first_error'] = {'kind': 'private-detail'}
+            elif fault == 'dual_error':
+                dev['dual_hid']['error'] = 'private-detail'
+            elif fault == 'dual_off':
+                dev['dual_hid']['active'] = False
+            elif fault == 'wrong_version':
+                dev['capabilities']['patch_version'] = 5
+            elif fault == 'service_lost':
+                raise OSError('private-detail')
+            elif fault == 'counter_reset':
+                trace.update(confirmed=0, dual_confirmed=0)
+        return result
+
+    client.get.side_effect = status
+    with pytest.raises(patch_screen.DisplayUnverified) as exc:
+        patch_screen.verify_service_display(client, 'old', _release_info())
+    assert 'private-' not in str(exc.value)
+    assert [c.args[0] for c in client.post.call_args_list] == ([] if fault == 'already_running' else ['/api/runner/start'])
+    if fault in ('cache_only', 'missing_dual'):
+        assert '自定义页面' in str(exc.value) and now[0] >= 35
+
+
+@pytest.mark.parametrize('option', ['--restore', '--force', '--yes', '--expect-dfu', '--dry-run', '--probe-json',
+                                    '--dual-hid', '--allow-unapproved-build'])
+def test_verify_display_is_separate_from_writing(option):
+    with pytest.raises(SystemExit) as exc:
+        patch_screen.main(['--verify-display', option])
+    assert exc.value.code == 2
+
+
+def test_verify_display_excludes_legacy_experiment_and_unknown_base():
+    assert not patch_screen._supported_release(dict(_release_info(5), flags2=0x43F))
+    assert not patch_screen._supported_release(dict(_release_info(), build='unknown'))
+
+
+def test_verify_display_without_service_reports_error_before_usb(monkeypatch, capsys):
+    monkeypatch.setattr(sys, 'stdin', io.StringIO())
+    monkeypatch.setattr(dfu_ops, 'FlashMutex', Mock())
+    monkeypatch.setattr(patch_screen, 'pause_service', lambda: (None, None, None))
+    monkeypatch.setattr(patch_screen, 'ensure_aula_hub_closed', lambda: None)
+    assert patch_screen.main(['--verify-display', '--gui-json']) == 1
+    result = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert result['code'] == 'DISPLAY_UNVERIFIED' and '屏幕服务' in result['message']
+
+
+@pytest.mark.parametrize('phase', ['reconnect', 'boot', 'trial', 'display'])
+def test_cancel_verify_never_reflashes_or_stops_the_started_service(phase, monkeypatch, capsys):
+    now = [0.]
+    mock_lock = Mock()
+    client = Mock()
+    client.get.side_effect = lambda *args, **kw: _live_status() if client.post.called else IDLE
+    monkeypatch.setattr(sys, 'stdin', io.StringIO())
+    monkeypatch.setattr(patch_screen, 'time', SimpleNamespace(
+        monotonic=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0] + seconds)))
+    monkeypatch.setattr(dfu_ops, 'FlashMutex', lambda: mock_lock)
+    monkeypatch.setattr(patch_screen, 'ensure_aula_hub_closed', lambda: None)
+    monkeypatch.setattr(patch_screen, 'pause_service', lambda: (client, None, None))
+    monkeypatch.setattr(patch_screen, 'probe_dfu', lambda: (None, device() if now[0] < 2 else None, None))
+    monkeypatch.setattr(patch_screen, 'unique_screen_path',
+                        lambda: _release_info()['path'] if now[0] >= 2 else None)
+    monkeypatch.setattr(patch_screen, 'probe_hid_screen', _release_info)
+    monkeypatch.setattr(patch_screen, 'enter_dfu_via_hid', lambda **kw: pytest.fail('DFU entry'))
+    original_progress = patch_screen._emit_progress
+
+    def cancel_on_progress(current, percent, detail=''):
+        original_progress(current, percent, detail)
+        if current == phase and (phase != 'display' or percent >= 50):
+            patch_screen._GUI._cancel.set()
+
+    monkeypatch.setattr(patch_screen, '_emit_progress', cancel_on_progress)
+    assert patch_screen.main(['--verify-display', '--gui-json']) == 0
+    result = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert result['mode'] == 'cancelled' and not result['display_verified']
+    mock_lock.acquire.return_value.release.assert_called_once()
+    assert [c.args[0] for c in client.post.call_args_list] == (['/api/runner/start'] if phase == 'display' else [])
+    if phase == 'boot':
+        assert dfu_ops.remaining_reboot_silence() > 0
+
+
+def test_verify_display_accepts_fresh_foreground_only_on_a_single_channel_session(monkeypatch):
+    now = [0.]
+    client = Mock()
+    monkeypatch.setattr(patch_screen, 'time', SimpleNamespace(
+        monotonic=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0] + seconds)))
+
+    def status(*args, **kwargs):
+        if not client.post.called:
+            return {'runner': {'state': 'error', 'error_code': 'SCREEN_UNSTABLE'}, 'device': {'state': 'idle'}}
+        response = _live_status()
+        response['device']['dual_hid']['active'] = False
+        response['device']['display_trace'].update(
+            dual_confirmed=0, confirmed=int(now[0] >= 7), channel='ba', cache=now[0] < 7)
+        return response
+
+    client.get.side_effect = status
+    result = patch_screen.verify_service_display(client, 'old', _release_info())
+    assert not result['dual_active'] and not result['dual_confirmed'] and now[0] >= 17
+
+
+@pytest.mark.parametrize('case', ['dfu_after_hello', 'dfu_after_recheck', 'path', 'build', 'flags', 'silent'])
+def test_trial_recheck_rejects_loss_or_changed_device(monkeypatch, case):
+    now = [0.]
+    first = dict(path=b'original', model='screen', build='V1.0.3 Sep  6 2026 20:47:09',
+                 proto_version=2, patch_version=6, realtime=True, flags=255, flags2=0x43F)
+    monkeypatch.setattr(patch_screen, 'time', SimpleNamespace(
+        monotonic=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0] + seconds)))
+    monkeypatch.setattr(patch_screen, 'unique_screen_path',
+                        lambda: b'other' if case == 'path' and now[0] >= 10 else first['path'])
+    second = dict(first)
+    if case == 'flags':
+        second['flags2'] = 0x3F
+    if case == 'build':
+        second['build'] = 'different'
+    probe = Mock(return_value=None if case == 'silent' else second)
+    monkeypatch.setattr(patch_screen, 'probe_hid_screen', probe)
+    def dfu():
+        present = case == 'dfu_after_hello' or (case == 'dfu_after_recheck' and probe.called)
+        return None, device() if present else None, None
+    monkeypatch.setattr(patch_screen, 'probe_dfu', dfu)
+    with pytest.raises(RuntimeError, match='3 分钟'):
+        patch_screen.observe_release_startup(first, first['build'])
+    assert probe.call_count == (0 if case in ('dfu_after_hello', 'path') else 1)
+    assert now[0] == (10 if case == 'path' else patch_screen.RELEASE_OBSERVE_S)
 
 
 @pytest.mark.parametrize(('code', 'kind'), [(errno.EBUSY, 'busy'), (errno.EACCES, 'access'),
@@ -331,11 +663,12 @@ def test_windows_dfu_problem_only_uses_present_exact_usb_devices(monkeypatch):
 
 
 def test_windows_driverless_dfu_resume_and_cancel(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(patch_screen, 'unique_screen_path', lambda: None)
     monkeypatch.setattr(sys, 'platform', 'win32')
     monkeypatch.setattr(dfu_ops, 'FlashMutex', Mock())
     monkeypatch.setattr(dfu_ops, 'windows_dfu_problem', lambda: 28)
     monkeypatch.setattr(patch_screen, '_aula_hub_running', lambda: False)
-    monkeypatch.setattr(patch_screen, 'pause_service', lambda: (None, False))
+    monkeypatch.setattr(patch_screen, 'pause_service', lambda: (None, None, None))
     monkeypatch.setattr(patch_screen, 'find_dfu_device', lambda: (None, None))
     monkeypatch.setattr(patch_screen, 'probe_hid_screen', lambda: pytest.fail('already in DFU'))
     monkeypatch.setattr(flash, 'Session', lambda *a, **kw: pytest.fail('no libusb device'))
@@ -372,7 +705,8 @@ def test_dfu_timeout_after_hid_entry_has_specific_gui_error(tmp_path, monkeypatc
     monkeypatch.setattr(sys, 'stdin', io.StringIO())
     monkeypatch.setattr(dfu_ops, 'FlashMutex', Mock())
     monkeypatch.setattr(patch_screen, '_aula_hub_running', lambda: False)
-    monkeypatch.setattr(patch_screen, 'pause_service', lambda: (None, False))
+    client = Mock()
+    monkeypatch.setattr(patch_screen, 'pause_service', lambda: (client, 'running', 'old'))
     monkeypatch.setattr(patch_screen, 'find_dfu_device', lambda: (None, None))
     monkeypatch.setattr(patch_screen, 'probe_hid_screen', lambda: dict(
         model='screen', build='stock', realtime=False, path='verified'))
@@ -385,6 +719,7 @@ def test_dfu_timeout_after_hid_entry_has_specific_gui_error(tmp_path, monkeypatc
     monkeypatch.setattr(flash, 'Session', lambda *a, **kw: pytest.fail('no libusb device'))
     assert patch_screen.main(['--gui-json', '--restore', '--backup', str(tmp_path)]) == 1
     enter.assert_called_once_with(expected_path='verified')
+    client.post.assert_not_called()
     events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert [e['step'] for e in events if e['type'] == 'step'] == [1, 2, 3]
     assert not any(e['type'] == 'prompt' for e in events)
@@ -445,18 +780,24 @@ def test_toolchain_resolution(tmp_path, monkeypatch, platform, extension):
 
 
 def synthetic_prebuilt(directory):
-    for target in make_patch.TARGETS:
+    for version in make_patch.RELEASE_VERSIONS:
+        synthetic_release(directory / make_patch.prebuilt_subdir(version), version)
+
+
+def synthetic_release(directory, version):
+    for stock_target in make_patch.release_targets(version):
+        target = make_patch.release_target(stock_target, version)
         size = target.known_patch_images[0][0] - (target.code_addr - make_patch.BASE)
         code = (bytes.fromhex('00bf') * ((size + 1) // 2))[:size]
         names = ['rt_init', 'rt_ep0_setup', 'rt_ep0_out', *(h[3] for h in target.hooks),
                  *(c[3] for c in target.calls)]
         symbols = {name: target.code_addr + 2 * i for i, name in enumerate(names)}
         manifest = dict(format=1, variant='release', target=target.name, build_string=target.build_string,
-                        proto_version=2, patch_version=make_patch.PATCH_VERSION,
+                        proto_version=2, patch_version=version,
                         input_sha256=target.sha256, approved_release_sha256=target.approved_release_sha256,
                         code_addr=hex(target.code_addr), code_bytes=len(code), code_sha256=make_patch.digest(code),
                         symbols={name: hex(addr) for name, addr in symbols.items()},
-                        patches=make_patch._compute_patch_entries(target, symbols))
+                        patches=make_patch._compute_patch_entries(target, symbols, ep0=version == make_patch.PATCH_VERSION))
         folder = directory / target.name
         folder.mkdir(parents=True)
         (folder / 'manifest.json').write_text(json.dumps(manifest))
@@ -504,6 +845,7 @@ def test_prebuilt_cli_strict_all_targets(tmp_path, monkeypatch, fault):
     build_app.main()
     assert helper.is_file()
     assert make_patch.prebuilt_ready(res / 'flasher/prebuilt')
+    assert all(make_patch.prebuilt_ready(res / 'flasher/prebuilt', version=v) for v in make_patch.RELEASE_VERSIONS)
     assert (res / 'flasher/firmware/dual_hid.h').is_file()
     assert (res / 'flasher/firmware/hid_feature.h').is_file()
     assert (res / 'flasher/tools/dfu_ops.py').is_file()
@@ -513,6 +855,7 @@ def test_prebuilt_cli_strict_all_targets(tmp_path, monkeypatch, fault):
 @pytest.mark.parametrize('swap', [False, True])
 def test_macos_restore_without_backup_through_confirmation(tmp_path, monkeypatch, swap):
     from dataclasses import replace
+    monkeypatch.setattr(patch_screen, 'unique_screen_path', lambda: None)
 
     usb = USB(0)
     dev = device()
@@ -542,7 +885,7 @@ def test_macos_restore_without_backup_through_confirmation(tmp_path, monkeypatch
     monkeypatch.setattr(sys, 'platform', 'darwin')
     monkeypatch.setattr(patch_screen, 'DEFAULT_BACKUP_DIR', backup)
     monkeypatch.setattr(patch_screen, '_aula_hub_running', lambda: False)
-    monkeypatch.setattr(patch_screen, 'pause_service', lambda: (None, False))
+    monkeypatch.setattr(patch_screen, 'pause_service', lambda: (None, None, None))
     monkeypatch.setattr(patch_screen, 'find_dfu_device', lambda: (usb, dev))
     now = [0.]
     monkeypatch.setattr(patch_screen, 'time', SimpleNamespace(
@@ -556,6 +899,7 @@ def test_macos_restore_without_backup_through_confirmation(tmp_path, monkeypatch
         return True
     def probe():
         assert now[0] >= 20 and usb.calls.count('manifest') == 1
+        monkeypatch.setattr(patch_screen, 'find_dfu_device', lambda: (usb, None))
         return dict(model='fake', build='unit test', realtime=False)
 
     monkeypatch.setattr(patch_screen, 'confirm_before_write', confirm)

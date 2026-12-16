@@ -178,8 +178,11 @@ class WindowsTransport(Transport):
         _k32.ResetEvent(self._write_event)
         data = bytes([c.REPORT_ID]) + report
         _start_io(_k32.WriteFile(self._handle, data, _REPORT_LEN, None, ctypes.byref(ov)))
-        if _finish_io(self._handle, ov, _WRITE_TIMEOUT_MS) != _REPORT_LEN:
-            raise OSError("HID write failed")
+        count = _finish_io(self._handle, ov, _WRITE_TIMEOUT_MS)
+        if count is None:
+            raise TimeoutError(f"HID Output write timed out or was cancelled ({_WRITE_TIMEOUT_MS} ms)")
+        if count != _REPORT_LEN:
+            raise OSError(f"HID Output short write ({count}/{_REPORT_LEN} bytes)")
 
     def supports_dual_hid(self) -> bool:
         with self._feature_lock:

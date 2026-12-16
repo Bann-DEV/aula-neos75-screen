@@ -54,6 +54,7 @@ def offline_only(monkeypatch, tmp_path):
     for name in ('find_dfu_device', 'open_dfu_with_driver_help', 'probe_hid_screen', 'enter_dfu_via_hid'):
         monkeypatch.setattr(patch_screen, name, reject)
     monkeypatch.setattr(patch_screen.dfu_ops, 'windows_dfu_problem', lambda: None)
+    monkeypatch.setattr(patch_screen, 'unique_screen_path', lambda: None)
     # Independent fake keyboards must not share the desktop's lock or other xdist workers' markers.
     monkeypatch.setattr(patch_screen.dfu_ops, 'default_data_dir', lambda: tmp_path / 'profile')
     if sys.platform == 'win32':
@@ -710,7 +711,7 @@ def test_seamless_cdn_base_upgrade_for_old_stock_and_patched_users(tmp_path: Pat
     monkeypatch.setattr(patch_screen, 'DEFAULT_BACKUP_DIR', tmp_path / 'bak_gate')
     monkeypatch.setattr(patch_screen, 'ensure_aula_hub_closed', lambda: None)
     monkeypatch.setattr(patch_screen, 'ensure_toolchain_ready', lambda: None)
-    monkeypatch.setattr(patch_screen, 'pause_service', lambda: (None, False))
+    monkeypatch.setattr(patch_screen, 'pause_service', lambda: (None, None, None))
     monkeypatch.setattr(patch_screen, 'resume_service', lambda *_: None)
     monkeypatch.setattr(patch_screen, 'find_dfu_device', lambda: (None, None))
     monkeypatch.setattr(patch_screen.GuiBridge, '_read_loop', lambda self: None)
@@ -866,7 +867,7 @@ def cloud_stock(monkeypatch):
     struct.pack_into('<II', data, 0, 0x2000c548, 0x81bd)
     _populate_stock_slots(data, target)
     target = replace(target, sha256=hashlib.sha256(data).hexdigest())
-    monkeypatch.setattr(patch, 'TARGETS', (patch.TARGETS[0], target))
+    monkeypatch.setattr(patch, 'TARGETS', (patch.TARGETS[0], target, *patch.TARGETS[2:]))
     return target, bytes(data)
 
 
@@ -995,38 +996,75 @@ def run_firmware_job(tmp_path, monkeypatch):
     monkeypatch.setenv('NEOS75_HOME', str(lock.parent))
     monkeypatch.setattr(patch_screen, 'DEFAULT_BACKUP_DIR', backup)
     monkeypatch.setattr(patch_screen, 'ensure_aula_hub_closed', lambda: None)
-    monkeypatch.setattr(patch_screen, 'pause_service', lambda: (None, True))
     monkeypatch.setattr(patch_screen, 'ensure_toolchain_ready', lambda: None)
     dev = SimpleNamespace(iSerialNumber=1, serial_number='SN', bus=0, port_numbers=(1,), address=2)
     monkeypatch.setattr(patch_screen, 'find_dfu_device', lambda: (None, dev))
 
     def run(state='patched', *, args=('--restore',), existing=False, tamper=False, reply='confirm',
-            fail_once=False):
+            fail_once=False, trial_pending=False, reset_at=None, auto_boot=True, prior_runner='waiting',
+            display_error=False, device_app=None, device_boot=None, probe_build=None, probe_model='Neos75',
+            probe_realtime=None, on_open=None, on_confirm=None):
         if existing:
             patch_screen.ensure_verified_backup(backup, boot, stock, config, target, device_serial='SN')
-        device = device_snapshot(target, stock, state)
+        if state == 'current':
+            device = patch.build(stock, 'release', tmp_path / 'build')[0].ljust(patch.APP_SIZE, b'\xff')
+        else:
+            device = device_snapshot(target, stock, state)
         if state == 'unknown':
             device = b'x' + device[1:]
-        memory = bytearray(boot + device + config)
+        if device_app is not None:
+            device = device_app
+        memory = bytearray((device_boot if device_boot is not None else boot) + device + config)
+        if trial_pending:
+            off = dfu_flash.TRIAL_ROW_OFF
+            memory[off:off + dfu_flash.TRIAL_ROW_LEN] = dfu_flash.TRIAL_ROW_ACTIVE
+        initial_boot = bytes(memory[:patch.BASE])
         writes = []
         now = 0
         probes = []
         resumes = []
 
+        def live_hid():
+            return bool(state == 'hid' or (writes and now >= 20 and (reset_at is None or now < reset_at))
+                        or (state in ('current', 'baseline') and auto_boot and now >= 180))
+
+        monkeypatch.setattr(patch_screen, 'unique_screen_path', lambda: 'hid' if live_hid() else None)
+        monkeypatch.setattr(patch_screen, 'find_dfu_device', lambda: (None, None if live_hid() else dev))
+        monkeypatch.setattr(patch_screen.dfu_ops, 'record_reboot_silence', lambda seconds: None)
+
         def sleep(seconds):
             nonlocal now
-            assert lock.exists()
+            assert lock.exists() == (not resumes)
             now += seconds
 
         def probe():
-            assert lock.exists() and now >= 20
+            assert lock.exists() and live_hid()
             probes.append(now)
-            return dict(model='Neos75', build=target.build_string, realtime='--restore' not in args,
+            return dict(path='hid', model=probe_model, build=target.build_string if probe_build is None else probe_build,
+                        realtime='--restore' not in args if probe_realtime is None else probe_realtime,
                         flags=255, flags2=patch.RELEASE_FLAGS2, proto_version=2, patch_version=patch.PATCH_VERSION)
 
         def resume(client, was_running):
             assert was_running and not lock.exists()
             resumes.append(now)
+
+        def start(path, **kwargs):
+            assert path == '/api/runner/start' and not resumes
+            resume(None, True)
+
+        def status(path, **kwargs):
+            assert path == '/api/status' and not lock.exists()
+            if not resumes:
+                return {'device': {'state': 'idle'}, 'runner': {'state': 'stopped'}}
+            return {'device': {'state': 'connected', 'session_id': 'new', 'build': target.build_string,
+                               'capabilities': dict(proto_version=2, patch_version=6, flags=255, flags2=0x43f),
+                               'dual_hid': {'active': True},
+                               'display_trace': {'confirmed': 1, 'dual_confirmed': 1, 'first_ms': 810,
+                                                 'first_error': {'stage': 'commit'} if display_error else None}},
+                    'runner': {'state': 'running'}}
+
+        client = SimpleNamespace(get=status, post=start)
+        monkeypatch.setattr(patch_screen, 'pause_service', lambda: (client, prior_runner, 'old'))
 
         class MemorySession:
             def __init__(self, backend, device, plan=None, *, require_configured=False):
@@ -1061,12 +1099,21 @@ def run_firmware_job(tmp_path, monkeypatch):
             def write(self, line):
                 event = json.loads(line)
                 if event['type'] == 'prompt' and event['kind'] == 'confirm_write':
-                    directory = Path(event['details']['backup_dir'])
-                    # The permanent backup must already exist, including for first-time reconstruction.
-                    assert (directory / 'app_8000_7F000.bin').read_bytes() == stock
-                    if tamper:
-                        (directory / 'app_8000_7F000.bin').write_bytes(device)
+                    assert not writes
+                    if on_confirm is not None:
+                        on_confirm(event['details'])
+                    else:
+                        directory = Path(event['details']['backup_dir'])
+                        # The permanent backup must already exist, including for first-time reconstruction.
+                        assert (directory / 'app_8000_7F000.bin').read_bytes() == stock
+                        if tamper:
+                            (directory / 'app_8000_7F000.bin').write_bytes(device)
                 return super().write(line)
+
+        def open_memory(*, allow_ext_ui_read=False):
+            if on_open is not None:
+                on_open(allow_ext_ui_read)
+            return None, dev, MemorySession(None, dev)
 
         output = Output()
         monkeypatch.setattr(sys, 'stdout', output)
@@ -1074,15 +1121,26 @@ def run_firmware_job(tmp_path, monkeypatch):
         monkeypatch.setattr(patch_screen, 'time', SimpleNamespace(monotonic=lambda: now, sleep=sleep))
         monkeypatch.setattr(patch_screen, 'probe_hid_screen', probe)
         monkeypatch.setattr(patch_screen, 'resume_service', resume)
-        monkeypatch.setattr(patch_screen, 'open_dfu_with_driver_help', lambda: (None, dev, MemorySession(None, dev)))
+        monkeypatch.setattr(patch_screen, 'open_dfu_with_driver_help', open_memory)
         monkeypatch.setattr(dfu_flash, 'Session', MemorySession)
         rc = patch_screen.main(['--gui-json', *args])
         events = [json.loads(line) for line in output.getvalue().splitlines()]
-        assert resumes == [20 if writes else 0]
-        assert memory[:patch.BASE] == boot and memory[dfu_flash.LIMIT:] == config
+        # A read-only recovery can resume only after HID returns and passes both checks.
+        mode = events[-1].get('mode')
+        expected = {'restore': [20], 'patch': [85], 'already_latest': [265]}.get(mode, [])
+        if 'baseline' in args:
+            expected = []  # a baseline has no patched realtime display service to resume
+        elif display_error:
+            expected = [85]
+        assert resumes == (expected if prior_runner else [])
+        if writes:
+            assert now >= 20
+        if reset_at:
+            assert now >= reset_at + 20
+        assert memory[:patch.BASE] == initial_boot and memory[dfu_flash.LIMIT:] == config
         return SimpleNamespace(rc=rc, terminal=events[-1], events=events, prompts=[e for e in events if e['type'] == 'prompt'],
                                writes=writes, app=bytes(memory[patch.BASE:dfu_flash.LIMIT]), probes=probes,
-                               stock=stock, backup=backup)
+                               stock=stock, backup=backup, resumes=resumes)
     return run
 
 
@@ -1158,11 +1216,54 @@ def test_gui_restore_rollback_uses_identical_minimal_image(run_firmware_job):
 
 def test_gui_repatch_after_official_overwrite(run_firmware_job):
     r = run_firmware_job('stock_with_tail', args=())
-    assert r.rc == 0 and r.terminal['mode'] == 'patch' and r.probes == [20]
+    assert r.rc == 0 and r.terminal['mode'] == 'patch' and r.probes == [20, 85]
+    assert r.terminal['display_verified'] and r.terminal['display']['observed_s'] >= 10
     assert patch_screen.verify_backup_dir(r.backup, expected_serial='SN', require_manifest=True)[2] == r.stock
     image, = r.writes
     assert hashlib.sha256(image).hexdigest() == patch.TARGETS[0].approved_release_sha256
     assert patch.unpatch_to_stock(r.app) == (patch.TARGETS[0], r.stock, 'patched')
+
+
+@pytest.mark.parametrize('pending', [True, False])
+@pytest.mark.parametrize('runner', [None, 'waiting'])
+def test_dfu_current_release_waits_for_auto_boot_without_rewriting(run_firmware_job, pending, runner):
+    r = run_firmware_job('current', args=(), trial_pending=pending, prior_runner=runner)
+    assert r.rc == 0 and r.terminal['mode'] == 'already_latest'
+    assert r.terminal['trial_pending'] is pending and r.terminal['sectors'] == 0
+    assert not r.writes and r.probes == [200, 265] and not r.prompts
+    assert r.terminal['display_verified'] is bool(runner)
+
+
+def test_dfu_current_release_timeout_stays_read_only(run_firmware_job):
+    r = run_firmware_job('current', args=(), auto_boot=False)
+    assert r.rc == 1 and r.terminal['code'] == 'DISPLAY_UNVERIFIED'
+    assert not r.writes and not r.probes and not r.prompts and not r.resumes
+
+
+def test_verified_patch_does_not_start_a_stopped_runner(run_firmware_job):
+    r = run_firmware_job('stock', args=(), prior_runner=None)
+    assert r.rc == 0 and not r.resumes and r.probes == [20, 85]
+    assert not r.terminal['display_verified'] and '尚未验证' in r.terminal['summary']
+
+
+def test_display_error_after_verified_write_never_retries_or_rolls_back(run_firmware_job):
+    r = run_firmware_job('stock', args=(), display_error=True)
+    assert r.rc == 1 and r.terminal['code'] == 'DISPLAY_UNVERIFIED'
+    assert len(r.writes) == 1 and r.resumes == [85]
+    assert not any(e['type'] == 'done' for e in r.events)
+
+
+def test_gui_trial_reset_after_first_hello_is_not_success_or_rollback(run_firmware_job):
+    r = run_firmware_job('stock', args=(), reset_at=45)
+    assert r.rc == 1 and r.terminal['type'] == 'error' and 'DFU' in r.terminal['message']
+    assert len(r.writes) == 1 and r.probes == [20] and not r.resumes
+    assert not any(e['type'] == 'done' for e in r.events)
+
+
+def test_gui_missing_first_hello_does_not_restart_waiting_runner(run_firmware_job):
+    r = run_firmware_job('stock', args=(), reset_at=5)
+    assert r.rc == 1 and 'DFU' in r.terminal['message']
+    assert len(r.writes) == 1 and not r.probes and not r.resumes
 
 
 @pytest.mark.parametrize('fail_once', [False, True])
@@ -1182,7 +1283,7 @@ def test_gui_upgrade_before_ep0_without_backup(run_firmware_job, monkeypatch, fa
         assert result.app == stock and not result.probes
     else:
         assert result.rc == 0 and result.terminal['info']['patch_version'] == 6
-        assert result.terminal['info']['flags2'] == 0x43F and result.probes == [20]
+        assert result.terminal['info']['flags2'] == 0x43F and result.probes == [20, 85]
         assert patch.digest(result.writes[0]) == target.approved_release_sha256
         assert patch.unpatch_to_stock(result.app)[1] == stock
 
@@ -1229,6 +1330,8 @@ for (const opts of [{}, { restoreSource: 'auto', backupDir: '  ' }, { restoreSou
   if (opts.backupDir?.trim()) expected.push('--backup', path.resolve(opts.backupDir));
   assert.deepEqual(argv.slice(2), expected);
   proc.emit('exit', 0);
+  assert.equal(start(opts).ok, false); // Final stdout and service cleanup may still be pending.
+  proc.emit('close', 0);
 }
 """
     subprocess.run(['node', '-e', script], cwd=REPO, check=True)
@@ -1485,7 +1588,7 @@ def test_gui_patch_uses_prebuilt_without_downloading_toolchain(run_firmware_job,
     monkeypatch.setattr(patch, 'build', lambda *a, **kw: pytest.fail('prebuilt patch must not compile with gcc'))
 
     r = run_firmware_job('stock', args=())
-    assert r.rc == 0 and r.terminal['mode'] == 'patch' and r.probes == [20]
+    assert r.rc == 0 and r.terminal['mode'] == 'patch' and r.probes == [20, 85]
     assert r.prompts[0]['details']['patch_version'] == 6 and r.prompts[0]['details']['flags2'] == 0x43F
     assert r.terminal['info']['flags2'] == 0x43F and '无需发送图像' in r.terminal['summary']
     image, = r.writes
@@ -1592,7 +1695,7 @@ def test_patch_version_upgrade_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(patch_screen, 'DEFAULT_BACKUP_DIR', tmp_path / 'bak')
     monkeypatch.setattr(patch_screen, 'ensure_aula_hub_closed', lambda: None)
     monkeypatch.setattr(patch_screen, 'ensure_toolchain_ready', lambda: None)
-    monkeypatch.setattr(patch_screen, 'pause_service', lambda: (None, False))
+    monkeypatch.setattr(patch_screen, 'pause_service', lambda: (None, None, None))
     monkeypatch.setattr(patch_screen, 'resume_service', lambda *_: None)
     monkeypatch.setattr(patch_screen, 'find_dfu_device', lambda: (None, None))
     monkeypatch.setattr(patch_screen.GuiBridge, '_read_loop', lambda self: None)
@@ -1697,7 +1800,7 @@ def test_backup_free_registered_patch_upgrade_and_corrupted_rejection(tmp_path: 
     monkeypatch.setattr(patch_screen, 'probe_hid_screen', lambda: dict(
         model='Neos75', build='V1.0.3', realtime=True, flags=255, flags2=0x43F, proto_version=2, patch_version=5,
     ))
-    with pytest.raises(RuntimeError, match='patch_version >= 6'):
+    with pytest.raises(RuntimeError, match='验收未通过.*V6 正式版'):
         patch_screen.wait_and_verify_boot(0.0, True, fresh_bak)
     monkeypatch.setattr(patch_screen, 'probe_hid_screen', lambda: dict(
         model='Neos75', build='V1.0.3', realtime=True, flags=255, flags2=0x43F, proto_version=2, patch_version=6,
@@ -2038,7 +2141,7 @@ def test_restore_blocks_cross_version_downgrade_and_preserves_intact_custom_stoc
 
     monkeypatch.setattr(patch_screen, 'DEFAULT_BACKUP_DIR', old_bak)
     monkeypatch.setattr(patch_screen, 'ensure_aula_hub_closed', lambda: None)
-    monkeypatch.setattr(patch_screen, 'pause_service', lambda: (None, False))
+    monkeypatch.setattr(patch_screen, 'pause_service', lambda: (None, None, None))
     monkeypatch.setattr(patch_screen, 'resume_service', lambda *_: None)
     monkeypatch.setattr(patch_screen, 'find_dfu_device', lambda: (None, dev))
     monkeypatch.setattr(patch_screen, 'open_dfu_with_driver_help', lambda: (None, dev, RoSession()))

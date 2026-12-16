@@ -85,6 +85,17 @@ def _capture(page: cdp.Page | render.ElectronBridgePage) -> tuple[bytes, Image.I
     return page.screenshot(), None
 
 
+def _frame_error(exc: Exception) -> str:
+    """Show which part failed first, even when a fallback write also failed."""
+    stage = getattr(exc, "dual_hid_stage", None) or getattr(exc, "frame_stage", None)
+    detail = f"{stage}: {exc}" if stage else str(exc)
+    first = exc.__cause__
+    original_stage = getattr(first, "dual_hid_stage", None)
+    if original_stage:
+        return f"{original_stage}: {first} → {detail}"
+    return detail
+
+
 @dataclass(frozen=True)
 class _PreviewPolicy:
     """Inputs that invalidate a cached page early. Live delivery is independent."""
@@ -314,10 +325,12 @@ class _Sender(threading.Thread):
                             if not write.cancelled and epoch_ok and gen_ok and hasattr(r, "_cache_jpeg"):
                                 r._cache_jpeg.pop(cache_page, None)
                             write.confirmed = False
-                            r.log(f"page cache {library.page_label(cache_page)}: {exc}")
+                            r.log(f"page cache {library.page_label(cache_page)}: {_frame_error(exc)}")
                             continue
                 self.failures = 0
-            except DeviceLost:
+            except DeviceLost as exc:
+                if getattr(exc, "frame_stage", None) or getattr(exc, "dual_hid_stage", None):
+                    r.log(f"screen transfer interrupted: {_frame_error(exc)}")
                 r._wake.set()   # the render loop sees `screen.lost` and ends the run
                 return
             except (Neos75Error, ValueError, OSError) as exc:
@@ -326,7 +339,7 @@ class _Sender(threading.Thread):
                     pacing.back_off()
                 self.failures += 1
                 self.shown = None
-                r.log(f"send failed ({self.failures}): {exc}")
+                r.log(f"send failed ({self.failures}): {_frame_error(exc)}")
                 time.sleep(min(2.0, 0.1 * self.failures))
 
 

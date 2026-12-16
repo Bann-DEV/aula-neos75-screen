@@ -5,6 +5,8 @@
 
 V6 的 dev、release 和桌面端离线补丁均默认支持[双通道 HID 实时显示](../docs/USB_HID.md)。正常刷写请省略 `--dual-hid`，该选项只用于复现 V5 实验版。普通 V5 和早期 `--ep0-*` 测速版仍通过 BA 显示。
 
+历史正式版按 [版本与底包对应表](../docs/USB_HID.md#手动选择补丁版本) 生成。[`make_patch.py`](make_patch.py) 的 `RELEASES` 记录各版本的能力及允许的镜像摘要。`build_all_releases` 为每个已适配的底包生成离线补丁。[`runtime_legacy.c`](runtime_legacy.c) 保留了项目在 `v1.8.1` 的 V3l 和 `v1.10.1` 的 V4 源码差异，编译时按版本选择。V5 和 V6 使用 [`runtime.c`](runtime.c)。修改后请运行 [跨版本测试](tests/test_release_versions.py)，核对历史镜像、回读、还原及启动应答。
+
 在仓库根目录使用 PowerShell：
 
 ```powershell

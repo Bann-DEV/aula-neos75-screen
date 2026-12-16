@@ -431,7 +431,7 @@ def test_ep0_ownership_and_recovery(monkeypatch, busy):
     ops = SimpleNamespace(FlashMutex=mutex, require_hid_ready=lambda: log.append("ready"),
                           aula_hub_running=lambda: False, device_directories=lambda: [0, 1],
                           running_service_status=lambda i: status if i else None)
-    patch = SimpleNamespace(pause_service=lambda: (log.append("pause"), True),
+    patch = SimpleNamespace(pause_service=lambda: (log.append("pause"), "running", "old-session"),
                             resume_service=lambda _, resume: log.append("resume") if resume else None)
     monkeypatch.setitem(sys.modules, "dfu_ops", ops)
     monkeypatch.setitem(sys.modules, "patch_screen", patch)

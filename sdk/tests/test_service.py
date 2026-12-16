@@ -484,6 +484,99 @@ def test_a_screen_that_appears_again_is_opened_after_its_boot(home: Path, monkey
         engine.close()
 
 
+@pytest.mark.parametrize("version, feature, losses, expected, unstable", [
+    # Each loss is (connected seconds, seconds until the next enumeration).
+    # Expected opens are (monotonic seconds, dual active, BA ACK window).
+    (6, True, [(1, 180), (2, 0)], [(0, True, 3), (266, True, 3)], True),
+    (6, False, [(1, 0), (2, 0)], [(0, False, 3), (24, False, 3)], True),
+    (6, True, [(1, 0), (12, 0), (1, 0)], [(0, True, 3), (24, True, 3), (59, True, 3), (83, True, 3)], False),
+    (4, False, [(1, 0), (1, 0)], [(0, False, 2), (24, False, 2), (48, False, 2)], False),
+])
+def test_early_disconnect_guard(home, monkeypatch, version, feature, losses, expected, unstable):
+    """No channel change on reconnect, even after a DFU timeout."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from neos75screen import transport
+    from neos75screen.errors import DeviceLost
+    from neos75screen.screen import Screen
+
+    engine = Engine(Settings(run_on_start=False), fake=True, config=home / "pages.json", log_stdout=False)
+    now = present_at = 0.0
+    opened = []
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+        return False
+
+    def open_screen():
+        fake = engine._fake_module.FakeScreen(profile="v6" if version == 6 else "v2-knob", host_pages=True)
+        fake.profile = replace(fake.profile, patch_version=version)
+        wire = transport.MockTransport(fake)
+        wire.supports_dual_hid = lambda: feature
+        return Screen.open(wire)
+
+    def run(runner, seconds):
+        nonlocal present_at
+        screen = runner.screen
+        opened.append((now, screen.dual_hid_active, screen.ack_window))
+        if len(opened) > len(losses):
+            raise engine_module._Stop
+        uptime, missing = losses[len(opened) - 1]
+        advance(uptime)
+        present_at = now + missing
+        raise DeviceLost(OSError(1167, "device disconnected"))
+
+    monkeypatch.setattr(engine_module, "time", SimpleNamespace(monotonic=lambda: now, time=time.time))
+    monkeypatch.setattr(engine._interrupt, "wait", advance)
+    monkeypatch.setattr(transport, "screen_present", lambda: now >= present_at)
+    monkeypatch.setattr(engine, "_open_screen", open_screen)
+    monkeypatch.setattr(engine.knobs, "screen_session", lambda: None)
+    monkeypatch.setattr(engine_module.ServiceRunner, "run", run)
+    monkeypatch.setattr(engine, "fake", False)  # exercise boot delays with only the fake transports above
+    try:
+        engine.start()
+        wait_for(lambda: engine.runner_state in ("error", "stopped"), timeout=5)
+        assert opened == expected
+        if unstable:
+            state = engine.status()["runner"]
+            assert state["state"] == "error" and state["error_code"] == "SCREEN_UNSTABLE"
+            assert state["error"] == "屏幕启动后反复断开，已暂停自动重连。请保持供电，待屏幕稳定后再手动开始显示。"
+            assert not engine._want_run and engine._screen is None and engine._runner is None
+            assert any("双通道完成帧" in item["message"] for item in engine.log_lines)
+            restart = now
+            engine.start()
+            wait_for(lambda: engine.runner_state == "stopped", timeout=5)
+            assert opened[-1] == (restart + 20, feature, 3)
+            history = [json.loads(line) for line in (home / "screen-history.jsonl").read_text().splitlines()]
+            connections = [item["session_id"] for item in history if item["event"] == "connected"]
+            assert len(set(connections)) == len(opened)
+            assert sum(item["event"] == "lost" for item in history) == 2
+            assert engine.status()["device"]["last_display_trace"]["confirmed"] == 0
+        else:
+            assert engine.runner_state == "stopped" and not engine.runner_error_code
+    finally:
+        engine.close()
+
+
+def test_protected_boot_requires_continuous_presence_and_allows_stop(home, monkeypatch):
+    from neos75screen import transport
+    from neos75screen.errors import DeviceNotFound
+
+    engine = Engine(Settings(run_on_start=False), fake=True, config=home / "pages.json", log_stdout=False)
+    monkeypatch.setattr(transport, "screen_present", lambda: False)
+    monkeypatch.setattr(engine_module, "RETRY_S", 0.01)
+    try:
+        engine._early_loss_at = time.monotonic() - 180
+        with pytest.raises(DeviceNotFound):
+            engine._wait_for_screen_boot()
+        assert engine.runner_error_code == "SCREEN_BOOTING" and "85 秒" in engine.runner_error
+        engine._interrupt.set()
+        assert not engine._wait_for_screen_boot()
+    finally:
+        engine.close()
+
+
 @browser
 @pytest.mark.parametrize("entry", ["neos_cassette", "retro_player"])
 def test_idle_cassette_is_pixel_stable_offline(entry: str) -> None:

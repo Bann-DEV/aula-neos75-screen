@@ -16,6 +16,7 @@ import os
 import queue
 import sys
 import threading
+import uuid
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -33,6 +34,10 @@ from .paths import Settings, cache_dir, data_dir, pages_file, remaining_reboot_s
 
 RETRY_S = 3.0
 APPEAR_WAIT_S = 20.0  # a re-enumerated MCU may still be in its stock boot animation
+EARLY_LOSS_S = 10.0
+LONG_ABSENCE_S = 60.0
+TRIAL_BOOT_WAIT_S = 85.0  # allow for the boot animation and the release firmware's trial period
+UNSTABLE_HINT = "屏幕启动后反复断开，已暂停自动重连。请保持供电，待屏幕稳定后再手动开始显示。"
 TICK_S = 1.0
 LOG_LINES = 300
 
@@ -234,6 +239,11 @@ class Engine:
         self._upload_lock = threading.Lock()
         self._uploading = False
         self._want_run = False
+        self._early_loss_at: float | None = None  # pending retry, including a manual restart
+        self._last_display_trace: dict | None = None
+        self._history_lock = threading.Lock()
+        self._trace_id: str | None = None
+        self._trace_seen = (False, False)
         self._interrupt = threading.Event()   # set by stop(): ends the waits between connection attempts
         self._thread: threading.Thread | None = None
         self._runner: ServiceRunner | None = None
@@ -359,6 +369,41 @@ class Engine:
         if self._log_stdout:
             print(time.strftime("%H:%M:%S"), message, flush=True)
         self.bus.publish("log", {"message": str(message)})
+
+    def _record_display(self, event: str, screen=None, **fields) -> None:  # noqa: ANN001, ANN003
+        """Keep only session milestones. Never include raw HID payloads, pages or exception text."""
+        trace = screen.display_trace() if screen is not None and hasattr(screen, "display_trace") else None
+        with self._history_lock:
+            if event == "sample":
+                if not trace or screen is not self._screen or self._trace_id is None:
+                    return
+                seen = bool(trace.get("confirmed")), bool(trace.get("first_error"))
+                if not any(seen) or self._trace_seen == seen:
+                    return
+                self._trace_seen = seen
+                event = "transfer_error" if seen[1] else "first_frame"
+            if event == "connected":
+                self._trace_id = uuid.uuid4().hex[:16]
+                self._trace_seen = (False, False)
+            entry = dict(at_ms=int(time.time() * 1000), event=event, session_id=self._trace_id, **fields)
+            if trace:
+                entry["trace"] = trace
+            if event in ("lost", "closed"):
+                if trace:
+                    self._last_display_trace = trace
+                self._trace_id = None
+            # Logging must not block release of the HID handle when storage is unavailable.
+            history = self.config.parent / "screen-history.jsonl"
+            try:
+                if history.is_file() and history.stat().st_size > 128 * 1024:
+                    rows = history.read_bytes().splitlines()[-96:]
+                    tmp = history.with_suffix(".tmp")
+                    tmp.write_bytes(b"\n".join(rows) + b"\n")
+                    tmp.replace(history)
+                with history.open("a", encoding="utf-8", newline="\n") as file:
+                    file.write(json.dumps(entry, separators=(",", ":")) + "\n")
+            except OSError:
+                pass
 
     # --- selection -----------------------------------------------------------------------------------
 
@@ -617,14 +662,42 @@ class Engine:
             pass
         return info
 
+    def _wait_for_screen_boot(self) -> bool:
+        from ..errors import DeviceNotFound
+        from ..transport import screen_present
+
+        # A long absence after a startup loss can include a DFU timeout. Give
+        # the newly enumerated screen a quiet trial window before opening HID.
+        delay = APPEAR_WAIT_S
+        if self._early_loss_at is not None and time.monotonic() - self._early_loss_at >= LONG_ABSENCE_S:
+            delay = max(delay, TRIAL_BOOT_WAIT_S)
+        self._record_display("enumerated", wait_s=int(delay))
+        self.log(f"screen found, connecting in {delay:.0f} s")
+        self._set_device("connecting")
+        reason = "等待启动稳定" if delay > APPEAR_WAIT_S else "等待开机动画完成"
+        self._set_runner("waiting", f"检测到屏幕，{reason}（约 {delay:.0f} 秒）…", "SCREEN_BOOTING")
+        if self._early_loss_at is None:
+            return not self._interrupt.wait(delay)
+        deadline = time.monotonic() + delay
+        while (remaining := deadline - time.monotonic()) > 0:
+            if self._interrupt.wait(min(RETRY_S, remaining)):
+                return False
+            if not screen_present():  # enumeration only; a new appearance starts a full wait
+                raise DeviceNotFound("screen disappeared during startup")
+        return True
+
     def _run_loop(self, recovering: bool = False) -> None:
         from ..errors import DeviceLost, DeviceNotFound, StockFirmware
         from ..transport import screen_present
+        recovering = recovering or self._early_loss_at is not None
+        previous_early_loss = False
+        unstable = False
         waited_for_boot = False
         last_logged_error: tuple[str, str] | None = None
         while self._want_run:
             screen = None
             connected = False
+            dual_connected_at = None
             try:
                 if self.device_state == "idle":
                     self._set_device("connecting")
@@ -633,11 +706,7 @@ class Engine:
                         waited_for_boot = False
                         raise DeviceNotFound("screen not enumerated")
                     if not waited_for_boot:
-                        self.log(f"screen found, connecting in {APPEAR_WAIT_S:.0f} s")
-                        self._set_device("connecting")
-                        self._set_runner("waiting", f"检测到屏幕，等待开机动画完成（约 {APPEAR_WAIT_S:.0f} 秒）…",
-                                         "SCREEN_BOOTING")
-                        if self._interrupt.wait(APPEAR_WAIT_S):
+                        if not self._wait_for_screen_boot():
                             break
                         waited_for_boot = True
                 try:
@@ -654,6 +723,10 @@ class Engine:
                         raise DeviceNotFound("screen handshake not ready")
                     raise StockFirmware("stock firmware: realtime display unavailable")
                 caps = getattr(screen, "capabilities", None)
+                dual_capable = getattr(caps, "dual_hid", False)
+                if not dual_capable:
+                    previous_early_loss = False
+                self._early_loss_at = None
                 if getattr(caps, "live_backlight", False) and getattr(caps, "hw_diag", False):
                     try:
                         d = screen.diag()
@@ -666,9 +739,18 @@ class Engine:
                         pass
                 recovering = waited_for_boot = False
                 connected = True
+                if dual_capable:
+                    dual_connected_at = time.monotonic()
                 last_logged_error = None
+                self._record_display("connected", screen, build=self.device_info.get("build"),
+                                     version=getattr(caps, "patch_version", None),
+                                     flags2=getattr(caps, "flags2", None),
+                                     dual_active=bool(getattr(screen, "dual_hid_active", False)))
                 self._set_device("connected")
                 self.log(f"screen connected ({'fake' if self.fake else self.device_info.get('model', 'device')})")
+                if dual_capable:
+                    self.log(f"屏幕构建 {self.device_info.get('build') or '未知'}，补丁 V{caps.patch_version}，"
+                             f"双通道启用={getattr(screen, 'dual_hid_active', False)}")
                 screen.on_page(self._on_page)
                 screen.on_visibility(self._on_visibility)
                 screen.on_knob(self._on_knob)
@@ -703,11 +785,30 @@ class Engine:
             except _Stop:
                 break
             except DeviceLost as exc:
+                if not self._want_run:
+                    break
                 recovering, waited_for_boot = True, False
                 last_logged_error = None
                 self.device_info = {}
+                self._record_display("lost", screen, winerror=getattr(exc.cause, "winerror", None),
+                                     kind=type(exc.cause).__name__)
                 self.log(f"screen disconnected: {exc.cause}")
                 self._set_device("absent", str(exc), "DEVICE_LOST")
+                if dual_connected_at is not None:
+                    now = time.monotonic()
+                    elapsed = now - dual_connected_at
+                    if elapsed < EARLY_LOSS_S:
+                        self._early_loss_at = now
+                        self.log(f"屏幕连接 {elapsed:.2f} 秒后断开，补丁 V{getattr(caps, 'patch_version', '?')}，"
+                                 f"双通道启用={getattr(screen, 'dual_hid_active', False)}，"
+                                 f"双通道完成帧={getattr(screen, 'dual_hid_frames', 0)}，"
+                                 f"双通道错误={getattr(screen, 'dual_hid_error', None) or '无'}")
+                        if previous_early_loss:
+                            unstable = True
+                            self.log(UNSTABLE_HINT)
+                            break
+                        self.log("等待屏幕重新启动，下一次连接按固件声明的通道重新验证。")
+                    previous_early_loss = elapsed < EARLY_LOSS_S
                 self._set_runner("waiting", "键盘屏幕已断开", "DEVICE_LOST")
             except DeviceNotFound as exc:
                 recovering = True
@@ -719,6 +820,8 @@ class Engine:
                 self._set_device("connecting" if booting else "absent", str(exc), code)
                 self._set_runner("waiting", msg, code)
             except StockFirmware:
+                self._early_loss_at = None
+                previous_early_loss = False
                 recovering = waited_for_boot = False
                 self._set_device("connected")
                 err_key = ("STOCK_FIRMWARE", str(self.device_info.get("build", "")))
@@ -729,6 +832,8 @@ class Engine:
                 self._set_runner("waiting" if self._want_run else "error",
                                  "当前为原厂固件，尚未解锁实时显示", "STOCK_FIRMWARE")
             except Exception as exc:  # noqa: BLE001 - reported, then retried
+                if connected:
+                    previous_early_loss = False  # an unrelated page/runner failure broke the sequence
                 code, is_device_fault = _classify_runner_error(exc, connected=connected)
                 err_key = (code, str(exc))
                 if last_logged_error != err_key:
@@ -747,6 +852,8 @@ class Engine:
                 self.capabilities.on_media_track(None)
                 self.visible, self.host_page = None, None
                 self.backlight = None
+                if screen is not None and self._trace_id is not None:
+                    self._record_display("closed", screen)
                 self._screen = None
                 self.run_started = None
                 if screen is not None:
@@ -762,6 +869,13 @@ class Engine:
                 self._interrupt.wait(RETRY_S)
         self.visible, self.host_page = None, None
         self._set_device("idle")
+        if unstable:
+            with self._lock:
+                if self._want_run:
+                    self._want_run = False
+                    self._thread = None
+                    self._set_runner("error", UNSTABLE_HINT, "SCREEN_UNSTABLE")
+                    return
         self._set_runner("stopped")
 
     # --- screen events (dispatcher thread: keep short) -----------------------------------------------
@@ -1419,6 +1533,9 @@ class Engine:
                         "uptime": round(time.time() - self.started_at), "clients": self.bus.subscribers},
             "device": {"state": self.device_state, "error": self.device_error, "error_code": self.device_error_code,
                        "fake": self.fake, **self.device_info,
+                       "session_id": self._trace_id,
+                       "display_trace": screen.display_trace() if screen is not None and hasattr(screen, "display_trace") else None,
+                       "last_display_trace": self._last_display_trace,
                        **({"dual_hid": {"active": screen.dual_hid_active, "frames": screen.dual_hid_frames,
                                         "error": screen.dual_hid_error}}
                           if screen is not None and hasattr(screen, "dual_hid_active") else {}),
@@ -1449,6 +1566,7 @@ class Engine:
         """Once a second: keyboard changes, selection file edited by someone else, and a frame-rate tick."""
         while not self._closed.wait(TICK_S):
             try:
+                self._record_display("sample", self._screen)
                 self.feeds.expire_due()
                 keyboard = self._keyboard()
                 if keyboard != self.keyboard:

@@ -107,6 +107,7 @@ FLASHER_PACKAGES = ("pyusb==1.3.1", "libusb-package==1.0.30.0", "importlib_resou
 FLASHER_FILES = (
     ("firmware/make_patch.py", "flasher/firmware/make_patch.py"),
     ("firmware/runtime.c", "flasher/firmware/runtime.c"),
+    ("firmware/runtime_legacy.c", "flasher/firmware/runtime_legacy.c"),
     ("firmware/runtime.ld", "flasher/firmware/runtime.ld"),
     ("firmware/hid_feature.h", "flasher/firmware/hid_feature.h"),
     ("firmware/dual_hid.h", "flasher/firmware/dual_hid.h"),
@@ -633,12 +634,14 @@ def _download_verified(url: str, dest: Path, expected_sha256: str) -> None:
 
 def load_prebuilt_bundle(directory: Path) -> dict:
     bundle = {}
-    for target in make_patch.TARGETS:
-        loaded = make_patch.load_prebuilt(target, directory)
-        if loaded is None:
-            raise ValueError(f"预编译补丁缺少 {target.name}/manifest.json：{directory}")
-        code, _, manifest = loaded
-        bundle[target.name] = (code, manifest)
+    for version in make_patch.RELEASE_VERSIONS:
+        for target in make_patch.release_targets(version):
+            name = (make_patch.prebuilt_subdir(version) / target.name).as_posix()
+            loaded = make_patch.load_prebuilt(target, directory, version=version)
+            if loaded is None:
+                raise ValueError(f"预编译补丁缺少 {name}/manifest.json：{directory}")
+            code, _, manifest = loaded
+            bundle[name] = (code, manifest)
     return bundle
 
 
@@ -669,7 +672,7 @@ def flasher_bundle(prebuilt=None, *, stage_only=False, arch: str = "x64", res_di
                 step(f"开发暂存跳过预编译补丁。{hint}")
                 return
             sys.exit(hint)
-        make_patch.build_prebuilt_bundle(dest)
+        make_patch.build_all_releases(dest)
     if MAC:
         return
 
@@ -1626,7 +1629,7 @@ def _prepare_shared_inputs(
             raise RuntimeError(f"{exc}。请传入 --prebuilt-dir DIR，或安装 Arm GNU 14.3.Rel1。") from exc
         if prebuilt_cache.exists():
             shutil.rmtree(prebuilt_cache)
-        make_patch.build_prebuilt_bundle(prebuilt_cache)
+        make_patch.build_all_releases(prebuilt_cache)
         return load_prebuilt_bundle(prebuilt_cache)
 
     def _prep_media_remote() -> Path | None:

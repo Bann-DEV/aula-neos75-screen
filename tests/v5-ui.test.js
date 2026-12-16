@@ -174,6 +174,6 @@ test("renderScreenBrightness and renderScreenDetails adapt cleanly across V5 run
   assert.match(els["#f-transport"].textContent, /^V6 直驱双缓冲 · 双通道 HID/);
   S.status.device.dual_hid.active = false;
   ctx.renderScreenDetails();
-  assert.match(els["#f-transport"].textContent, /^V6 直驱双缓冲 · 单通道 HID/);
+  assert.match(els["#f-transport"].textContent, /^V6 直驱双缓冲 · 常规 HID/);
   assert.doesNotMatch(els["#f-transport"].textContent, /双通道 HID/);
 });

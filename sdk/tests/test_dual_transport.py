@@ -305,6 +305,19 @@ def test_windows_caps_require_exact_collection_and_report_lengths(monkeypatch):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Win32 overlapped ctypes structures")
+@pytest.mark.parametrize(("written", "message"), [(None, "timed out"), (0, "0/65 bytes"), (64, "64/65 bytes")])
+def test_windows_output_distinguishes_short_write_and_timeout(monkeypatch, written, message):
+    from neos75screen import _win32 as w
+
+    monkeypatch.setattr(w, "_k32", Mock())
+    monkeypatch.setattr(w, "_finish_io", Mock(return_value=written))
+    t = w.WindowsTransport.__new__(w.WindowsTransport)
+    t._handle, t._write_event = 11, 33
+    with pytest.raises(OSError, match=message):
+        t._write_report(_plan()[0])
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Win32 overlapped ctypes structures")
 def test_windows_feature_uses_own_event_and_cancels_only_its_overlapped(monkeypatch):
     from neos75screen import _win32 as w
 

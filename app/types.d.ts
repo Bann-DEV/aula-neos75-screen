@@ -136,7 +136,11 @@ interface FlasherProgress {
   detail: string;
 }
 
+type FirmwareRestoreSource = "auto" | "backup" | "unpatch" | "baseline";
+
 interface FlasherPromptDetails {
+  flags?: number;
+  flags2?: number;
   error?: string;
   usb_id?: string;
   device_name?: string;
@@ -148,10 +152,12 @@ interface FlasherPromptDetails {
   source_kind?: string;
   device_build_string?: string;
   patch_version?: number;
+  restore_source?: string;
   restore_source_label?: string;
   device_state?: string;
-  backup_dir?: string;
-  range?: string;
+  backup_dir?: string | null;
+  snapshot_dir?: string;
+  range?: string | null;
   sectors?: number;
   stock_sha256?: string;
   sha256?: string;
@@ -170,7 +176,16 @@ interface FlasherPrompt {
 interface FlasherEvent {
   type: "started" | "step" | "progress" | "prompt" | "log" | "done" | "error" | string;
   code?: string | null;
-  mode?: "patch" | "restore" | "already_latest" | "already_stock" | "cancelled" | string;
+  mode?: "patch" | "restore" | "verify" | "already_latest" | "already_stock" | "cancelled" | string;
+  targetVersion?: number;
+  restoreSource?: FirmwareRestoreSource;
+  restore_source?: string;
+  baseline_verified?: boolean;
+  target?: string;
+  build_string?: string;
+  force?: boolean;
+  display_verified?: boolean;
+  display?: { session_id?: string | null; confirmed?: number; dual_confirmed?: number; first_ms?: number | null; dual_active?: boolean; observed_s?: number };
   step?: number;
   total?: number;
   title?: string;
@@ -185,6 +200,7 @@ interface FlasherEvent {
   text?: string;
   summary?: string;
   backup_dir?: string | null;
+  snapshot_dir?: string;
   restore_source_label?: string;
   sectors?: number;
   range?: string | null;
@@ -195,7 +211,10 @@ interface FlasherEvent {
 interface FlasherState {
   active: boolean;
   writing: boolean;
-  mode: "patch" | "restore" | null;
+  mode: "patch" | "restore" | "verify" | null;
+  targetVersion?: number;
+  restoreSource?: FirmwareRestoreSource;
+  force?: boolean;
   step: number;
   total: number;
   title: string;
@@ -237,10 +256,13 @@ interface FirmwareUpgradeTargetInfo {
 interface FirmwareProbe {
   supported: boolean;
   supports_backup_free_restore?: boolean;
+  supports_baseline_restore?: boolean;
+  baseline_targets?: Array<{ name: string; build_string: string; stock_shas: string[] }>;
   supports_cloud_fallback?: boolean;
   latest_patch_version?: number;
   latest_flags?: number;
   latest_flags2?: number;
+  release_catalog?: Array<{ version: number; flags: number; flags2: number; builds: string[] }>;
   upgrade_target?: FirmwareUpgradeTargetInfo | null;
   fake?: boolean;
   platform?: string;
@@ -265,9 +287,11 @@ interface FirmwareProbe {
 }
 
 interface FirmwareStartOptions {
-  mode: "patch" | "restore";
+  mode: "patch" | "restore" | "verify";
+  targetVersion?: 3 | 4 | 5 | 6;
   force?: boolean;
-  restoreSource?: "auto" | "backup" | "unpatch";
+  expectDfu?: boolean;
+  restoreSource?: FirmwareRestoreSource;
   backupDir?: string;
 }
 
@@ -340,6 +364,7 @@ interface NeosBridge {
   onUpdateProgress: (cb: (prog: UpdateProgress) => void) => void;
   onOpenUpdateView: (cb: () => void) => void;
   firmwareStatus: () => Promise<FirmwareProbe>;
+  exportFirmwareTrace: () => Promise<ActionResult & { canceled?: boolean }>;
   firmwareStart: (opts: FirmwareStartOptions) => Promise<ActionResult>;
   firmwareReply: (id: string, action: string) => Promise<ActionResult>;
   firmwareCancel: () => Promise<ActionResult>;

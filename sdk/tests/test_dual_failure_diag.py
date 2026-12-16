@@ -8,6 +8,7 @@ from conftest import gradient
 from fake_device import FakeScreen
 from neos75screen import Screen, Timeouts, constants as c, protocol as p
 from neos75screen.errors import ProtocolError
+from neos75screen.live.runner import _frame_error
 from neos75screen.transport import MockTransport
 
 
@@ -58,6 +59,8 @@ class _FaultTransport(MockTransport):
                 return
             raise self.ba_error
         sub = report[5] if report[0] == c.A5 else None
+        if sub == c.RT_ENTER:
+            self._fail("enter")
         if sub == c.RT_DUAL_START:
             self._fail("start")
             if self.fault == "reject":
@@ -100,6 +103,7 @@ def test_first_write_survives_abort_ba_and_leave_errors(caplog, fault, stage, fa
     if fail_leave:
         assert t.leave_error.__context__ is t.ba_error
     assert t.ba_error.__cause__ is t.first
+    assert _frame_error(t.ba_error) == f"{stage}: {t.first} → BA: {t.ba_error}"
     assert t.first.dual_hid_stage == stage and t.first.winerror == 31
     assert started_ns <= t.first.dual_hid_failed_at_ns <= t.abort_ns
     assert stage in screen.dual_hid_error and str(t.first) in screen.dual_hid_error
@@ -116,6 +120,16 @@ def test_disconnect_already_observed_preserves_original_write_error(lane, stage)
     assert caught.value is t.first and caught.value.winerror == 31
     assert caught.value.dual_hid_stage == stage
     assert caught.value.dual_hid_failed_at_ns > 0
+    assert screen.dual_hid_error == _frame_error(caught.value)
+
+
+def test_enter_loss_is_distinct_from_first_frame_failure():
+    t = _FaultTransport("enter")
+    with pytest.raises(OSError) as caught:
+        with Screen.open(t, keepalive=False) as screen:
+            _show(screen)
+    assert _frame_error(caught.value) == f"ENTER: {t.first}"
+    assert screen.dual_hid_error is None and t.steps == ["enter"]
 
 
 @pytest.mark.parametrize("fault,stage", [("reject", "START reply"), ("bad_crc", "FRAME_DONE reply")])

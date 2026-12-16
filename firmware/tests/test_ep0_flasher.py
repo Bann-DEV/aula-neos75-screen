@@ -245,10 +245,23 @@ def test_switch_all_variants_and_roll_back_in_memory(tmp_path, monkeypatch, caps
 
     monkeypatch.setattr(flasher, 'time', SimpleNamespace(sleep=sleep, monotonic=lambda: now))
     monkeypatch.setattr(flasher, 'ensure_aula_hub_closed', lambda: None)
-    monkeypatch.setattr(flasher, 'pause_service', lambda: (None, False))
+    monkeypatch.setattr(flasher, 'pause_service', lambda: (None, None, None))
     monkeypatch.setattr(flasher, 'probe_dfu', lambda: (None, None, None))
-    monkeypatch.setattr(flasher, 'probe_hid_screen', probe)
-    monkeypatch.setattr(flasher, 'enter_dfu_via_hid', Mock())
+    in_dfu = False
+
+    def enter(expected_path=None):
+        nonlocal in_dfu
+        assert expected_path == 'mock'
+        in_dfu = True
+
+    def read_hid():
+        nonlocal in_dfu
+        in_dfu = False
+        return probe()
+
+    monkeypatch.setattr(flasher, 'unique_screen_path', lambda: None if in_dfu else 'mock')
+    monkeypatch.setattr(flasher, 'probe_hid_screen', read_hid)
+    monkeypatch.setattr(flasher, 'enter_dfu_via_hid', enter)
     monkeypatch.setattr(flasher, 'find_dfu_device', lambda: (None, dev))
     monkeypatch.setattr(flasher, 'open_dfu_with_driver_help', lambda: (None, dev, MemorySession(None, dev)))
     monkeypatch.setattr(flash, 'Session', MemorySession)

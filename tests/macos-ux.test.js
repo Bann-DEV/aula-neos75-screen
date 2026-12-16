@@ -527,7 +527,7 @@ function renderer(platform) {
   return { run, context, kb: run("KB"), list, panel, hintBar };
 }
 
-test("firmware view separates a wired keyboard from a missing or driverless screen", () => {
+function firmwareRenderer() {
   const { context, run, kb } = renderer("win32");
   const nodes = new Map();
   const get = selector => {
@@ -536,6 +536,11 @@ test("firmware view separates a wired keyboard from a missing or driverless scre
   };
   context.document.querySelector = get;
   const state = run("S");
+  return { context, run, state, kb, get };
+}
+
+test("firmware view separates a wired keyboard from a missing or driverless screen", () => {
+  const { run, state, kb, get } = firmwareRenderer();
   state.status = { service: {}, device: { state: "absent" } };
   state.fwProbe = { platform: "win32", supported: true };
   kb.state = { connection: "wired" };
@@ -550,22 +555,454 @@ test("firmware view separates a wired keyboard from a missing or driverless scre
   state.fwProbe.dfu_problem = 28;
   run("renderFirmwareView()");
   assert.match(get("#fw-state-desc").text, /WinUSB/);
-  assert.ok(!get("#fw-btn-patch").classes.has("hidden"));
+  assert.ok(get("#fw-btn-patch").classes.has("hidden"));
+  assert.equal(get("#fw-btn-continue").disabled, false);
+  assert.equal(get("#fw-btn-verify").disabled, false);
   state.fwProbe.dfu_problem = 43;
   run("renderFirmwareView()");
   assert.doesNotMatch(get("#fw-state-desc").text, /WinUSB/);
   assert.ok(get("#fw-btn-patch").classes.has("hidden"));
+  assert.equal(get("#fw-btn-continue").disabled, true);
+  assert.equal(get("#fw-btn-version").disabled, true);
+  assert.equal(get("#fw-btn-verify").disabled, false);
+});
+
+test("HID and DFU conflict blocks every action, rechecks once and ignores historical success", async () => {
+  const { context, run, state, get } = firmwareRenderer();
+  const timers = [];
+  context.setTimeout = fn => timers.push(fn);
+  const starts = [];
+  context.window.neos.firmwareStart = opts => starts.push(opts);
+  state.view = "firmware";
+  state.status = { service: {}, device: { state: "connected", realtime: true,
+    capabilities: { patch_version: 6, flags: 255, flags2: 0x43f } } };
+  const probe = { supported: true, platform: "win32", supports_backup_free_restore: true, dfu_present: true,
+    state: { active: false, logs: ["previous write"], lastResult: { type: "done", mode: "patch", summary: "先前的回读结果" } } };
+  context.window.neos.firmwareStatus = async () => ({ ...probe });
+  run("api = async () => S.status; renderStatus = () => renderFirmwareUpgradeChrome()");
+  await run("refreshFirmwareStatus()");
+  run("renderFirmwareView()");
+  assert.equal(timers.length, 1);
+  assert.match(get("#fw-hero-title").text, /不一致/);
+  assert.ok(get("#fw-result").classes.has("hidden"));
+  assert.doesNotMatch(get("#fw-env-facts").text, /实时补丁/);
+  assert.match(get("#fw-log").text, /previous write\n先前的回读结果/);
+  for (const action of ["patch", "restore", "verify", "version", "continue"]) assert.equal(get("#fw-btn-" + action).disabled, true);
+  await run('Promise.all([startFirmware("patch"), startFirmware("patch", { force: true }), startFirmware("restore")])');
+  assert.deepEqual(starts, []);
+  timers.shift()();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(timers.length, 0, "no polling loop during persistent conflicts");
+  probe.dfu_present = false;
+  await run("refreshFirmwareStatus()");
+  assert.equal(get("#fw-hero-title").text, "已是最新版本");
+  assert.ok(get("#fw-result").classes.has("hidden"));
+  assert.equal(get("#fw-btn-patch").disabled, true);
+  state.status.device = { state: "absent" };
+  probe.dfu_present = true;
+  await run("refreshFirmwareStatus()");
+  assert.match(get("#fw-hero-title").text, /升级模式/);
+  assert.match(get("#fw-state-desc").text, /请勿反复刷写.*3 分钟.*2 分钟/);
+  assert.equal(get("#fw-btn-restore").disabled, false);
+  assert.equal(get("#fw-btn-patch").disabled, true);
+  assert.equal(get("#fw-btn-continue").disabled, false);
+  assert.equal(get("#fw-btn-verify").disabled, false);
+  assert.equal(get("#fw-btn-version").disabled, false);
+  assert.ok(get("#fw-result").classes.has("hidden"));
+});
+
+test("a stale DFU action cannot put a newly booted screen back into DFU", async () => {
+  for (const target of ["continue", "restore", 3, 4, 5, 6]) {
+    const manual = typeof target === "number";
+    const cmd = manual ? `startFirmware("patch", {targetVersion:${target}})` : target === "restore"
+      ? 'startFirmware("restore")' : 'startFirmware("patch", {continueDfu:true})';
+    const { context, run, state, get } = firmwareRenderer();
+    const starts = [];
+    state.view = "firmware";
+    state.status = { service: {}, device: { state: "absent" } };
+    const dfu = { supported: true, supports_backup_free_restore: true, dfu_present: true };
+    context.window.neos.firmwareStatus = async () => ({ ...dfu, dfu_present: false });
+    context.window.neos.firmwareStart = async opts => { starts.push(opts); return { ok: true }; };
+    state.fwProbe = dfu;
+    run('api = async () => ({device:{state:"connected", realtime:false}}); renderStatus = () => {}; renderFirmwareView()');
+    if (manual) {
+      get("#fw-version").value = String(target);
+      run("renderFirmwareView()");
+    }
+    await run(cmd);
+    assert.equal(get("#fw-hero-title").text, "启用实时屏幕");
+    assert.deepEqual(starts, []);
+    state.fwProbe = dfu;
+    state.status.device = { state: "absent" };
+    context.window.neos.firmwareStatus = async () => dfu;
+    run('api = async () => S.status; renderFirmwareView()');
+    await run(cmd);
+    assert.equal(starts.length, 1);
+    assert.equal(starts[0].expectDfu, true);
+    assert.equal(starts[0].force, manual ? true : undefined);
+    assert.equal(starts[0].targetVersion, manual ? target : undefined);
+  }
+});
+
+test("late DFU probe and awaiting_boot cannot turn into a successful write", async () => {
+  const { context, run, state, get } = firmwareRenderer();
+  const probes = [], toasts = [];
+  context.toast = msg => toasts.push(msg);
+  context.window.neos.firmwareStatus = () => new Promise(resolve => probes.push(resolve));
+  state.status = { service: {}, device: { state: "absent" } };
+  run("api = async () => S.status; renderStatus = () => {}");
+  const older = run("refreshFirmwareStatus()");
+  const newer = run("refreshFirmwareStatus()");
+  probes[1]({ supported: true, dfu_present: false });
+  await newer;
+  probes[0]({ supported: true, dfu_present: true });
+  await older;
+  assert.equal(state.fwProbe.dfu_present, false);
+  run('handleFirmwareEvent({type:"done", mode:"awaiting_boot", summary:"等待自动启动"})');
+  assert.deepEqual(toasts, ["请保持供电，等待屏幕启动。"]);
+  const waitingProbe = { supported: true, supports_backup_free_restore: true, dfu_present: true,
+    state: { active: false, logs: [], lastResult: { type: "done", mode: "awaiting_boot", summary: "等待自动启动" } } };
+  probes[2](waitingProbe);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(get("#fw-hero-title").text, /等待屏幕正常启动/);
+  assert.match(get("#fw-state-desc").text, /未重复写入/);
+  assert.equal(get("#fw-btn-patch").disabled, true);
+  assert.equal(get("#fw-btn-restore").disabled, false);
+  assert.doesNotMatch(get("#fw-result").text, /已更新/);
+  const check = run("refreshFirmwareStatus()");
+  probes[3]({ ...waitingProbe, dfu_present: false });
+  await check;
+  assert.doesNotMatch(get("#fw-hero-title").text, /等待屏幕正常启动/);
+  assert.match(get("#fw-log").text, /等待自动启动/);
+  state.status.device = { state: "connected", realtime: false };
+  run("renderFirmwareView()");
+  assert.ok(get("#fw-result").classes.has("hidden"));
+  assert.equal(get("#fw-hero-title").text, "启用实时屏幕");
+});
+
+test("firmware restart and trial progress remain protected across a renderer reload", () => {
+  const { run, state, get } = firmwareRenderer();
+  run("renderStatus = () => {}");
+  state.fwProbe = { supported: true, supports_backup_free_restore: true };
+  for (const [phase, seconds, title] of [["boot", 20, "等待屏幕重启"], ["trial", 65, "验证屏幕稳定运行"],
+    ["reconnect", 190, "等待屏幕自动重连"], ["display", 35, "等待屏幕确认当前画面"]]) {
+    state.fwJob = null;
+    run(`handleFirmwareEvent({type:"progress", phase:"${phase}", percent:10, detail:"还需约 ${seconds} 秒"})`);
+    assert.equal(get("#fw-job-title").text, title);
+    assert.equal(get("#fw-progress-text").text, `还需约 ${seconds} 秒`);
+    for (const action of ["patch", "restore", "cancel", "refresh", "verify", "continue", "version"]) {
+      assert.equal(get("#fw-btn-" + action).disabled, true);
+    }
+  }
+});
+
+const factory = "V1.0.3 Sep  6 2026 23:18:16";
+const november = "V1.0.3 Nov 11 2026 00:21:02";
+function releaseCaps(version) {
+  return { patch_version: version, proto_version: 2, flags: version < 5 ? 127 : 255,
+    flags2: version < 5 ? 0 : version === 5 ? 0x3f : 0x43f, dual_hid: version === 6 };
+}
+
+function firmwareSession(version) {
+  const ui = firmwareRenderer();
+  const { context, run, state } = ui;
+  const starts = [], replies = [], messages = [];
+  state.view = "firmware";
+  state.status = { service: {}, device: !version ? { state: "absent" } : {
+    state: "connected", realtime: true, session_id: "1111222233334444", build: factory, capabilities: releaseCaps(version),
+  } };
+  state.fwProbe = { platform: "win32", supported: true, dfu_present: false };
+  context.window.neos.firmwareStart = async opts => { starts.push({ ...opts }); return { ok: true }; };
+  context.window.neos.firmwareStatus = async () => ({ ...state.fwProbe });
+  context.window.neos.firmwareReply = async (...args) => { replies.push(args); return { ok: true }; };
+  context.toast = msg => messages.push(msg);
+  run("api = async () => S.status; renderStatus = () => {}; renderFirmwareView()");
+  return { ...ui, starts, replies, messages };
+}
+
+const baselines = [
+  { name: "cloud_20260906_2047", build_string: "V1.0.3 Sep  6 2026 20:47:09", stock_shas: ["a".repeat(64)] },
+  { name: "beta_20261111_0021", build_string: november, stock_shas: ["b".repeat(64), "c".repeat(64)] },
+];
+
+test("baseline has its own explicit confirmation, including DFU and view reload, independent of backup choice", async () => {
+  for (const [index, target] of baselines.entries()) {
+    const { run, state, get, starts, replies, context } = firmwareSession(index ? null : 6);
+    assert.equal(get("#fw-btn-baseline").disabled, true);
+    Object.assign(state.fwProbe, { dfu_present: !!index, supports_baseline_restore: true,
+      supports_backup_free_restore: true, baseline_targets: baselines });
+    state.fwCustomBackupDir = "local-backup";
+    run("renderFirmwareView()");
+    get("#fw-backup-select").value = "custom:local-backup";
+    assert.equal(get("#fw-btn-baseline").disabled, false);
+    await run('startFirmware("restore", {restoreSource:"baseline"})');
+    assert.deepEqual(starts, [{ mode: "restore", restoreSource: "baseline", ...(index ? { expectDfu: true } : {}) }]);
+    const details = { mode: "restore", restore_source: "baseline", target: target.name, build_string: target.build_string,
+      stock_sha256: target.stock_shas.at(-1), snapshot_dir: "pre", backup_dir: null };
+    for (const change of [{ restore_source: "backup" }, { build_string: factory }, { stock_sha256: "bad" }, null]) {
+      run(`handleFirmwareEvent({type:"prompt",id:"p",kind:"confirm_write",details:${JSON.stringify({ ...details, ...change })}})`);
+      if (!change) break;
+      assert.match(get("#fw-prompt").text, /不符/);
+      await run('replyFirmware("confirm")');
+      assert.deepEqual(replies, []);
+    }
+    state.fwProbe.state = { ...state.fwJob };
+    state.fwJob = null;
+    await run("refreshFirmwareStatus()");
+    assert.match(get("#fw-prompt").text, index ? /11 月内测原版/ : /9 月出厂版会切换到公开版/);
+    assert.match(get("#fw-prompt").text, /保留已有备份.*不会自动重装/);
+    assert.match(get("#fw-prompt").text, /写入前快照/);
+    assert.deepEqual(replies, []);
+    const reply = context.window.neos.firmwareReply;
+    context.window.neos.firmwareReply = async () => ({ ok: false, error: "目标不符" });
+    await run('replyFirmware("confirm")');
+    assert.equal(state.fwJob.writing, false);
+    context.window.neos.firmwareReply = reply;
+    await get("#fw-prompt").querySelectorAll("button").find(b => b.text === "确认恢复官方基准").onclick();
+    assert.deepEqual(replies, [["p", "confirm"]]);
+    assert.equal(state.fwJob.writing, true);
+  }
+});
+
+test("a verified baseline stays idle until a normal install, then display verification remains opt-in", async () => {
+  for (const [index, target] of baselines.entries()) {
+    const { run, state, get, starts } = firmwareSession(null);
+    Object.assign(state.fwProbe, { supports_baseline_restore: true, baseline_targets: baselines });
+    state.status.runner = { state: "stopped" };
+    state.status.device = { state: "idle" };
+    const result = { type: "done", mode: index ? "restore" : "already_stock", restore_source: "baseline",
+      target: target.name, build_string: target.build_string, stock_sha256: target.stock_shas.at(-1),
+      info: { model: "ZG06_2.31_V2.0", build: target.build_string, realtime: false }, baseline_verified: true };
+    state.fwJob = { mode: "restore", active: false, restoreSource: "baseline", result, logs: [] };
+    run("renderFirmwareView()");
+    assert.match(get("#fw-hero-title").text, index ? /11 月内测原版已通过启动验证/ : /9 月官方公开版已通过启动验证/);
+    assert.equal(get("#fw-btn-verify").disabled, true);
+    assert.equal(get("#fw-btn-patch").text, "重新打补丁");
+    assert.deepEqual(starts, []);
+    state.status.device = { state: "connected", realtime: false, build: factory };
+    run("renderFirmwareView()");
+    assert.doesNotMatch(get("#fw-hero-title").text, /已通过启动验证/);
+    state.status.device = { state: "idle" };
+    run("renderFirmwareView()");
+    await run('startFirmware("patch")');
+    assert.deepEqual(starts, [{ mode: "patch" }]);
+    state.fwJob = { active: false, mode: "patch", logs: [], result: { type: "done", mode: "patch",
+      display_verified: false, info: { ...releaseCaps(6), realtime: true } } };
+    run("renderFirmwareView()");
+    assert.equal(get("#fw-hero-title").text, "固件已启动");
+    assert.equal(get("#fw-btn-verify").disabled, false);
+    assert.equal(starts.length, 1);
+    await run('startFirmware("verify")');
+    assert.deepEqual(starts.at(-1), { mode: "verify" });
+  }
+});
+
+test("verification starts only on request, does not flash and stays cancellable through all four stages", async () => {
+  for (const scenario of ["dfu", "absent", "unstable", 3, 4, 5, 6]) {
+    const { run, state, starts, get } = firmwareSession(typeof scenario === "number" ? scenario : null);
+    if (scenario === "dfu") state.fwProbe.dfu_present = true;
+    if (scenario === "unstable") state.status.runner = { state: "error", error_code: "SCREEN_UNSTABLE" };
+    run("renderFirmwareView()");
+    assert.deepEqual(starts, []);
+    assert.match(get("#fw-verify-hint").text, /不刷写固件/);
+    if (scenario === 6) assert.match(get("#fw-verify-hint").text, /保留双通道 HID/);
+    await run('startFirmware("verify"); startFirmware("verify")');
+    assert.deepEqual(starts, [{ mode: "verify" }]);
+    assert.equal(state.fwJob.total, 4);
+    for (const [phase, step] of [["reconnect", 2], ["boot", 2], ["trial", 3], ["display", 4]]) {
+      run(`handleFirmwareEvent({type:"step",step:${step}});handleFirmwareEvent({type:"progress",phase:"${phase}"})`);
+      assert.equal(get("#fw-job-step").text, `第 ${step} / 4 步`);
+      assert.equal(get("#fw-btn-cancel").disabled, false);
+      assert.doesNotMatch(get("#fw-state-desc").text, /已写入/);
+    }
+    assert.match(get("#fw-state-desc").text, /已启动/);
+  }
+});
+
+function selectRelease(ui, version) {
+  ui.get("#fw-version").value = String(version);
+  ui.run("renderFirmwareView()");
+  assert.equal(ui.get("#fw-btn-version").text, `强制刷入 V${version}`);
+}
+
+test("one manual selector confirms the chosen release, including after a reload, without changing the default", async () => {
+  for (const targetVersion of [3, 4, 5, 6]) {
+    const ui = firmwareSession(6);
+    const { run, state, get, starts, replies } = ui;
+    assert.deepEqual(get("#fw-version").children.map(opt => opt.value), ["6", "5", "4", "3"]);
+    selectRelease(ui, targetVersion);
+    assert.deepEqual(starts, []);
+    await run(`startFirmware("patch", {targetVersion:${targetVersion}})`);
+    assert.deepEqual(starts, [{ mode: "patch", targetVersion, force: true }]);
+    run(`handleFirmwareEvent({type:"started", mode:"patch", targetVersion:${targetVersion}, force:true})`);
+    assert.equal(get("#fw-version").disabled, true);
+    assert.match(get("#fw-hero-title").text, new RegExp(`V${targetVersion}`));
+    const prompt = changes => {
+      const details = { mode: "patch", build_string: factory, ...releaseCaps(targetVersion), ...changes };
+      run(`handleFirmwareEvent({type:"prompt", id:"a", kind:"confirm_write", details:${JSON.stringify(details)}})`);
+    };
+    for (const changes of [{ patch_version: undefined }, { patch_version: targetVersion === 3 ? 4 : 3 },
+      { flags: 0 }, { flags2: 0x43e }, { build_string: november }]) {
+      prompt(changes);
+      assert.match(get("#fw-prompt").text, /不符/);
+      assert.equal(get("#fw-prompt").querySelectorAll("button").length, 1);
+      await run('replyFirmware("confirm")');
+      assert.deepEqual(replies, []);
+    }
+    prompt({});
+    assert.match(get("#fw-prompt").text, /保留当前原厂版本/);
+    if (targetVersion < 5) assert.match(get("#fw-prompt").text, /实时调光和双通道 HID/);
+    state.fwProbe.state = { ...state.fwJob };
+    state.fwJob = null;
+    get("#fw-version").value = "6";
+    await run("refreshFirmwareStatus()");
+    assert.equal(get("#fw-version").value, String(targetVersion));
+    assert.deepEqual(replies, []);
+    const confirm = get("#fw-prompt").querySelectorAll("button").find(b => b.text === `确认强制刷入 V${targetVersion}`);
+    await confirm.onclick();
+    assert.deepEqual(replies, [["a", "confirm"]]);
+    assert.equal(state.fwJob.writing, true);
+    run('handleFirmwareEvent({type:"progress",phase:"flash",percent:90})');
+    assert.doesNotMatch(get("#fw-state-desc").text, /固件已写入/);
+    run('handleFirmwareEvent({type:"progress",phase:"flash",percent:100});handleFirmwareEvent({type:"step",step:6})');
+    assert.match(get("#fw-state-desc").text, /固件已写入/);
+  }
+  const normal = firmwareSession(5);
+  selectRelease(normal, 3);
+  await normal.run('startFirmware("patch")');
+  assert.deepEqual(normal.starts, [{ mode: "patch" }]);
+});
+
+test("a late started event cannot replace the requested release, even when V3 and V4 flags match", async () => {
+  const ui = firmwareSession(6);
+  selectRelease(ui, 3);
+  await ui.run('startFirmware("patch", {targetVersion:3})');
+  ui.run('handleFirmwareEvent({type:"started", mode:"patch", targetVersion:4, force:true})');
+  const details = { ...releaseCaps(4), mode: "patch", build_string: factory };
+  ui.run(`handleFirmwareEvent({type:"prompt", id:"a", kind:"confirm_write",details:${JSON.stringify(details)}})`);
+  assert.match(ui.get("#fw-prompt").text, /不符/);
+  await ui.run('replyFirmware("confirm")');
+  assert.deepEqual(ui.replies, []);
+});
+
+test("release catalog checks the normalized stock build and never silently substitutes a release", async () => {
+  const ui = firmwareSession(6);
+  const { get, state, starts, run } = ui;
+  const option = version => get("#fw-version").children.find(item => Number(item.value) === version);
+  state.status.device.build = november;
+  run("renderFirmwareView()");
+  assert.equal(option(3).disabled, true);
+  assert.match(get("#fw-version-desc").text, /不支持 V3/);
+  state.fwProbe.release_catalog = [3, 4, 5, 6].map(version => ({
+    ...releaseCaps(version), version, builds: version === 3 ? [factory] : [factory, november],
+  }));
+  selectRelease(ui, 3);
+  assert.equal(get("#fw-btn-version").disabled, true);
+  await run('startFirmware("patch",{targetVersion:3})');
+  assert.deepEqual(starts, []);
+  assert.equal(get("#fw-version").value, "3");
+  state.status.device.build = factory.replace("  ", " ");
+  run("renderFirmwareView()");
+  assert.equal(option(3).disabled, false);
+  assert.equal(get("#fw-btn-version").disabled, false);
+  await run('startFirmware("patch",{targetVersion:4}); startFirmware("patch",{targetVersion:2})');
+  assert.deepEqual(starts, []);
+  state.fwProbe.release_catalog = state.fwProbe.release_catalog.filter(item => item.version !== 3);
+  run("renderFirmwareView()");
+  assert.equal(option(3).disabled, true);
+  assert.equal(get("#fw-btn-version").disabled, true);
+});
+
+test("manual selection remains available after a failed verification and rejects conflicts, errors and fake devices", async () => {
+  for (const [state, runner] of [["idle", "stopped"], ["absent", "error"], ["connected", "error"]]) {
+    const ui = firmwareSession(5);
+    ui.state.status.device.state = state;
+    ui.state.status.runner = { state: runner, error_code: runner === "error" ? "SCREEN_UNSTABLE" : null };
+    ui.state.fwJob = { active: false, logs: [], result: { type: "error", code: "DISPLAY_UNVERIFIED" } };
+    selectRelease(ui, 5);
+    await ui.run('startFirmware("patch", {targetVersion:5})');
+    assert.deepEqual(ui.starts, [{ mode: "patch", targetVersion: 5, force: true }]);
+  }
+  for (const probe of [{ fake: true }, { error: "读取失败" }, { dfu_error: "读取失败" }]) {
+    const ui = firmwareSession(6);
+    Object.assign(ui.state.fwProbe, probe);
+    selectRelease(ui, 5);
+    await ui.run('startFirmware("patch", {targetVersion:5})');
+    assert.deepEqual(ui.starts, []);
+  }
+});
+
+test("manual firmware requests stop when the fresh device, session or selection no longer matches", async () => {
+  for (const change of [{ state: "absent" }, { session_id: "new" }, { build: november }, null]) {
+    const ui = firmwareSession(5);
+    selectRelease(ui, 4);
+    ui.context.api = async () => {
+      if (!change) ui.get("#fw-version").value = "5";
+      return { device: { ...ui.state.status.device, ...change } };
+    };
+    await ui.run('startFirmware("patch", {targetVersion:4})');
+    assert.deepEqual(ui.starts, []);
+  }
+});
+
+test("firmware write and boot alone never imply verified display, on any supported release", () => {
+  for (const version of [3, 4, 5, 6]) {
+    const { run, state, get } = firmwareSession(version);
+    for (const mode of ["patch", "already_latest", "verify"]) {
+      const result = { type: "done", mode, info: { patch_version: version }, display: { session_id: state.status.device.session_id } };
+      state.fwJob = { active: false, mode, result, logs: [] };
+      for (const flag of [undefined, false, true]) {
+        result.display_verified = flag;
+        run("renderFirmwareView()");
+        assert.equal(get("#fw-hero-title").text.includes("已确认显示"), flag === true);
+        if (!flag) assert.match(get("#fw-result").text, /画面尚未确认.*验证显示/);
+        else assert.match(get("#fw-ver-pill").text, new RegExp(`第 ${version} 版`));
+      }
+    }
+    state.status.device = { state: "absent", last_display_trace: { seq: 3, stage: "send", channel: "dual",
+      bytes: 123, confirmed: 2, dual_confirmed: 1, first_ms: 24.1,
+      first_error: { seq: 3, stage: "EP0 Feature", kind: "OSError", winerror: 31 } } };
+    run("renderFirmwareView()");
+    assert.doesNotMatch(get("#fw-hero-title").text, /已确认显示/);
+    assert.match(get("#fw-env-facts").text, /上次显示.*首帧 24 ms.*123 字节.*EP0 Feature.*WinError 31.*序号 3/);
+    state.fwJob.result = { type: "error", code: "DISPLAY_UNVERIFIED", message: "启动后连接断开" };
+    run("renderFirmwareView()");
+    assert.match(get("#fw-result").text, /画面尚未确认.*启动后连接断开.*导出诊断记录/);
+  }
+});
+
+test("diagnostic export remains available offline, serializes requests and respects cancellation", async () => {
+  const { context, run, get, messages } = firmwareSession(null);
+  const requests = [];
+  context.window.neos.exportFirmwareTrace = () => new Promise(resolve => requests.push(resolve));
+  for (const result of [{ canceled: true }, { ok: true }, { ok: false, error: "写入失败" }]) {
+    const pending = run("exportFirmwareTrace()");
+    await run("exportFirmwareTrace()");
+    assert.equal(requests.length, 1);
+    assert.equal(get("#fw-btn-export").disabled, true);
+    requests.shift()(result);
+    await pending;
+    assert.equal(get("#fw-btn-export").disabled, false);
+  }
+  assert.deepEqual(messages, ["已导出诊断记录", "写入失败"]);
+});
+
+test("a later connection, even with the same model and version, cannot inherit display verification", () => {
+  const { state, run, get } = firmwareSession(6);
+  const session_id = "0102030405060708";
+  state.status.device.session_id = session_id;
+  state.fwJob = { active: false, logs: [], result: { type: "done", mode: "verify", display_verified: true,
+    display: { session_id, dual_confirmed: 10 }, info: { patch_version: 6 } } };
+  run("renderFirmwareView()");
+  assert.match(get("#fw-hero-title").text, /已确认显示/);
+  state.status.device.session_id = "1234567890abcdef";
+  run("renderFirmwareView()");
+  assert.doesNotMatch(get("#fw-hero-title").text, /已确认显示/);
+  assert.match(get("#fw-state-desc").text, /尚未确认画面/);
 });
 
 test("firmware view and banner agree on V5 experiments, V6 extensions and newer releases", () => {
-  const { context, run } = renderer("win32");
-  const nodes = new Map();
-  const get = selector => {
-    if (!nodes.has(selector)) nodes.set(selector, new Element("div"));
-    return nodes.get(selector);
-  };
-  context.document.querySelector = get;
-  const state = run("S");
+  const { run, state, get } = firmwareRenderer();
   state.fwProbe = { platform: "win32", supported: true, latest_patch_version: 6,
     latest_flags: 255, latest_flags2: 0x43f };
   state.view = "screen";
@@ -589,11 +1026,10 @@ test("firmware view and banner agree on V5 experiments, V6 extensions and newer 
   assert.match(get("#fw-banner-desc").text, /双通道 HID/);
   render(6, 0x43f, false);
   assert.equal(get("#fw-hero-title").text, "已是最新版本");
-  assert.equal(get("#fw-reinstall-row").classes.has("hidden"), false);
+  assert.equal(get("#fw-btn-version").text, "强制刷入 V6");
   render(7, 0xc3f, false);
   assert.match(get("#fw-hero-title").text, /较新版本/);
-  assert.equal(get("#fw-reinstall-row").classes.has("hidden"), true);
-  assert.equal(get("#fw-btn-reinstall").disabled, true);
+  assert.equal(get("#fw-btn-patch").disabled, true);
 });
 
 test("drawer presets follow both switches and edit the service's normalized options", () => {

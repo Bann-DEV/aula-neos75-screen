@@ -1,6 +1,7 @@
 """One atomic RAM frame over concurrently scheduled Feature and interrupt OUT."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import secrets
 import struct
@@ -62,7 +63,7 @@ def _mark_failure(exc: BaseException, stage: str) -> None:
     exc.dual_hid_stage = stage
 
 
-def _send_both(t: Transport, frame: DualFrame) -> None:
+def _send_both(t: Transport, frame: DualFrame, on_stage: Callable[[str], None] | None = None) -> None:
     """Always fence the side writer before attempting either COMMIT or ABORT."""
     stop = threading.Event()
     errors: list[BaseException] = []
@@ -73,6 +74,8 @@ def _send_both(t: Transport, frame: DualFrame) -> None:
             for index, packet in enumerate(frame.sides, 1):
                 if stop.is_set():
                     return
+                if on_stage:
+                    on_stage("EP2 Side")
                 t.write(packet)
         except BaseException as exc:
             _mark_failure(exc, f"EP2 Side {index}/{len(frame.sides)}" if index else "EP2 Side")
@@ -86,6 +89,8 @@ def _send_both(t: Transport, frame: DualFrame) -> None:
         for index, packet in enumerate(frame.features, 1):
             if stop.is_set():
                 break
+            if on_stage:
+                on_stage("EP0 Feature")
             t.write_feature(packet)
     except BaseException as exc:
         _mark_failure(exc, f"EP0 Feature {index}/{len(frame.features)}" if index else "EP0 Feature")
@@ -104,7 +109,8 @@ def tagged(report: bytes) -> bool:
     return p.is_frame_done(report) and report[3] == 11
 
 
-def transfer(t: Transport, frame: DualFrame, reply_s: float, frame_s: float) -> p.FrameDone:
+def transfer(t: Transport, frame: DualFrame, reply_s: float, frame_s: float, *,
+             on_stage: Callable[[str], None] | None = None) -> p.FrameDone:
     """Consume only acknowledgements for this cookie. The reader handles knob events."""
     key = struct.pack("<I", frame.cookie)
 
@@ -125,19 +131,27 @@ def transfer(t: Transport, frame: DualFrame, reply_s: float, frame_s: float) -> 
         committed = False
         stage = "EP2 START"
         try:
+            if on_stage:
+                on_stage(stage)
             t.write(frame.start)
             stage = "START reply"
+            if on_stage:
+                on_stage(stage)
             status = wait(c.RT_DUAL_START, reply_s)[6]
             if status == c.FRAME_NOT_REALTIME:
                 return p.FrameDone(status, 0, 0)
             if status:
                 raise ProtocolError(f"dual HID start rejected ({status})")
             stage = "data"
-            _send_both(t, frame)
+            _send_both(t, frame, on_stage)
             stage = "EP2 COMMIT"
+            if on_stage:
+                on_stage(stage)
             t.write(frame.commit)
             committed = True
             stage = "FRAME_DONE reply"
+            if on_stage:
+                on_stage(stage)
             result = p.parse_frame_done(wait(c.RT_EVENT_FRAME_DONE, frame_s))
             if result.status in (c.FRAME_TOO_LARGE, c.FRAME_DROPPED_BUSY):
                 raise ProtocolError(f"dual HID reassembly failed ({result.status})")

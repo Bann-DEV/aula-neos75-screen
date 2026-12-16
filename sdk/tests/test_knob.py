@@ -254,10 +254,40 @@ def test_keepalive_stops_on_leave(connect: Connect) -> None:
     assert status_requests(fake.log) == count
 
 
-def test_keepalive_never_interleaves_with_a_stream(connect: Connect) -> None:
-    screen, fake, _ = connect(profile=KNOB, host_timeout_ms=45, decode_delay=0.03)
-    stats = screen.stream([noise((480, 360), seed=i) for i in range(4)], quality=60)
-    assert stats.shown == 4
+def test_keepalive_never_interleaves_with_a_stream(connect: Connect, monkeypatch: pytest.MonkeyPatch) -> None:
+    screen, fake, _ = connect(profile=KNOB)
+    # Speed up only the host timer. A 45 ms device watchdog can expire under CI load.
+    period = 0.015
+    monkeypatch.setattr(screen, "_keepalive_period", lambda: period)
+    started, checked = threading.Event(), threading.Event()
+    tick, send = screen._keepalive_tick, screen._send
+
+    def observe_tick() -> None:
+        due = started.is_set() and time.monotonic() - screen._last_activity >= period
+        tick()
+        if due:
+            checked.set()
+
+    def pause_after_start(report: bytes) -> None:
+        send(report)
+        if report[:3] == b"\xba\x06\xaa" and not started.is_set():
+            # Wait between BA packets, outside the per-packet lock. Only the stream lock protects us.
+            started.set()
+            assert checked.wait(3), "no due keepalive tick during BA transfer"
+
+    monkeypatch.setattr(screen, "_keepalive_tick", observe_tick)
+    monkeypatch.setattr(screen, "_send", pause_after_start)
+
+    def frames() -> Iterator[Image.Image]:
+        yield noise((480, 360), seed=0)
+        assert wait_for(lambda: fake.frames_ok == 1, timeout=5)
+        before = status_requests(fake.log)
+        assert wait_for(lambda: status_requests(fake.log) > before, timeout=3)
+        for i in range(1, 4):
+            yield noise((480, 360), seed=i)
+
+    stats = screen.stream(frames(), quality=60)
+    assert stats.shown == 4 and checked.is_set() and (0, 3) not in fake.visibility_events
     remaining = 0
     for report in fake.log:
         if remaining:
@@ -265,7 +295,7 @@ def test_keepalive_never_interleaves_with_a_stream(connect: Connect) -> None:
             remaining -= report[1]
         elif report[:3] == b"\xba\x06\xaa":
             remaining = int.from_bytes(report[4:8], "big")
-    assert status_requests(fake.log) >= 1  # the keepalive ran between frames
+    assert remaining == 0 and status_requests(fake.log) >= 1
 
 
 def test_events_do_not_disturb_requests(connect: Connect) -> None:

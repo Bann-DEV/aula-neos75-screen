@@ -237,7 +237,10 @@ class Machine:
         # Deterministic peripheral output, not a simulation of JPEG hardware.
         if ok:
             state=self.state()
-            if args[3]==REGION_RGB:
+            # V3/V4 keep the tile buffer directly after the full LVGL canvas.
+            # V5 moved it to a separate area to make room for the page cache.
+            region_rgb=(self.addrs['ADDR_RGB_BASE']+480*360*2 if self.patch_version<5 else REGION_RGB)
+            if args[3]==region_rgb:
                 # region or small full frame decoded into REGION_RGB
                 if state.region in (1,3):
                     size=state.rw*state.rh*2

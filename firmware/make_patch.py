@@ -19,6 +19,32 @@ BACKUP = Path(os.environ.get('NEOS75_BACKUP') or Path.home() / 'Tools' / 'aula_n
 BASE, APP_SIZE, CODE = 0x8000, 0x77000, 0x4ab00
 PATCH_VERSION = 6
 RELEASE_FLAGS2 = 0x43F
+RELEASE_V5_FLAGS2 = 0x03F
+# Official single-channel patch releases. These are separate from the USB experiments.
+V3_FACTORY = (278856, '209be02c12840aca1c424a83148292fb93a21b305d17b9787bc5c4137d836f73')
+V3_CLOUD = (278856, 'f3a6b3825c9b4254918a604ba888a429eaf88a40dda3ee994e2c194c0d28c86f')
+V4_FACTORY = (279912, 'a568158e861650bee8a53133ca2d0edef513837d7e81bc08eb4b5bb6856a3b3d')
+V4_CLOUD = (279912, '603491195d19e307179f1196436b3b866d3653d2b0afffb4fca534f648612955')
+V4_BETA = (402104, '594f7971888d7d8ad94031e8190adb41fe1ce8d5390d02d6dc089ca55f0e16b8')
+V4_BETA_STRIPPED = (402104, '01b7e7acf69ffaf88d2a4826d979735a78c609239dec42cfebae6c4f65aa244e')
+V3_RELEASES = {
+    'factory_20260906_2318': (V3_FACTORY,),
+    'cloud_20260906_2047': (V3_CLOUD,),
+}
+V4_RELEASES = {
+    'factory_20260906_2318': (V4_FACTORY,),
+    'cloud_20260906_2047': (V4_CLOUD,),
+    'beta_20261111_0021': (V4_BETA, V4_BETA_STRIPPED),
+}
+V5_FACTORY = (282572, 'f1f4698fe3d5a9ced36a230715a739e9a25a52eb40113471441e17506bb272b8')
+V5_CLOUD = (282572, 'c540774dd72b372b0c28ee446f70e9da9b2bab15483c720ba9269bf514a477eb')
+V5_BETA = (404764, 'a005471d1a8a464b2ed71db312f942196d9108969919d9b12282becd5467a79c')
+V5_BETA_STRIPPED = (404764, '8f5b88f15e26d02c07403ff8063978baeef50ffc3fa3e41d9671dc0b9e4e9ad1')
+V5_RELEASES = {
+    'factory_20260906_2318': (V5_FACTORY,),
+    'cloud_20260906_2047': (V5_CLOUD,),
+    'beta_20261111_0021': (V5_BETA, V5_BETA_STRIPPED),
+}
 EP0_PATCH_VERSION = 5  # frozen experimental variants, including "dual"
 
 
@@ -119,12 +145,12 @@ TARGETS: tuple[Target, ...] = (
         known_patch_images=(
             (284314, '9a11156b84f95504e6a5fac0656312f314144519c100b8104baa6a13f390e6bb'),  # v6 release
             (284254, '95c58239ed535fae12dcae2cecd32a8662690f4764e9dcda884745fd2969ebae'),  # v6 dev
-            (282572, 'f1f4698fe3d5a9ced36a230715a739e9a25a52eb40113471441e17506bb272b8'),  # v5 release
+            V5_FACTORY,  # v5 release
             (282516, 'f7be1ffe920a00370f4e3472c73f8276fd04667f8a1e358e02d08201c6ffacee'),  # v5 dev
-            (279912, 'a568158e861650bee8a53133ca2d0edef513837d7e81bc08eb4b5bb6856a3b3d'),  # v4 release
+            V4_FACTORY,  # v4 release
             (279864, '92e50c5fc86697659f3d1b993e9ec6c88e48a54c26038d9e289b8c4c6fcf8c2f'),  # v4 dev
             (279912, '5b3a193ccf52c86757600d93e9f4163bbcc6138e48c6c027fbbb5f976dc8155c'),  # v3m candidate release (hw-verified)
-            (278856, '209be02c12840aca1c424a83148292fb93a21b305d17b9787bc5c4137d836f73'),  # v3l release
+            V3_FACTORY,  # v3l release
             (278808, '9603501245dae82325018407487ba7f2741c3a9d10952a4f285c68e082a3ca09'),  # v3l dev
             (278712, '2710bdd4c309d2a28f9f80023c8ffe3301336656e379b418259a069de60caabd'),  # v3k release
             (278664, '1cb11444d4599fa0111c570f155c227c6a8f67675db26a5a2eb828e24873cc09'),  # v3k dev
@@ -209,11 +235,11 @@ TARGETS: tuple[Target, ...] = (
         known_patch_images=(
             (284314, '25a9770826a9b505417cc295d4d74eb8f10ea4652480d00d9624c7ed9aca516b'),  # v6 cloud 420 release
             (284254, 'cc60a19a477c5e992aea1d4bb3e5e6822c64c68ebaf07e7ae0abfb5f8e51a9a8'),  # v6 cloud 420 dev
-            (282572, 'c540774dd72b372b0c28ee446f70e9da9b2bab15483c720ba9269bf514a477eb'),  # v5 cloud 420 release
+            V5_CLOUD,  # v5 cloud 420 release
             (282516, '4a7d423f4ded826633bfaf8ef74a82a745324b174b8eada950d173e4411bc610'),  # v5 cloud 420 dev
-            (279912, '603491195d19e307179f1196436b3b866d3653d2b0afffb4fca534f648612955'),  # v4 cloud 420 release
+            V4_CLOUD,  # v4 cloud 420 release
             (279864, 'bec874e5d38454a1953996ec2e09123d2e35725a4ca6b45d06c17fc34ef31e16'),  # v4 cloud 420 dev
-            (278856, 'f3a6b3825c9b4254918a604ba888a429eaf88a40dda3ee994e2c194c0d28c86f'),  # v3l cloud 420 release
+            V3_CLOUD,  # v3l cloud 420 release
             (278808, '6e069851a49dc14cc7e06fa4e55bac8f179902bff4d317ed8796b5b339c66bb7'),  # v3l cloud 420 dev
         ),
         known_bootloader_stable_shas=(FACTORY_BOOTLOADER_STABLE_SHA,),
@@ -300,17 +326,17 @@ TARGETS: tuple[Target, ...] = (
             (406446, '9642d8b652c59c71e44497923e1a7c5b02ba860d3ebd6554e53b6076bc2fbd2d'),  # v6 dev, full
             (406446, '96e6bd120216bb6dd1f0c1f22058f0d7694d7cc7ada06632aad9e1464ba244f2'),  # v6 dev, stripped
             # v5 release on full-DFU-suffix stock (GCC 14.3.1, code_addr 0x68800, 9500 B)
-            (404764, 'a005471d1a8a464b2ed71db312f942196d9108969919d9b12282becd5467a79c'),
+            V5_BETA,
             # v5 release on dfu-util-stripped stock (ubest_toolbox strips trailing 16-byte DFU 1.1 suffix)
-            (404764, '8f5b88f15e26d02c07403ff8063978baeef50ffc3fa3e41d9671dc0b9e4e9ad1'),
+            V5_BETA_STRIPPED,
             # v5 dev on full-DFU-suffix stock (GCC 14.3.1, code_addr 0x68800, 9444 B)
             (404708, '60ef453b1e6d7635e052f47234aabadb61b05f1908eb411ac1a93a5afba8684e'),
             # v5 dev on dfu-util-stripped stock
             (404708, '4f715579cbb264bd72ae5269391a86445d4f36121ea31d8d0feecb50f8df5152'),
             # v4 release on full-DFU-suffix stock (GCC 14.3.1, code_addr 0x68800, 6840 B)
-            (402104, '594f7971888d7d8ad94031e8190adb41fe1ce8d5390d02d6dc089ca55f0e16b8'),
+            V4_BETA,
             # v4 release on dfu-util-stripped stock (ubest_toolbox strips trailing 16-byte DFU 1.1 suffix)
-            (402104, '01b7e7acf69ffaf88d2a4826d979735a78c609239dec42cfebae6c4f65aa244e'),
+            V4_BETA_STRIPPED,
             # v4 dev on full-DFU-suffix stock (GCC 14.3.1, code_addr 0x68800, 6792 B)
             (402056, '79bb98df08a4ebe6df5364288867d0c5c45b926b16bdf4eaf93ed472d2c2042b'),
             # v4 dev on dfu-util-stripped stock
@@ -472,9 +498,56 @@ EP0_REGISTRIES = {'ep0': EP0_IMAGES, 'lab': LAB_IMAGES, 'wide': WIDE_IMAGES, 'bu
                   'dual': DUAL_IMAGES}
 
 
-def approved_sha(target: Target, stock: bytes) -> str:
+@dataclass(frozen=True)
+class Release:
+    flags: int
+    flags2: int
+    pins: dict[str, tuple[tuple[int, str], ...]] | None = None
+    legacy: bool = False
+
+
+# The default release uses each target's current pins. Earlier versions only
+# support stock builds for which that exact release was published.
+RELEASES = {
+    PATCH_VERSION: Release(255, RELEASE_FLAGS2),
+    5: Release(255, RELEASE_V5_FLAGS2, V5_RELEASES),
+    4: Release(127, 0, V4_RELEASES, legacy=True),
+    3: Release(127, 0, V3_RELEASES, legacy=True),
+}
+RELEASE_VERSIONS = tuple(RELEASES)
+RELEASE_VARIANTS = {v: 'release' if v == PATCH_VERSION else f'release_v{v}' for v in RELEASES}
+_VARIANT_VERSIONS = {variant: version for version, variant in RELEASE_VARIANTS.items()}
+
+
+def release_targets(version: int) -> tuple[Target, ...]:
+    pins = RELEASES[version].pins
+    return tuple(t for t in TARGETS if pins is None or t.name in pins)
+
+
+def prebuilt_subdir(version: int) -> Path:
+    return Path() if version == PATCH_VERSION else Path(f'v{version}')
+
+
+def release_target(target: Target, version: int) -> Target:
+    """Select release pins without changing the stock, addresses or accepted restore identities."""
+    if version == PATCH_VERSION:
+        return target
+    require(version in RELEASES, 'Unsupported release version')
+    release = RELEASES[version]
+    pins = (release.pins or {}).get(target.name)
+    require(bool(pins), f'当前官方底包 {target.build_string} 没有 V{version} 正式版，不能跨底包刷写。')
+    require(len(pins) == len(target.stock_shas) and all(pin in target.known_patch_images for pin in pins),
+            f'Missing V{version} release fingerprint')
+    hooks = tuple(h for h in target.hooks if h[0] != 'flush_cb') if release.legacy else target.hooks
+    return replace(target, hooks=hooks, approved_release_sha256=pins[0][1],
+                   alt_approved_release_sha256=pins[1][1] if len(pins) > 1 else None,
+                   known_patch_images=pins + tuple(pin for pin in target.known_patch_images if pin not in pins))
+
+
+def approved_sha(target: Target, stock: bytes, *, version: int = PATCH_VERSION) -> str:
     """Select the exact release pin for the verified, padded source image."""
     require(len(stock) == APP_SIZE, 'Expected a full stock App snapshot')
+    target = release_target(target, version)
     sha = digest(stock)
     if sha == target.sha256:
         return target.approved_release_sha256
@@ -484,11 +557,15 @@ def approved_sha(target: Target, stock: bytes) -> str:
 
 
 def _patch_version(variant: str) -> int:
+    if variant in _VARIANT_VERSIONS:
+        return _VARIANT_VERSIONS[variant]
     return EP0_PATCH_VERSION if variant in EP0_REGISTRIES else PATCH_VERSION
 
 
 def _runtime_target(target: Target, variant: str) -> Target:
     """Use the same driver addresses for source builds and prebuilt bundles."""
+    if variant in _VARIANT_VERSIONS and variant != 'release':
+        return release_target(target, _patch_version(variant))
     setup, out = EP0_IRQ[target.name]
     addrs = dict(target.addrs, FN_EP0_SETUP=setup[1], FN_EP0_OUT=out[1])
     if variant != 'ep0':
@@ -673,9 +750,9 @@ def _expected_patch_slots(target: Target) -> list[tuple[str, int, str]]:
     return slots
 
 
-def _check_symbols(target: Target, code: bytes, symbols: dict[str, int]) -> None:
+def _check_symbols(target: Target, code: bytes, symbols: dict[str, int], *, ep0: bool = True) -> None:
     required = {'rt_init', *(h[3] for h in target.hooks), *(c[3] for c in target.calls),
-                *('rt_' + name for name in EP0_NAMES)}
+                *('rt_' + name for name in EP0_NAMES if ep0)}
     require(required <= symbols.keys(), 'Missing runtime entry point')
     # nm emits instruction addresses, without the Thumb bit used in function pointers.
     for name in required:
@@ -685,7 +762,7 @@ def _check_symbols(target: Target, code: bytes, symbols: dict[str, int]) -> None
     require(len({symbols[name] for name in required}) == len(required), 'Duplicate runtime entry point')
 
 
-def _compute_patch_entries(target: Target, symbols: dict[str, int]) -> list[dict[str, str]]:
+def _compute_patch_entries(target: Target, symbols: dict[str, int], *, ep0: bool = True) -> list[dict[str, str]]:
     entries: list[dict[str, str]] = []
     for name, address, expected, fn_name, _ in target.hooks:
         new = branch(address, symbols[fn_name])
@@ -698,6 +775,8 @@ def _compute_patch_entries(target: Target, symbols: dict[str, int]) -> list[dict
         new = branch(address, symbols[fn_name], True)
         require(len(bytes.fromhex(expected)) == len(new), 'Hook cannot move existing addresses')
         entries.append(dict(name=name, address=f'0x{address:08x}', original=expected, new=new.hex()))
+    if not ep0:
+        return entries
     for name, (site, dest) in zip(EP0_NAMES, EP0_IRQ[target.name]):
         entries.append(dict(name=name, address=f'0x{site:08x}',
                             original=branch(site, dest).hex(), new=branch(site, symbols['rt_' + name]).hex()))
@@ -705,7 +784,7 @@ def _compute_patch_entries(target: Target, symbols: dict[str, int]) -> list[dict
 
 
 def _compile_runtime_artifacts(target: Target, variant: str, workdir: Path) -> tuple[bytes, dict[str, int], bytes, bytes, Path | None]:
-    require(variant in ('dev', 'release') or variant in EP0_REGISTRIES, 'Unknown variant')
+    require(variant == 'dev' or variant in _VARIANT_VERSIONS or variant in EP0_REGISTRIES, 'Unknown variant')
     gcc = compiler()
     tmp_root = Path(os.environ['NEOS75_WORK_TMP']).expanduser().resolve() if os.environ.get('NEOS75_WORK_TMP') else (workdir / 'tmp')
     tmp_root.mkdir(parents=True, exist_ok=True)
@@ -721,6 +800,8 @@ def _compile_runtime_artifacts(target: Target, variant: str, workdir: Path) -> t
     tramp.write_text('\n'.join(asm)+'\n', encoding='ascii')
     elf = workdir / f'rt_{variant}.elf'
     map_file = workdir / f'rt_{variant}.map'
+    legacy = variant in _VARIANT_VERSIONS and RELEASES[_patch_version(variant)].legacy
+    source = 'runtime_legacy.c' if legacy else 'runtime.c'
     command = [str(gcc), '-mcpu=cortex-m3', '-mthumb', '-Os', '-g0', '-ffreestanding',
                '-fno-builtin', '-fno-common', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
                '-fno-stack-protector', '-fstack-usage', '-Wall', '-Wextra', '-Werror',
@@ -729,8 +810,10 @@ def _compile_runtime_artifacts(target: Target, variant: str, workdir: Path) -> t
                f'-Wl,--defsym=CODE_ADDR=0x{target.code_addr:x}',
                '-Wl,-T,runtime.ld',
                '-Wl,-Map,'+str(map_file),
-               '-o', str(elf), 'runtime.c', str(tramp)]
-    if variant == 'release' or variant in EP0_REGISTRIES:
+               '-o', str(elf), source, str(tramp)]
+    if legacy:
+        command.insert(1, '-Wl,--defsym=LEGACY_RUNTIME=1')
+    if variant in _VARIANT_VERSIONS or variant in EP0_REGISTRIES:
         command.insert(1, '-DRELEASE=1')
     command.insert(1, f'-DPATCH_VERSION={_patch_version(variant)}')
     if variant in ('release', 'dev', 'dual'):
@@ -753,29 +836,30 @@ def _compile_runtime_artifacts(target: Target, variant: str, workdir: Path) -> t
     code = binary.read_bytes()
     require(target.code_addr >= target.content_end and target.code_addr + len(code) <= 0x7f000,
             'Patch exceeds app region')
-    _check_symbols(target, code, symbols)
-    su_file = workdir / f'rt_{variant}.elf-runtime.su'
+    _check_symbols(target, code, symbols, ep0=variant in ('dev', 'release') or variant in EP0_REGISTRIES)
+    su_file = workdir / f'rt_{variant}.elf-{Path(source).stem}.su'
     return code, symbols, elf.read_bytes(), map_file.read_bytes(), (su_file if su_file.is_file() else None)
 
 
 def compile_runtime(target: Target, variant: str = 'release', outdir: Path | None = None) -> tuple[bytes, dict[str, int], list[dict[str, str]], dict]:
     """Compile the pure open-source runtime & patch table for `target` without touching any stock firmware."""
-    require(variant in ('dev', 'release'), 'Unknown variant')
+    require(variant == 'dev' or variant in _VARIANT_VERSIONS, 'Unknown variant')
     target = _runtime_target(target, variant)
     if outdir is not None:
-        outdir = Path(outdir).resolve()
+        outdir = Path(outdir)
         outdir.mkdir(parents=True, exist_ok=True)
+        outdir = outdir.resolve()  # resolve existing parents only, for GNU paths on Windows
     parent = outdir if outdir is not None else None
     with tempfile.TemporaryDirectory(dir=parent, prefix=f'.work_{target.name}_{variant}_') as tmp_str:
         code, symbols, _, _, _ = _compile_runtime_artifacts(target, variant, Path(tmp_str))
-    patches = _compute_patch_entries(target, symbols)
+    patches = _compute_patch_entries(target, symbols, ep0=variant in ('dev', 'release') or variant in EP0_REGISTRIES)
     manifest = {
         'format': 1,
-        'variant': variant,
+        'variant': 'dev' if variant == 'dev' else 'release',
         'target': target.name,
         'build_string': target.build_string,
         'proto_version': 2,
-        'patch_version': PATCH_VERSION,
+        'patch_version': _patch_version(variant),
         'input_sha256': target.sha256,
         'approved_release_sha256': target.approved_release_sha256,
         'code_addr': f'0x{target.code_addr:08x}',
@@ -785,18 +869,20 @@ def compile_runtime(target: Target, variant: str = 'release', outdir: Path | Non
         'patches': patches,
     }
     if outdir is not None:
-        _atomic_write(outdir / f'rt_{variant}_code.bin', code)
+        _atomic_write(outdir / f"rt_{manifest['variant']}_code.bin", code)
         _atomic_write(outdir / 'manifest.json', (json.dumps(manifest, indent=2) + '\n').encode('utf-8'))
     return code, symbols, patches, manifest
 
 
-def load_prebuilt(target: Target, base_dir: Path | None = None) -> tuple[bytes, list[dict[str, str]], dict] | None:
+def load_prebuilt(target: Target, base_dir: Path | None = None, *, version: int = PATCH_VERSION) -> tuple[bytes, list[dict[str, str]], dict] | None:
     """Load and strictly validate a prebuilt pure-open-source release runtime for `target`.
 
     Returns None when no prebuilt manifest exists for `target`; raises ValueError if files exist
     but fail integrity or schema checks.
     """
-    tdir = (Path(base_dir).expanduser().resolve() if base_dir is not None else prebuilt_dir()) / target.name
+    target = release_target(target, version)
+    root = Path(base_dir).expanduser().resolve() if base_dir is not None else prebuilt_dir()
+    tdir = root / prebuilt_subdir(version) / target.name
     manifest_path = tdir / 'manifest.json'
     code_path = tdir / 'rt_release_code.bin'
     if not manifest_path.is_file():
@@ -809,7 +895,7 @@ def load_prebuilt(target: Target, base_dir: Path | None = None) -> tuple[bytes, 
     require(isinstance(manifest, dict), f'Invalid prebuilt manifest structure for {target.name}')
     require(manifest.get('format') == 1, f'Unsupported prebuilt manifest format for {target.name}')
     require(manifest.get('variant') == 'release', f'Prebuilt manifest is not a release build for {target.name}')
-    require(manifest.get('proto_version') == 2 and manifest.get('patch_version') == PATCH_VERSION,
+    require(manifest.get('proto_version') == 2 and manifest.get('patch_version') == version,
             f'Prebuilt version mismatch for {target.name}')
     require(manifest.get('target') == target.name, f'Prebuilt target mismatch: {manifest.get("target")} != {target.name}')
     require(manifest.get('build_string') == target.build_string, f'Prebuilt build string mismatch for {target.name}')
@@ -827,8 +913,8 @@ def load_prebuilt(target: Target, base_dir: Path | None = None) -> tuple[bytes, 
     symbols = manifest.get('symbols')
     require(isinstance(symbols, dict), 'Missing prebuilt runtime symbols')
     parsed = {name: int(str(value), 16) for name, value in symbols.items()}
-    _check_symbols(target, code, parsed)
-    validated_patches = _compute_patch_entries(target, parsed)
+    _check_symbols(target, code, parsed, ep0=version == PATCH_VERSION)
+    validated_patches = _compute_patch_entries(target, parsed, ep0=version == PATCH_VERSION)
     require(isinstance(raw_patches, list) and len(raw_patches) == len(validated_patches),
             f'Prebuilt patch slot count mismatch for {target.name}')
     for entry, expected in zip(raw_patches, validated_patches):
@@ -842,33 +928,40 @@ def load_prebuilt(target: Target, base_dir: Path | None = None) -> tuple[bytes, 
     return code, validated_patches, manifest
 
 
-def prebuilt_ready(base_dir: Path | None = None) -> bool:
+def prebuilt_ready(base_dir: Path | None = None, *, version: int = PATCH_VERSION) -> bool:
     """Return True iff every supported target has a complete, valid prebuilt release runtime."""
     try:
-        return all(load_prebuilt(t, base_dir) is not None for t in TARGETS)
+        return all(load_prebuilt(t, base_dir, version=version) is not None for t in release_targets(version))
     except ValueError:
         return False
 
 
 def build_prebuilt_bundle(dest_dir: Path, variant: str = 'release') -> list[dict]:
     """Compile and validate prebuilt pure open-source runtimes for all supported targets."""
-    require(variant == 'release', 'Prebuilt bundle only supports release variant')
-    dest_dir = Path(dest_dir).resolve()
+    require(variant in _VARIANT_VERSIONS, 'Prebuilt bundle only supports release variants')
+    dest_dir = Path(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
+    dest_dir = dest_dir.resolve()
 
     def _build_one(target: Target) -> dict:
-        code, _, _, manifest = compile_runtime(target, variant, dest_dir / target.name)
+        version = _patch_version(variant)
+        target = release_target(target, version)
+        folder = dest_dir / prebuilt_subdir(version)
+        code, _, _, manifest = compile_runtime(target, variant, folder / target.name)
         expected_code_len = target.known_patch_images[0][0] - (target.code_addr - BASE)
         require(len(code) == expected_code_len,
                 f'Prebuilt runtime length mismatch for {target.name}: {len(code)} != {expected_code_len}')
-        loaded = load_prebuilt(target, dest_dir)
+        loaded = load_prebuilt(target, dest_dir, version=version)
         require(loaded is not None, f'Failed to verify prebuilt bundle for {target.name}')
         return manifest
 
-    if len(TARGETS) <= 1:
-        return [_build_one(t) for t in TARGETS]
-    with ThreadPoolExecutor(max_workers=len(TARGETS)) as pool:
-        return list(pool.map(_build_one, TARGETS))
+    targets = release_targets(_patch_version(variant))
+    with ThreadPoolExecutor(max_workers=len(targets)) as pool:
+        return list(pool.map(_build_one, targets))
+
+
+def build_all_releases(dest_dir: Path) -> list[dict]:
+    return [m for variant in RELEASE_VARIANTS.values() for m in build_prebuilt_bundle(dest_dir, variant)]
 
 
 def _publish_patch_outputs(outdir: Path, target: Target, variant: str, padded: bytes, image: bytes,
@@ -911,11 +1004,14 @@ def _apply_entries(target: Target, padded: bytes, code: bytes, patches: list[dic
     return bytes(image)
 
 
-def apply_prebuilt(data: bytes, outdir: Path | None = None, *, base_dir: Path | None = None) -> tuple[bytes, dict]:
+def apply_prebuilt(data: bytes, outdir: Path | None = None, *, base_dir: Path | None = None,
+                   version: int = PATCH_VERSION) -> tuple[bytes, dict]:
     """Apply a prebuilt pure-open-source release runtime to verified stock firmware without Arm GCC."""
     target, padded = check_input(data)
-    target = _runtime_target(target, 'release')
-    loaded = load_prebuilt(target, base_dir)
+    require(version in RELEASES, 'Unsupported release version')
+    variant = RELEASE_VARIANTS[version]
+    target = _runtime_target(target, variant)
+    loaded = load_prebuilt(target, base_dir, version=version)
     require(loaded is not None, f'未找到 {target.name} 的内置预编译补丁包')
     code, patches, manifest = loaded
     product_bytes = _apply_entries(target, padded, code, patches)
@@ -926,11 +1022,11 @@ def apply_prebuilt(data: bytes, outdir: Path | None = None, *, base_dir: Path | 
             f'（{expected_sha}）不一致')
     symbols = {str(k): str(v) for k, v in (manifest.get('symbols') or {}).items()}
     if outdir is not None:
-        metadata = _publish_patch_outputs(outdir, target, 'release', padded, product_bytes,
+        metadata = _publish_patch_outputs(outdir, target, variant, padded, product_bytes,
                                           code, patches, symbols, source='prebuilt')
     else:
-        metadata = dict(variant='release', target=target.name, build_string=target.build_string,
-                        proto_version=2, patch_version=PATCH_VERSION, source='prebuilt',
+        metadata = dict(variant=variant, target=target.name, build_string=target.build_string,
+                        proto_version=2, patch_version=version, source='prebuilt',
                         sha256=actual_sha, input_sha256=digest(padded), bytes=len(product_bytes),
                         appended_start=f'0x{target.code_addr:08x}', appended_bytes=len(code), hooks=patches,
                         addrs={k: f'0x{v:08x}' for k, v in target.addrs.items()},
@@ -962,7 +1058,7 @@ def _atomic_write(path: Path, data: bytes) -> None:
 
 def build(data, variant, outdir):
     target, padded = check_input(data)
-    require(variant in ('dev', 'release') or variant in EP0_REGISTRIES, 'Unknown variant')
+    require(variant == 'dev' or variant in _VARIANT_VERSIONS or variant in EP0_REGISTRIES, 'Unknown variant')
     target = _runtime_target(target, variant)
     # Resolve only after creating the directory. On Windows, resolving a
     # missing directory can return a device path that Arm GCC cannot open.
@@ -972,7 +1068,7 @@ def build(data, variant, outdir):
     with tempfile.TemporaryDirectory(dir=outdir, prefix=f'.work_{target.name}_{variant}_') as tmp_str:
         workdir = Path(tmp_str)
         code, symbols, elf_bytes, map_bytes, su_file = _compile_runtime_artifacts(target, variant, workdir)
-        changes = _compute_patch_entries(target, symbols)
+        changes = _compute_patch_entries(target, symbols, ep0=variant in ('dev', 'release') or variant in EP0_REGISTRIES)
         if variant == 'bulk':
             (site, original_bl), (vector, original_irq) = _bulk_originals(target)
             changes.append(dict(name='bulk_init', address=f'0x{site:08x}', original=original_bl,
@@ -980,6 +1076,9 @@ def build(data, variant, outdir):
             changes.append(dict(name='bulk_irq', address=f'0x{vector:08x}', original=original_irq,
                                 new=struct.pack('<I', symbols['rt_bulk_irq'] | 1).hex()))
         image = _apply_entries(target, padded, code, changes)
+        if variant in _VARIANT_VERSIONS and variant != 'release':
+            require(digest(image) == approved_sha(target, padded),
+                    f'V{_patch_version(variant)} release SHA-256 mismatch')
 
         # Publish artifacts only after all validations succeed (including GCC .su stack report).
         _atomic_write(outdir / f'rt_{variant}.elf', elf_bytes)
@@ -997,7 +1096,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--input', type=Path, default=BACKUP)
     p.add_argument('--output', type=Path, default=ROOT/'build')
-    p.add_argument('--variant', choices=['dev', 'release', 'both', *EP0_REGISTRIES], default='both')
+    p.add_argument('--variant', choices=['dev', *RELEASE_VARIANTS.values(), 'both', *EP0_REGISTRIES], default='both')
     p.add_argument('--build-prebuilt', type=Path,
                    help='Compile pure open-source release runtimes for all supported targets into DIR (no stock dump needed)')
     args = p.parse_args()
@@ -1005,11 +1104,11 @@ def main():
         if args.variant in EP0_REGISTRIES:
             p.error('EP0 实验版不可用于预编译发布包')
         try:
-            manifests = build_prebuilt_bundle(args.build_prebuilt)
+            manifests = build_all_releases(args.build_prebuilt)
         except subprocess.CalledProcessError as e:
             raise SystemExit(e.stderr.decode() if isinstance(e.stderr, bytes) else e.stderr) from e
         for m in manifests:
-            print(f"prebuilt {m['target']}: {m['code_bytes']} bytes, code_sha256={m['code_sha256']}")
+            print(f"prebuilt V{m['patch_version']} {m['target']}: {m['code_bytes']} bytes, code_sha256={m['code_sha256']}")
         return
     data = args.input.read_bytes()
     target, padded = check_input(data)

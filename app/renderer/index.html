@@ -202,9 +202,10 @@
       <div class="view-head fw-view-head">
         <div>
           <h2>屏幕固件</h2>
-          <p class="dim">管理键盘屏幕固件更新与出厂恢复。</p>
+          <p class="dim">检查屏幕连接、验证显示或更新固件。</p>
         </div>
         <div class="view-tools">
+          <button type="button" class="pill ghost" id="fw-btn-export">导出诊断记录</button>
           <button type="button" class="pill ghost" id="fw-btn-refresh">检查状态</button>
         </div>
       </div>
@@ -215,12 +216,14 @@
             <div class="fw-emblem" id="fw-emblem" aria-hidden="true"></div>
             <div class="fw-hero-copy">
               <div class="fw-title-row">
-                <h3 class="fw-hero-title" id="fw-hero-title">正在检查固件状态…</h3>
+                <h3 class="fw-hero-title" id="fw-hero-title" aria-live="polite">正在检查固件状态…</h3>
                 <span class="fw-ver-pill hidden" id="fw-ver-pill"></span>
               </div>
               <p class="fw-hero-sub dim" id="fw-state-desc">正在读取当前键盘屏幕信息…</p>
+              <p class="fw-hero-sub dim hidden" id="fw-verify-hint"></p>
             </div>
             <div class="fw-hero-actions">
+              <button type="button" class="pill fw-cta hidden" id="fw-btn-verify" aria-describedby="fw-verify-hint" disabled>验证显示</button>
               <button type="button" class="pill fw-cta hidden" id="fw-btn-patch">立即升级</button>
               <button type="button" class="pill ghost hidden" id="fw-btn-cancel">取消</button>
             </div>
@@ -253,31 +256,48 @@
         </div>
 
         <details class="panel fw-details" id="fw-restore-panel">
-          <summary>恢复出厂固件与重新安装</summary>
+          <summary>高级选项与恢复原厂</summary>
           <div class="fw-maint-list">
+            <div class="setting hidden" id="fw-continue-row">
+              <div>
+                <div class="fw-maint-title">继续未完成的安装</div>
+                <div class="dim" id="fw-continue-desc">仅在上次未写入时继续安装，写入前会再次确认。</div>
+              </div>
+              <button type="button" class="pill" id="fw-btn-continue" disabled>继续安装</button>
+            </div>
             <div class="setting">
               <div>
-                <div class="fw-maint-title">恢复出厂屏幕固件</div>
-                <div class="dim">随时无损还原为狼蛛原厂状态，换电脑或无本地备份也可自动还原。</div>
+                <label class="fw-maint-title setting-label" for="fw-version">指定补丁版本</label>
+                <div class="dim" id="fw-version-desc">保留当前原厂版本，写入前会再次确认。</div>
+              </div>
+              <div class="fw-version-controls">
+                <select class="field" id="fw-version" aria-describedby="fw-version-desc" disabled></select>
+                <button type="button" class="pill" id="fw-btn-version" aria-describedby="fw-version-desc" disabled>强制刷入 V6</button>
+              </div>
+            </div>
+            <div class="setting hidden" id="fw-baseline-row">
+              <div>
+                <div class="fw-maint-title">官方基准固件</div>
+                <div class="dim" id="fw-baseline-desc">9 月出厂版会切换到公开版，11 月内测版保留对应原版。</div>
+              </div>
+              <button type="button" class="pill" id="fw-btn-baseline" aria-describedby="fw-baseline-desc" disabled>恢复官方基准</button>
+            </div>
+            <div class="setting">
+              <div>
+                <div class="fw-maint-title">恢复原厂（这台设备）</div>
+                <div class="dim">使用原机底包备份，或移除当前固件上的实时补丁。</div>
               </div>
               <button type="button" class="pill" id="fw-btn-restore" disabled>恢复原厂</button>
             </div>
             <div class="setting fw-backup-setting hidden" id="fw-backup-pick">
               <div>
-                <label for="fw-backup-select" class="fw-maint-title setting-label">恢复来源</label>
-                <div class="dim" id="fw-restore-hint">默认自动选择；如有多把键盘或自定义原厂备份，可在此指定。</div>
+                <label for="fw-backup-select" class="fw-maint-title setting-label">原机底包备份</label>
+                <div class="dim" id="fw-restore-hint">仅用于恢复这台设备的原厂固件。</div>
               </div>
               <div class="fw-backup-controls">
                 <select class="field fw-restore-select" id="fw-backup-select" aria-describedby="fw-restore-hint"></select>
                 <button type="button" class="pill ghost" id="fw-btn-pick-backup">浏览…</button>
               </div>
-            </div>
-            <div class="setting hidden" id="fw-reinstall-row">
-              <div>
-                <div class="fw-maint-title">重新安装当前版本</div>
-                <div class="dim">覆盖重刷当前实时固件，仅在屏幕显示异常时使用。</div>
-              </div>
-              <button type="button" class="pill" id="fw-btn-reinstall">重新安装</button>
             </div>
           </div>
         </details>

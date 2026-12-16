@@ -6,5 +6,5 @@ SECTIONS {
   .bss (NOLOAD) : { *(.bss*) *(COMMON) }
   /DISCARD/ : { *(.comment*) *(.ARM.attributes*) *(.ARM.exidx*) *(.ARM.extab*) }
 }
-ASSERT(SIZEOF(.bss) <= 0x2400, "Runtime state exceeds carved GUI heap window")
+ASSERT(SIZEOF(.bss) <= (DEFINED(LEGACY_RUNTIME) ? 0x1200 : 0x2400), "Runtime state exceeds carved GUI heap window")
 ASSERT(ADDR(.text) + SIZEOF(.text) <= 0x7f000, "Patch overlaps config page")

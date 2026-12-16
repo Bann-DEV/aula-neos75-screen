@@ -375,7 +375,8 @@ def paused_screen():
             dfu_ops.require_hid_ready()
             if dfu_ops.aula_hub_running():
                 raise RuntimeError("请先退出 Aula Hub")
-            client, resume = patch_screen.pause_service()
+            client, prior_runner, _ = patch_screen.pause_service()
+            resume = bool(prior_runner)
             for directory in dfu_ops.device_directories():
                 status = dfu_ops.running_service_status(directory)
                 if status and (status["runner"].get("state") != "stopped"

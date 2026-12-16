@@ -83,10 +83,75 @@ class StreamStats:
 
 
 @dataclass
+class _FrameAttempt:
+    seq: int
+    size: int
+    cache: bool
+    started: float
+    channel: str = "none"
+    stage: str = "idle"
+
+
+class _DisplayTrace:
+    """One connection's bounded display diagnostics, independent of the blocking I/O lock."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.latest = _FrameAttempt(0, 0, False, 0.0)
+        self.confirmed = self.dual_confirmed = self.cache_confirmed = 0
+        self.first_ms: int | None = None
+        self.first_error: dict | None = None
+
+    def begin(self, stream: bytes) -> _FrameAttempt:
+        with self._lock:
+            self.latest = _FrameAttempt(self.latest.seq + 1, len(stream), stream[:2] == c.CACHE_STREAM_MAGIC,
+                                        time.monotonic(), stage="prepare")
+            return self.latest
+
+    def mark(self, frame: _FrameAttempt | None, stage: str, channel: str | None = None) -> _FrameAttempt:
+        with self._lock:
+            if frame is None:
+                frame = self.latest
+            frame.stage = stage
+            if channel is not None:
+                frame.channel = channel
+            return frame
+
+    def fail(self, frame: _FrameAttempt, exc: Exception, stage: str | None = None) -> None:
+        with self._lock:
+            if stage is not None:
+                frame.stage = stage
+            if self.first_error is None:
+                winerror = getattr(getattr(exc, "cause", exc), "winerror", None)
+                self.first_error = dict(seq=frame.seq, stage=frame.stage, kind=type(exc).__name__,
+                                        winerror=winerror if isinstance(winerror, int) else None)
+
+    def confirm(self, frame: _FrameAttempt) -> None:
+        with self._lock:
+            frame.stage = "FRAME_DONE"
+            if frame.cache:
+                self.cache_confirmed += 1
+                return
+            self.confirmed += 1
+            if frame.channel == "dual":
+                self.dual_confirmed += 1
+            if self.first_ms is None:
+                self.first_ms = round((time.monotonic() - frame.started) * 1000)
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            frame = self.latest
+            return dict(seq=frame.seq, stage=frame.stage, channel=frame.channel, bytes=frame.size,
+                        cache=frame.cache, cache_confirmed=self.cache_confirmed, confirmed=self.confirmed,
+                        dual_confirmed=self.dual_confirmed, first_ms=self.first_ms,
+                        first_error=self.first_error.copy() if self.first_error else None)
+
+
+@dataclass
 class _StreamRun:
     depth: int
     stats: StreamStats = field(default_factory=StreamStats)
-    in_flight: deque[int] = field(default_factory=deque)  # hidden-epoch at send time, one per frame
+    in_flight: deque[tuple[int, _FrameAttempt]] = field(default_factory=deque)  # hidden epoch and send attempt
     resend: bool = False
 
 
@@ -118,6 +183,7 @@ class Screen:
         self.dual_hid_frames = 0
         self.dual_hid_error: str | None = None
         self._dual_supported = False
+        self._trace = _DisplayTrace()
         # ACKs a region-frame upload may have outstanding (1: wait for every start/block ACK). Waiting only
         # paces the host (the device handles packets in order); it is what protects the device's 32-report
         # input ring while the device redraws. A full frame redraws the whole screen after its frame-done
@@ -283,6 +349,14 @@ class Screen:
     def dual_hid_active(self) -> bool:
         """Both firmware and OS support dual transfers and no fallback has occurred."""
         return self.use_dual_hid and self._dual_supported and self.dual_hid_error is None
+
+    def display_trace(self) -> dict:
+        """Snapshot the latest realtime request and first error without accessing the device.
+
+        A replay over BA keeps the original request number. Only explicit, successful
+        FRAME_DONE results count. Cache fills have their own count and do not set first_ms.
+        """
+        return self._trace.snapshot()
 
     @property
     def capabilities(self) -> Hello:
@@ -480,9 +554,15 @@ class Screen:
 
     def enter(self) -> None:
         """Show the realtime page and (proto 2) arm its knob slot. No flash write."""
-        status = p.parse_result_status(self._realtime_request(c.RT_ENTER))
-        if status != c.ENTER_OK:
-            raise ProtocolError(f"ENTER failed with status 0x{status:02X}")
+        # stream() enters before it reads the first frame, so a failure here may have seq 0.
+        trace = self._trace.mark(None, "ENTER", "none")
+        try:
+            status = p.parse_result_status(self._realtime_request(c.RT_ENTER))
+            if status != c.ENTER_OK:
+                raise ProtocolError(f"ENTER failed with status 0x{status:02X}")
+        except (Neos75Error, OSError) as exc:
+            self._trace.fail(trace, exc, "ENTER")
+            raise
         self._set_state(True, True)
         self._entered = True
         self._start_keepalive()
@@ -574,7 +654,8 @@ class Screen:
 
     def _send_stream(self, stream_type: int, stream: bytes, persistent: bool = False,
                      on_progress: Callable[[int, int], None] | None = None,
-                     ack_timeout: float | None = None, *, frame_errors: list[Exception] | None = None) -> None:
+                     ack_timeout: float | None = None, *, frame_errors: list[Exception] | None = None,
+                     trace: _FrameAttempt | None = None) -> None:
         fast = stream[:2] in (c.REGION_STREAM_MAGIC, c.BATCH_STREAM_MAGIC, c.FILL_STREAM_MAGIC)
         direct = (not persistent) and self._hello is not None and self._hello.direct_fb
         window = self.ack_window if (direct or (fast and not self._after_full)) else 1
@@ -589,16 +670,19 @@ class Screen:
                 frame = dual.build_frame(stream_type, stream, 0 if page is None else page + 1)
                 self._drain()
                 try:
-                    done = dual.transfer(self._t, frame, self._timeouts.reply, self._timeouts.frame_done)
+                    done = dual.transfer(self._t, frame, self._timeouts.reply, self._timeouts.frame_done,
+                                         on_stage=(lambda stage: self._trace.mark(trace, stage, "dual")) if trace else None)
                 except (OSError, ProtocolError) as exc:
+                    stage = getattr(exc, "dual_hid_stage", "session")
+                    if trace is not None:
+                        self._trace.fail(trace, exc, stage)
+                    self.dual_hid_error = f"{stage}: {str(exc) or type(exc).__name__}"
                     if self._t.lost is not None:
                         raise
                     if frame_errors is None:
                         dual_error = exc
                     else:
                         frame_errors.append(exc)
-                    stage = getattr(exc, "dual_hid_stage", "session")
-                    self.dual_hid_error = f"{stage}: {str(exc) or type(exc).__name__}"
                     _log.warning("Dual HID failed, retrying the frame over BA: %s", self.dual_hid_error)
                 else:
                     self._last_activity = time.monotonic()
@@ -606,11 +690,17 @@ class Screen:
                         self.dual_hid_frames += 1
                     self._events.append(done)
                     return
+        if trace is not None:
+            self._trace.mark(trace, "BA", "ba")
         try:
             self._send_stream_windowed(stream_type, stream, persistent, window,
                                        on_progress=on_progress, ack_timeout=ack_timeout)
         except Exception as exc:
             # BA runs after the dual session has closed, outside its exception handler.
+            if isinstance(exc, (Neos75Error, OSError)):
+                exc.frame_stage = "BA"
+            if trace is not None:
+                self._trace.fail(trace, exc)
             if dual_error is not None:
                 raise exc from dual_error
             raise
@@ -705,15 +795,24 @@ class Screen:
             raise ProtocolError(f"BA block rejected (code 0x{ack.code:02X})")
         return True
 
-    def _collect(self) -> FrameResult:
+    def _collect(self, trace: _FrameAttempt | None = None) -> FrameResult:
         """Wait for the next frame-done event; after a timeout, read STATUS instead (v1 flow control)."""
+        if trace is not None:
+            self._trace.mark(trace, "FRAME_DONE reply")
         if self._events:
             done: FrameDone | None = self._events.popleft()
         else:
             reply = self._wait(lambda r: p.is_frame_done(r) and not dual.tagged(r), self._timeouts.frame_done)
             done = p.parse_frame_done(reply) if reply is not None else None
         if done is None:
+            if trace is not None:
+                self._trace.fail(trace, Timeout())
             return FrameResult(None, device_status=self.status())
+        if trace is not None:
+            if done.shown:
+                self._trace.confirm(trace)
+            elif done.status not in (c.FRAME_NOT_REALTIME, c.FRAME_SUPERSEDED):
+                self._trace.fail(trace, FrameRejected(done.status))
         return FrameResult(done.status, done.seq, done.decode_ms)
 
     def _hidden(self) -> bool:
@@ -741,15 +840,25 @@ class Screen:
         with self._io:
             # The BA replay may time out and restart. Keep the dual cause for this frame only.
             frame_errors: list[Exception] = []
+            trace = self._trace.begin(stream)
             try:
-                return self._show_stream_locked(stream_type, stream, frame_errors)
+                result = self._show_stream_locked(stream_type, stream, frame_errors, trace)
             except Exception as exc:
+                self._trace.fail(trace, exc)
                 if frame_errors:
                     raise exc from frame_errors[0]
                 raise
+            if result.hidden:
+                self._trace.mark(trace, "hidden")
+            return result
 
-    def _show_stream_locked(self, stream_type: int, stream: bytes, frame_errors: list[Exception]) -> FrameResult:
-        self._ensure_entered()
+    def _show_stream_locked(self, stream_type: int, stream: bytes, frame_errors: list[Exception],
+                            trace: _FrameAttempt) -> FrameResult:
+        try:
+            self._ensure_entered()
+        except (Neos75Error, OSError) as exc:
+            exc.frame_stage = "ENTER"
+            raise
         for attempt in range(_KNOB_RETRIES + 1):
             if self._hidden():
                 return FrameResult(None, hidden=True)
@@ -758,7 +867,7 @@ class Screen:
             epoch = self._hidden_epoch
             epochs = (self._hidden_epoch, self._shown_epoch)
             try:
-                self._send_stream(stream_type, stream, frame_errors=frame_errors)
+                self._send_stream(stream_type, stream, frame_errors=frame_errors, trace=trace)
             except Timeout:
                 # An input-queue overflow can discard a whole queued start or block (seen with fast knob
                 # turns). On proto 2 a new start replaces a stream the device is still receiving, so sending
@@ -766,7 +875,7 @@ class Screen:
                 if not self._knob() or attempt == _KNOB_RETRIES:
                     raise
                 continue
-            result = self._collect()
+            result = self._collect(trace)
             if result.status == c.FRAME_NOT_REALTIME and self._hidden_since(epoch, _HIDDEN_EVENT_WAIT_S):
                 if self._hidden() or attempt == _KNOB_RETRIES:
                     return replace(result, hidden=True)
@@ -992,19 +1101,33 @@ class Screen:
     def _push(self, run: _StreamRun, stream: bytes) -> None:
         """Send one frame once a device buffer is free, unless the slot got hidden meanwhile."""
         while len(run.in_flight) >= run.depth:
-            self._account(run, self._collect(), run.in_flight.popleft())
-        self._ensure_entered()
-        run.resend = False
-        if self._hidden():
-            run.resend = True
-            return
-        run.in_flight.append(self._hidden_epoch)
-        self._send_stream(c.STREAM_JPEG, stream)
+            self._collect_next(run)
+        trace = self._trace.begin(stream)
+        try:
+            self._ensure_entered()
+            run.resend = False
+            if self._hidden():
+                self._trace.mark(trace, "hidden")
+                run.resend = True
+                return
+            run.in_flight.append((self._hidden_epoch, trace))
+            self._send_stream(c.STREAM_JPEG, stream, trace=trace)
+        except Exception as exc:
+            self._trace.fail(trace, exc)
+            raise
         run.stats.sent += 1
 
     def _settle(self, run: _StreamRun) -> None:
         while run.in_flight:
-            self._account(run, self._collect(), run.in_flight.popleft())
+            self._collect_next(run)
+
+    def _collect_next(self, run: _StreamRun) -> None:
+        epoch, trace = run.in_flight.popleft()
+        try:
+            self._account(run, self._collect(trace), epoch)
+        except Exception as exc:
+            self._trace.fail(trace, exc)
+            raise
 
     def _wait_until_visible(self) -> bool:
         """Block while the slot is armed but hidden. False if the screen was closed meanwhile."""
