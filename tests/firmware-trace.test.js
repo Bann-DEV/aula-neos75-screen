@@ -259,6 +259,20 @@ test("one error per connection stays separate from a concurrent verification", t
   assert.doesNotMatch(JSON.stringify(rows), /private-|aaaaaaaaaaaaaaaa/);
 });
 
+test("each quick check has its own result even within the same screen session", () => {
+  const base = { source: "service", session_id: "1111222233334444", version: 6 };
+  const rows = firmwareActivity([
+    { ...base, at_ms: 1, event: "connected", dual_serialized: true },
+    { ...base, at_ms: 2, event: "quick_verify", state: "verified", first_ms: 213, observed_s: 10 },
+    { ...base, at_ms: 3, event: "quick_verify", state: "failed", code: "FRAME_TIMEOUT" },
+    { ...base, at_ms: 4, event: "lost", winerror: 1167 },
+  ]);
+  assert.deepEqual(rows.map(row => [row.mode, row.outcome]), [["screen", "error"], ["quick", "error"], ["quick", "verified"]]);
+  assert.equal(rows[1].code, "FRAME_TIMEOUT");
+  assert.equal(rows[2].first_ms, 213);
+  assert.equal(rows[2].observed_s, 10);
+});
+
 test("loss before a transfer is still visible but normal closes are not incidents", () => {
   const rows = firmwareActivity([
     { source: "service", event: "lost", at_ms: 1, winerror: 1167 },

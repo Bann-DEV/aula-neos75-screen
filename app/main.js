@@ -1000,7 +1000,9 @@ async function takeShots() {
     await wait(500);
     await run(`{
       S.status.service = { fake: false };
+      S.status.runner = { ...S.status.runner, state: "running", visible: true, error: null, error_code: null };
       S.status.device = { state: "connected", realtime: true, build: "V1.0.3 Sep  6 2026 20:47:09",
+        session_id: "1111222233334444", verification: null,
         capabilities: { proto_version: 2, patch_version: 6, flags: 255, flags2: 0x43f, dual_hid: true },
         dual_hid: { active: true, serialized: true }, display_trace: { confirmed: 120 } };
       S.fwProbe = { supported: true, platform: "win32", activity: [
@@ -1012,6 +1014,12 @@ async function takeShots() {
     }`);
     await shot("22-firmware.png");
     await run(`{
+      S.status.device.verification = { session_id: S.status.device.session_id, state: "observing", version: 6, dual_active: true };
+      renderStatus();
+    }`);
+    await shot("22b-firmware-observing.png");
+    await run(`{
+      S.status.device.verification = null;
       S.status.device.capabilities = { proto_version: 2, patch_version: 5, flags: 255, flags2: 63 };
       S.status.device.dual_hid = { active: false };
       S.fwProbe.upgrade_target = { label: "新版", build_string: "V1.0.4 Dec 15 2026 14:00:00" };

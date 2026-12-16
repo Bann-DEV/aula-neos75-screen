@@ -189,6 +189,13 @@ class Service:
             if params is not None and not isinstance(params, dict):
                 raise ApiError(400, "'params' must be dict")
             return _call_cap(lambda: e.trigger_screen_action(target, params=params))
+        if (method, path) == ("POST", "/api/screen/verify"):
+            if not isinstance(body, dict) or not isinstance(body.get("session_id"), str) or not body["session_id"]:
+                raise ApiError(400, "需要当前屏幕的 session_id")
+            try:
+                return e.verify_display(body["session_id"])
+            except RuntimeError as exc:
+                raise ApiError(409, str(exc)) from exc
         if (method, path) == ("PUT", "/api/screen/backlight"):
             from ..errors import Neos75Error
             if not isinstance(body, dict):
@@ -518,7 +525,7 @@ def _handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 token = self.headers.get("X-Neos75-Token", "")
                 if (not token
                         and url.path not in ("/api/system/power", "/api/media/now-playing",
-                                             "/api/screen/action", "/api/screen/backlight")
+                                             "/api/screen/action", "/api/screen/backlight", "/api/screen/verify")
                         and not url.path.startswith("/api/widget/feeds")
                         and not url.path.startswith("/api/widget/state")
                         and not url.path.startswith("/api/capabilities")):

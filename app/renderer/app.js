@@ -3842,7 +3842,7 @@ function firmwareActivityText(item) {
   const two = n => String(n).padStart(2, "0");
   const time = [date.getFullYear(), two(date.getMonth() + 1), two(date.getDate())].join("-") + " "
     + [date.getHours(), date.getMinutes(), date.getSeconds()].map(two).join(":");
-  const action = item.mode === "screen" ? "画面传输" : item.mode === "verify" ? "验证显示"
+  const action = item.mode === "quick" ? "快速验证" : item.mode === "screen" ? "画面传输" : item.mode === "verify" ? "验证显示"
     : item.mode === "restore" ? item.baseline ? "恢复官方基准" : "恢复原厂"
     : item.mode === "patch" ? item.force ? "指定补丁" : "更新补丁" : "固件操作";
   const title = action + (item.version ? " V" + item.version : "") + " · "
@@ -3852,7 +3852,8 @@ function firmwareActivityText(item) {
   const stage = item.stage || FW_PHASE_LABELS[item.phase] || firmwareSteps(item)[item.step - 1];
   const info = [time, issue && stage, item.code, item.winerror != null && "WinError " + item.winerror,
     item.disconnectError != null && "断开时 WinError " + item.disconnectError,
-    issue && FW_CHECKPOINT_TEXT[item.checkpoint], item.confirmed != null && "已确认 " + item.confirmed + " 帧",
+    issue && FW_CHECKPOINT_TEXT[item.checkpoint], item.first_ms != null && "画面回执 " + item.first_ms + " ms",
+    item.observed_s > 0 && "后台观察 " + item.observed_s + " 秒", item.confirmed != null && "已确认 " + item.confirmed + " 帧",
     item.dual_confirmed != null && "双通道 " + item.dual_confirmed + " 帧"].filter(Boolean).join(" · ");
   // History only contains fields explicitly allowed by firmware-trace. In
   // particular, never attach raw process output, paths or a different device.
@@ -3924,7 +3925,7 @@ function renderFirmwareActivity(probe) {
 function firmwareRecovery(code, phase, canVerify) {
   if (code === "DFU_TIMEOUT") return "未能连接升级接口。白屏时请保持供电，静置约 3 分钟后再检查状态。";
   if (code === "RESULT_MISMATCH") return "返回结果与选择的版本不符。请保持连接，重新检查版本后再操作。";
-  if (code === "DISPLAY_UNVERIFIED" || phase === "display") return "请保持供电，待连接稳定后用旋钮切到自定义页面，再点「验证显示」。";
+  if (code === "DISPLAY_UNVERIFIED" || phase === "display") return "请保持供电，待连接稳定后用旋钮切到自定义页面，再点「完整验证」确认显示。";
   if (phase === "download") return "请检查网络连接。若屏幕已进入升级模式，请保持供电并先检查状态。";
   if (["flash", "boot", "trial", "reconnect"].includes(phase)) return "请勿拔线或重复写入。保持供电等待屏幕重启，再检查状态。";
   if (phase === "backup") return "请保持连接，检查备份目录的可用空间和写入权限。";
@@ -4010,6 +4011,14 @@ function renderFirmwareView() {
     && result.info?.realtime === true && result.info.proto_version === 2
     && firmwareFeaturesMatch(firmwareRelease(result.info.patch_version), result.info);
   const displayFailed = unverified || result?.code === "DISPLAY_UNVERIFIED";
+  const quick = official && dev.session_id && dev.verification?.session_id === dev.session_id
+    && dev.verification.version === curPatchVer ? dev.verification : null;
+  const quickBusy = quick?.state === "waiting" || quick?.state === "observing";
+  const quickFailed = quick?.state === "failed";
+  const quickReady = official && !!build && !blocked && !inDfu && !transferIssue && !displayFailed
+    && !result?.code && result?.mode !== "awaiting_boot" && !quickFailed
+    && !!dev.session_id && "verification" in dev && !!dev.display_trace && typeof dev.dual_hid?.active === "boolean"
+    && !dev.error && !dev.error_code && st.runner?.state === "running" && !st.runner.error && !st.runner.error_code;
   const isPatchedLatest = patched && !blocked && !fwUp && curPatchVer === latestPatchVer;
   const isPatchUpgradeable = !!fwUp;
   const isStock = !sim && isStockScreenStatus(st);
@@ -4100,7 +4109,7 @@ function renderFirmwareView() {
     emblemSvg = FW_EMBLEM_SVG.ok;
     ctaText = "重新打补丁";
     showCta = true;
-  } else if (verified) {
+  } else if (verified && !quick) {
     titleText = "当前页面已确认显示";
     descText = result.display?.dual_confirmed > 0 ? "双通道 HID 画面已通过持续显示验证。" : "已通过持续显示验证。";
     pillText = `第 ${curPatchVer} 版`;
@@ -4188,6 +4197,28 @@ function renderFirmwareView() {
     descText = "请退出官方 Aula Hub，保持 USB 连接。";
   }
 
+  if (quick && !blocked && !running && !inDfu && !showCta && !displayFailed && !transferIssue) {
+    if (quickFailed) {
+      titleText = "快速验证未通过";
+      descText = quick.code === "FRAME_TIMEOUT" ? "没有收到新画面回执，请将旋钮切到自定义页面，再做完整验证。"
+        : "显示连接或传输状态发生变化，请查看异常记录。";
+      emblemCls = "warn";
+      emblemSvg = FW_EMBLEM_SVG.warn;
+    } else if (quickReady && st.runner.visible !== false) {
+      if (quick.state === "waiting") {
+        titleText = "正在验证当前画面";
+        descText = "等待屏幕确认收到新画面。";
+        emblemCls = "accent busy";
+        emblemSvg = FW_EMBLEM_SVG.busy;
+      } else if (quick.state === "observing" || quick.state === "verified") {
+        titleText = "当前页面已确认显示";
+        descText = quick.state === "observing" ? "正在后台观察 10 秒，你可以继续使用。"
+          : "连续 10 秒未发现传输异常或断连。";
+        emblemCls = "ok";
+        emblemSvg = FW_EMBLEM_SVG.ok;
+      }
+    }
+  }
   if (heroTitle.textContent !== titleText) heroTitle.textContent = titleText;
   if (desc.textContent !== descText) desc.textContent = descText;
   if (emblem) {
@@ -4205,7 +4236,7 @@ function renderFirmwareView() {
   if (hero) hero.classList.toggle("upgrade-ready", showCta);
   hero.classList.toggle("running", running);
   $("#fw-versions").classList.toggle("hidden", running || (!baselineCurrent && (blocked || inDfu || sim || dev.state !== "connected")));
-  $("#fw-btn-issues").classList.toggle("hidden", running || checking || !(unstable || transferIssue));
+  $("#fw-btn-issues").classList.toggle("hidden", running || checking || !(unstable || transferIssue || quickFailed));
   $("#fw-checked").textContent = !running && !checking && firmwareCheckedAt ? "上次检查 " + firmwareCheckedAt : "";
   $("#fw-check-label").textContent = checking ? "正在检查…" : "检查更新";
   const visibleBuild = !sim && !blocked ? build : "";
@@ -4229,15 +4260,28 @@ function renderFirmwareView() {
   const canVerify = supported && !checking && !running && !sim && !conflict && !baselineCurrent
     && (inDfu || unstable || (idle ? idlePatchReady : !isStock && (!patched || official)));
   const verifyButton = $("#fw-btn-verify"), hint = $("#fw-verify-hint");
-  verifyButton.disabled = !canVerify;
+  const switchPage = quickReady && st.runner.visible === false;
+  verifyButton.dataset.quickSession = canVerify && quickReady ? dev.session_id : "";
+  verifyButton.disabled = !canVerify || quickBusy || switchPage;
+  verifyButton.textContent = quickBusy ? (quick.state === "observing" ? "后台观察中" : "正在验证…")
+    : quickReady ? "快速验证" : "完整验证";
+  $("#fw-full-row").classList.toggle("hidden", !canVerify || !quickReady);
+  $("#fw-btn-full").disabled = !canVerify || !quickReady || quickBusy;
   verifyButton.classList.toggle("hidden", !canVerify);
   verifyButton.classList.toggle("primary", !showCta);
-  hint.classList.toggle("hidden", !canVerify);
-  hint.textContent = inDfu || dev.state !== "connected"
-    ? "验证不刷写固件。重连后将启动当前页面并检查画面。"
-    : dev.dual_hid?.active ? `验证会启动当前页面，保留${activeHidLabel(dev.dual_hid)}，不刷写固件。`
-    : caps.dual_hid && dev.dual_hid?.active === false ? "验证会使用常规 HID 显示当前页面，不刷写固件。"
-    : "验证会启动当前页面，不刷写固件。";
+  if (switchPage && !quickBusy) hint.textContent = "请先用旋钮切到自定义页面。";
+  else if (quickReady || quickBusy) {
+    // On older releases the upgrade keeps the headline. Show the result next to the button instead.
+    if (quick?.state === "observing") hint.textContent = showCta ? "画面已确认，后台观察 10 秒，可继续使用。" : "";
+    else if (quick?.state === "verified" && showCta) hint.textContent = "稳定性验证已通过。";
+    else hint.textContent = (showCta ? "快速验证" : "") + "约需 1–3 秒，不中断显示。";
+  } else if (inDfu || dev.state !== "connected") {
+    hint.textContent = "重连后将启动当前页面并完整验证，不刷写固件。";
+  } else {
+    const channel = dev.dual_hid?.active ? "保留" + activeHidLabel(dev.dual_hid) : "使用常规 HID";
+    hint.textContent = `完整验证约需 90 秒，暂停显示并${channel}，不刷写固件。`;
+  }
+  hint.classList.toggle("hidden", !canVerify || !hint.textContent);
   verifyButton.title = hint.textContent;
   btnPatch.textContent = ctaText || "立即升级";
   btnPatch.classList.toggle("hidden", !showCta || running);
@@ -4647,9 +4691,21 @@ async function startFirmware(mode, extra = {}) {
   if (force && (mode !== "patch" || version !== Number($("#fw-version").value)
       || !FW_RELEASES.some(item => item.version === version))) return;
   if (!force && extra.force) return;
-  const button = $(baseline ? "#fw-btn-baseline" : verifying ? "#fw-btn-verify" : mode === "restore" ? "#fw-btn-restore"
+  const button = $(baseline ? "#fw-btn-baseline" : verifying ? (extra.full ? "#fw-btn-full" : "#fw-btn-verify") : mode === "restore" ? "#fw-btn-restore"
     : force ? "#fw-btn-version" : extra.continueDfu ? "#fw-btn-continue" : "#fw-btn-patch");
   if (button.disabled) return;
+  if (verifying && button.dataset.quickSession) {
+    // Never silently escalate a stale click to a job that pauses the display.
+    button.disabled = true;
+    try {
+      await api("POST", "/api/screen/verify", { session_id: button.dataset.quickSession });
+    } catch (err) {
+      toast(errMessage(err), true);
+    }
+    await reloadStatus();
+    renderFirmwareView();
+    return;
+  }
   const expectDfu = !verifying && !!S.fwProbe?.dfu_present;
   const previousDevice = S.status?.device;
   const expectedBuild = !expectDfu && previousDevice?.state === "connected" ? firmwareBuild(previousDevice.build) : "";
@@ -4953,6 +5009,17 @@ function connectEvents() {
         renderMacPermissions();
         S.pages = e.pages;
         renderCycle(); renderLibrary(); renderStatus();
+        break;
+      case "display_verification":
+        void reloadStatus();
+        if (e.state === "failed" || e.state === "verified") {
+          void refreshFirmwareActivity();
+          if (e.state === "failed" && !S.fwJob?.active) toast("快速验证未通过，请查看固件页的异常记录。", true);
+        }
+        break;
+      case "display_trace":
+        if (s?.device?.session_id === e.session_id) void reloadStatus();
+        if (e.event === "transfer_error") void refreshFirmwareActivity();
         break;
       case "runner": case "device": case "settings":
         reloadStatus();
@@ -5329,6 +5396,7 @@ function wire() {
     if ($("#fw-history-panel").open) void refreshFirmwareActivity();
   };
   $("#fw-btn-verify").onclick = () => startFirmware("verify");
+  $("#fw-btn-full").onclick = () => startFirmware("verify", { full: true });
   $("#fw-btn-patch").onclick = () => startFirmware("patch");
   $("#fw-btn-continue").onclick = () => startFirmware("patch", { continueDfu: true });
   $("#fw-version").onchange = () => renderFirmwareView();

@@ -915,6 +915,71 @@ test("V6 verification shows the active transport even when firmware advertises b
   assert.equal(get("#fw-btn-patch").classes.has("hidden"), true);
 });
 
+function runningDisplay(version = 6) {
+  const ui = firmwareSession(version);
+  ui.state.status.pages = ui.state.pages;
+  ui.state.status.runner = { state: "running", visible: true };
+  Object.assign(ui.state.status.device, {
+    dual_hid: { active: version === 6 }, display_trace: { confirmed: 5 }, verification: null,
+  });
+  ui.run("renderFirmwareView()");
+  return ui;
+}
+
+test("normal verification checks the active display without starting a firmware job or hiding upgrades", async () => {
+  for (const version of [5, 6]) {
+    const { run, state, starts, context, get } = runningDisplay(version);
+    const dev = state.status.device;
+    const calls = [];
+    context.api = async (method, path, body) => {
+      if (method === "POST") calls.push([path, { ...body }]);
+      return state.status;
+    };
+    assert.equal(get("#fw-btn-verify").text, "快速验证");
+    await run('startFirmware("verify")');
+    assert.deepEqual(calls, [["/api/screen/verify", { session_id: dev.session_id }]]);
+    assert.deepEqual(starts, []);
+    assert.equal(state.fwJob, null);
+    dev.verification = { session_id: dev.session_id, version, state: "observing" };
+    run("renderFirmwareView()");
+    assert.equal(get("#fw-btn-verify").disabled, true);
+    assert.match(get("#fw-state-desc").text + get("#fw-verify-hint").text, /后台观察 10 秒/);
+    if (version === 5) assert.equal(get("#fw-btn-patch").disabled, false);
+    dev.verification.state = "verified";
+    run("renderFirmwareView()");
+    assert.match(get("#fw-state-desc").text + get("#fw-verify-hint").text, /未发现传输异常|稳定性验证已通过/);
+    dev.session_id = "another";
+    run("renderFirmwareView()");
+    assert.doesNotMatch(get("#fw-state-desc").text + get("#fw-verify-hint").text, /未发现传输异常|稳定性验证已通过/);
+    await run('startFirmware("verify", { full: true })');
+    assert.deepEqual(starts, [{ mode: "verify" }]);
+  }
+});
+
+test("a hidden page prompts a knob turn, errors and unconfirmed writes keep full verification", async () => {
+  const { run, state, starts, get } = runningDisplay();
+  state.status.runner.visible = false;
+  run("renderFirmwareView()");
+  assert.match(get("#fw-verify-hint").text, /旋钮/);
+  await run('startFirmware("verify")');
+  assert.deepEqual(starts, []);
+  state.status.runner.visible = true;
+  const dev = state.status.device;
+  dev.verification = { session_id: dev.session_id, version: 6, state: "failed", code: "FRAME_TIMEOUT" };
+  run("renderFirmwareView()");
+  assert.match(get("#fw-hero-title").text, /未通过/);
+  assert.equal(get("#fw-btn-verify").text, "完整验证");
+  dev.verification = null;
+  dev.display_trace.first_error = { stage: "EP0" };
+  run("renderFirmwareView()");
+  assert.equal(get("#fw-btn-verify").text, "完整验证");
+  dev.display_trace.first_error = null;
+  state.fwJob = { mode: "patch", step: 6, logs: [], result: { type: "done", mode: "patch", display_verified: false } };
+  run("renderFirmwareView()");
+  await run('startFirmware("verify")');
+  assert.deepEqual(starts, [{ mode: "verify" }]);
+});
+
 test("verification starts only on request, does not flash and stays cancellable through all four stages", async () => {
   for (const scenario of ["dfu", "absent", "unstable", 3, 4, 5, 6]) {
     const { run, state, starts, get } = firmwareSession(typeof scenario === "number" ? scenario : null);
@@ -1074,7 +1139,7 @@ test("firmware write and boot alone never imply verified display, on any support
         result.display_verified = flag;
         run("renderFirmwareView()");
         assert.equal(get("#fw-hero-title").text.includes("已确认显示"), flag === true);
-        if (!flag) assert.match(get("#fw-result").text, /画面尚未确认.*验证显示/);
+        if (!flag) assert.match(get("#fw-result").text, /画面尚未确认.*完整验证/);
         else assert.match(get("#fw-ver-pill").text, new RegExp(`第 ${version} 版`));
       }
     }

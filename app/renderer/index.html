@@ -241,7 +241,7 @@
                 <button type="button" class="pill hidden" id="fw-btn-verify" aria-describedby="fw-verify-hint" disabled>验证显示</button>
                 <button type="button" class="pill hidden" id="fw-btn-issues" aria-controls="fw-history-panel">查看异常记录</button>
                 <button type="button" class="pill ghost hidden" id="fw-btn-cancel">取消</button>
-                <span class="dim hidden" id="fw-verify-hint"></span>
+                <span class="dim hidden" id="fw-verify-hint" role="status"></span>
               </div>
             </div>
           </div>
@@ -297,6 +297,13 @@
             版本选择与恢复<span class="dim" id="fw-maint-preview">指定补丁版本或恢复原厂</span>
           </summary>
           <div class="fw-maint-list">
+            <div class="setting hidden" id="fw-full-row">
+              <div>
+                <div class="fw-maint-title">完整验证</div>
+                <div class="dim" id="fw-full-desc">暂停当前显示并重新检查启动和传输，约需 90 秒，不刷写固件。</div>
+              </div>
+              <button type="button" class="pill" id="fw-btn-full" aria-describedby="fw-full-desc" disabled>开始完整验证</button>
+            </div>
             <div class="setting hidden" id="fw-continue-row">
               <div>
                 <div class="fw-maint-title">继续未完成的安装</div>

@@ -1573,10 +1573,7 @@ button.pill.fw-cta:active { opacity: .92; }
 .fw-hero-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 23px; }
 .fw-hero-actions:not(:has(button:not(.hidden))) { display: none; }
 .fw-hero-actions .pill { min-block-size: 36px; height: 36px; padding: 0 21px; font-size: 13px; }
-#fw-verify-hint { font-size: 12px; }
-.fw-hero-actions:has(:is(#fw-btn-patch, #fw-btn-issues):not(.hidden)) #fw-verify-hint {
-  position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
-}
+#fw-verify-hint { font-size: 12px; line-height: 1.5; }
 
 /* Etched traces and four rows of pins share a 10 px pitch. */
 .fw-art { position: absolute; right: 18%; top: 50%; width: 400px; height: 250px; transform: translate(50%, -50%);

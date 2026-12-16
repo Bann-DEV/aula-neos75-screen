@@ -494,6 +494,11 @@ class WidgetRunner:
             self._notify_foreground_change(w, False)
         self._wake.set()
 
+    def request_repaint(self) -> None:
+        """Send the next visible frame even for a static page. Keep page selection and HID ownership."""
+        self._force.set()
+        self._wake.set()
+
     def _leave_page(self) -> None:
         with self._input_lock:
             self._foreground = None
@@ -969,7 +974,8 @@ class WidgetRunner:
                     source = sources[widget]
                     frame, _, wait_s = source.current(started, library.page_label(self.index))
                     force = self._force.is_set()
-                    self._force.clear()
+                    if force:
+                        self._force.clear()
                     frame_changed = force or self._last_frame is not frame
                     if frame_changed:
                         self._changed_at = time.monotonic()
@@ -1005,7 +1011,8 @@ class WidgetRunner:
                 self._update_tab(page, {**data, "frame": tick}, widget=widget)
                 capture_key, captured = _capture(page)
                 force = self._force.is_set()
-                self._force.clear()
+                if force:
+                    self._force.clear()
                 if not force and capture_key == self._last_capture and self._last_frame is not None:
                     frame = self._last_frame
                     frame_changed = False

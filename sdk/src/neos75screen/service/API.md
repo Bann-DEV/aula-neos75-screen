@@ -36,6 +36,7 @@ The screen is opened only while the runner runs; `stop` releases it for other to
 | `DELETE /api/widget/state/{ns}` | 需 `X-Neos75-Token` 请求头 | 删除并清空 `state:{ns}` 的持久状态与规则，通知订阅页 |
 | `POST /api/screen/action` | 需 `X-Neos75-Token` 请求头；`{"action": str}` 或 `{"trigger": str}`（可选 `params`） | 向当前可见前台页面派发动作 ID 或屏幕控制槽位触发器（`screen:primary`～`screen:right`）：若页面声明 `data-control`（如 `timer`、`state:my_app`），直接路由到对应后台能力 `invoke()`；否则推入前台页面下一帧的 `DATA.frame.actions` |
 | `PUT /api/screen/backlight` | 需 `X-Neos75-Token` 请求头；`{"percent": 0..100 \| null}` 或 `{"restore": true}` | V5 固件 RAM 级实时 PWM 背光（0% 息屏至 100% 满亮，`null` / `restore: true` 恢复原厂亮度），全程零 Flash 擦写，切回原厂页、退出实时或超时自动还原；返回 `{ok, percent, override}` |
+| `POST /api/screen/verify` | `{session_id}` | 快速验证正在显示的自定义页面，返回 `device.verification`。只接受请求头鉴权。连接变化、刷写保护期、当前传输异常或停留在原厂页面时返回 409。 |
 | `GET /api/screen/diag` | | V5 固件只读硬件诊断快照：`{direct_fb, backlight_override, backlight_percent, stock_backlight_percent, overflow_count, dma2d_ops, flips, lcd_l0_addr, front_addr, ring_peak, tx_peak}` |
 | `GET /api/widget/feeds` | 需 `X-Neos75-Token` 请求头 | 列出系统、内置能力与外部推送频道元数据（`{v, topics: {name: {channel, kind, v, rev, state, has_task?, has_quota?, updated_at, expires_at?}}}`），不含私密正文 |
 | `PUT /api/widget/feeds/{channel}` | 需 `X-Neos75-Token` 请求头；允许 `agent[:名称]`、`custom:<名称>`、`status[:名称]`，正文上限 16 KiB，嵌套上限 6 层 | 写入外部数据频道（活跃外部频道总上限 32）：① `agent[:名称]` 推送任务（`source`, `project`, `state`: `running\|waiting\|done\|error\|idle`, `title`, `progress`, `ttl`/`task_ttl`）与/或套餐用量（`windows`: `[{label, used, reset?}]`, `quota_ttl`），`replace: true` 整频道替换；② `custom:<名称>` 通用 JSON 推送，接受 `{"data": <JSON值>, "ttl"?: 5..86400, "state"?: "ready"\|"stale"}` 或直接传入 JSON 对象（可选 `ttl`，省略时常驻内存直至清除或重启）；③ `status[:名称]` 状态灯牌临时覆盖（`{"mode": "onair"\|"meeting"\|"focus"\|"away", "sub"?: str≤80, "ttl"?: 5..86400}`，默认 TTL 3600 秒）。系统保留主题返回 403，频控超限返回 429，超上限返回 409 |
@@ -194,6 +195,8 @@ knob is on a stock page (nothing is sent then).
 | `knobs` | `config`: the knob actions changed; VIA enable/restore also includes `via_enhanced` |
 | `keyboard` | as `status.keyboard` |
 | `frame` | `frame_version` after each successful screen update. Fetch the latest `/api/screen.jpg` once if several events arrive during a fetch. |
+| `display_trace` | `session_id`, `event` (`first_frame` / `transfer_error`)。首次收到画面回执或出现传输错误时通知客户端刷新连接状态。 |
+| `display_verification` | 与 `device.verification` 相同。等待新前台画面回执 `waiting`（最多 3 秒），收到后在原会话中后台观察 `observing`（10 秒），最后为 `verified` 或 `failed`。重复请求不会重置计时。刷写后的完整验收仍由刷写工具执行。 |
 | `tick` | `fps`, `frames`, `page_index`, `visible`, `frame_version` (sent when one changes, ≤ 1/s) |
 | `selection` | `pages` (also when the selection file was edited by someone else) |
 | `runner`, `device` | `state`, `error`, `error_code` (`STOCK_FIRMWARE`, `DEVICE_ABSENT`, `DEVICE_LOST`, `SCREEN_BOOTING`, `BROWSER_MISSING`, `BROWSER_FAILED`, `SCREEN_TIMEOUT`, `SCREEN_PROTOCOL`, `PAGE_CONFIG`, `UNKNOWN`) (+ `info` for device) |

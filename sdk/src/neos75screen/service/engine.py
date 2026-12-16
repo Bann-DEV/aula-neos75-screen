@@ -19,6 +19,7 @@ import threading
 import uuid
 import time
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl
@@ -40,6 +41,49 @@ TRIAL_BOOT_WAIT_S = 85.0  # allow for the boot animation and the release firmwar
 UNSTABLE_HINT = "屏幕启动后反复断开，已暂停自动重连。请保持供电，待屏幕稳定后再手动开始显示。"
 TICK_S = 1.0
 LOG_LINES = 300
+VERIFY_FRAME_S = 3.0
+VERIFY_OBSERVE_S = 10.0
+
+
+@dataclass
+class _DisplayCheck:
+    session_id: str
+    version: int
+    dual: bool
+    started: float
+    confirmed: int = 0
+    dual_confirmed: int = 0
+    state: str = "waiting"
+    received: float | None = None
+    code: str | None = None
+
+    @property
+    def active(self) -> bool:
+        return self.state in ("waiting", "observing")
+
+    def snapshot(self) -> dict:
+        return dict(session_id=self.session_id, version=self.version, state=self.state, code=self.code,
+                    dual_active=self.dual, confirmed=self.confirmed, dual_confirmed=self.dual_confirmed,
+                    first_ms=None if self.received is None else round((self.received - self.started) * 1000))
+
+    def sample(self, trace: dict, now: float, *, baseline: bool = False) -> None:
+        count, dual = trace.get("confirmed"), trace.get("dual_confirmed")
+        if (type(count) is not int or type(dual) is not int or not 0 <= dual <= count
+                or count < self.confirmed or dual < self.dual_confirmed or (dual and not self.dual)):
+            self.code = "INVALID_COUNTERS"
+            return
+        fresh = count > self.confirmed and (not self.dual or dual > self.dual_confirmed)
+        self.confirmed, self.dual_confirmed = count, dual
+        if baseline:
+            return
+        if self.received is not None:
+            if now - self.received >= VERIFY_OBSERVE_S:
+                self.state = "verified"
+        elif now - self.started >= VERIFY_FRAME_S:
+            self.code = "FRAME_TIMEOUT"
+        elif fresh:
+            self.received = now
+            self.state = "observing"
 
 
 class EventBus:
@@ -244,6 +288,7 @@ class Engine:
         self._last_display_trace: dict | None = None
         self._history_lock = threading.Lock()
         self._trace_id: str | None = None
+        self._verification: _DisplayCheck | None = None
         self._trace_seen = (False, False)
         self._interrupt = threading.Event()   # set by stop(): ends the waits between connection attempts
         self._thread: threading.Thread | None = None
@@ -386,7 +431,8 @@ class Engine:
             if event == "connected":
                 self._trace_id = uuid.uuid4().hex[:16]
                 self._trace_seen = (False, False)
-            entry = dict(at_ms=int(time.time() * 1000), event=event, session_id=self._trace_id, **fields)
+            entry = dict(at_ms=int(time.time() * 1000), event=event, session_id=self._trace_id)
+            entry.update(fields)  # an interrupted check belongs to the session that just ended
             if trace:
                 entry["trace"] = trace
             if event in ("lost", "closed"):
@@ -405,6 +451,69 @@ class Engine:
                     file.write(json.dumps(entry, separators=(",", ":")) + "\n")
             except OSError:
                 pass
+        # "running" precedes the first frame. Refresh only at milestones, even on static pages.
+        if event in ("first_frame", "transfer_error"):
+            self.bus.publish("display_trace", {"session_id": entry["session_id"], "event": event})
+
+    def _display_problem(self, session_id: str, trace: dict) -> str | None:
+        if (not session_id or session_id != self._trace_id or self._screen is None or self._runner is None
+                or self.runner_state != "running" or self.device_state != "connected" or not self._want_run):
+            return "SESSION_ENDED"
+        if (self.runner_error or self.runner_error_code or self.device_error or self.device_error_code
+                or trace.get("first_error") or self._screen.dual_hid_error):
+            return "TRANSFER_ERROR"
+        return None
+
+    def verify_display(self, session_id: str) -> dict:
+        """Check a running display without stopping it or probing USB again."""
+        with self._lock:
+            screen = self._screen
+            trace = screen.display_trace() if screen else {}
+            caps = self.device_info.get("capabilities", {})
+            if (self._uploading or self._sleeping or self.fake
+                    or any(_flash_lock_active(d) for d in {data_dir(), self.config.parent})):
+                raise RuntimeError("当前无法快速验证，请稍后再试。")
+            if (self._display_problem(session_id, trace) or not self.device_info.get("realtime")
+                    or not self.device_info.get("build") or caps.get("proto_version") != 2
+                    or not caps.get("patch_version") or (screen.dual_hid_active and not caps.get("dual_hid"))):
+                raise RuntimeError("屏幕连接或传输状态已变化，请重新检查。")
+            if self._verification and self._verification.active:
+                return self._verification.snapshot()
+            if self.visible is False:
+                raise RuntimeError("请先用旋钮切到自定义页面。")
+            now = time.monotonic()
+            check = _DisplayCheck(session_id, caps["patch_version"], screen.dual_hid_active, now)
+            check.sample(trace, now, baseline=True)
+            if check.code:
+                raise RuntimeError("画面确认计数异常，请重新检查。")
+            self._verification = check
+            self._runner.request_repaint()
+            self.bus.publish("display_verification", check.snapshot())
+            return check.snapshot()
+
+    def _update_verification(self) -> None:
+        with self._lock:
+            check = self._verification
+            if not check or not check.active:
+                return
+            trace = self._screen.display_trace() if self._screen else {}
+            now = time.monotonic()
+            previous = check.state
+            check.code = self._display_problem(check.session_id, trace)
+            if not check.code:
+                if self._screen.dual_hid_active != check.dual:
+                    check.code = "CHANNEL_CHANGED"
+                else:
+                    check.sample(trace, now)
+            if check.code:
+                check.state = "failed"
+            if previous == check.state:
+                return
+            data = check.snapshot()
+            if not check.active:
+                self._record_display("quick_verify", **data, elapsed_ms=round((now - check.started) * 1000),
+                                     observed_s=int(now - check.received) if check.received is not None else 0)
+            self.bus.publish("display_verification", data)
 
     # --- selection -----------------------------------------------------------------------------------
 
@@ -861,6 +970,8 @@ class Engine:
             finally:
                 with self._lock:
                     self._runner = None
+                    self._update_verification()
+                    self._verification = None
                 self._on_foreground_change(None, False)
                 self.capabilities.sync_demand(set())
                 self.capabilities.on_media_track(None)
@@ -1232,6 +1343,9 @@ class Engine:
         self.bus.publish("knob_action", info)
 
     def _on_update(self, frame) -> None:  # noqa: ANN001
+        check = self._verification
+        if check and check.state == "waiting":
+            self._update_verification()
         # A 100 ms gate halves a steady 12 fps stream. Let the mirror coalesce updates while a JPEG loads.
         self._frame_version += 1
         self.bus.publish("frame", {"frame_version": self._frame_version})
@@ -1541,6 +1655,7 @@ class Engine:
     def status(self, port: int | None = None) -> dict:
         runner = self._runner
         screen = self._screen
+        check = self._verification
         pages = self.selection()
         index = runner.index if runner is not None else None
         return {
@@ -1552,6 +1667,7 @@ class Engine:
             "device": {"state": self.device_state, "error": self.device_error, "error_code": self.device_error_code,
                        "fake": self.fake, **self.device_info,
                        "session_id": self._trace_id,
+                       "verification": check.snapshot() if check and check.session_id == self._trace_id else None,
                        "display_trace": screen.display_trace() if screen is not None and hasattr(screen, "display_trace") else None,
                        "last_display_trace": self._last_display_trace,
                        **({"dual_hid": {"active": screen.dual_hid_active, "frames": screen.dual_hid_frames,
@@ -1585,6 +1701,7 @@ class Engine:
         while not self._closed.wait(TICK_S):
             try:
                 self._record_display("sample", self._screen)
+                self._update_verification()
                 self.feeds.expire_due()
                 keyboard = self._keyboard()
                 if keyboard != self.keyboard:

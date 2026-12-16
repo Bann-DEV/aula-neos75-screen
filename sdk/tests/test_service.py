@@ -14,6 +14,7 @@ import urllib.request
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -328,6 +329,128 @@ def test_knob_and_screen_need_a_running_fake(service) -> None:  # noqa: ANN001
     with pytest.raises(ApiFailure) as err:
         api.get("/api/nothing")
     assert err.value.status == 404
+
+
+@pytest.fixture
+def display_check(service, home, monkeypatch):
+    svc, api = service
+    engine = svc.engine
+    # Drive the ticker explicitly. No real runner thread or device is opened.
+    engine._closed.set()
+    engine._ticker.join(2)
+    engine.clock = time.monotonic()
+    monkeypatch.setattr(engine_module, "time", SimpleNamespace(time=time.time, monotonic=lambda: engine.clock))
+    trace = dict(confirmed=4, dual_confirmed=3, cache_confirmed=10, first_error=None)
+    screen = SimpleNamespace(display_trace=lambda: trace.copy(), dual_hid_active=True, dual_hid_error=None,
+                             dual_hid_frames=3, dual_hid_serialized=True, capabilities=SimpleNamespace(host_pages=True))
+    engine._screen = screen
+    engine._runner = engine_module.ServiceRunner([home], screen=screen)
+    engine._trace_id = "1111222233334444"
+    engine.fake = False
+    engine._want_run = engine.visible = True
+    engine.runner_state, engine.device_state = "running", "connected"
+    engine.device_info = dict(build="V1.0.3 Nov 11 2026 00:21:02", realtime=True,
+                              capabilities=dict(proto_version=2, patch_version=6, dual_hid=True))
+    yield engine, api, trace
+    engine.fake = True
+    engine._runner = engine._screen = None
+
+
+def test_display_milestones_refresh_static_pages_only_on_first_ack_and_first_error(display_check):
+    e, _, trace = display_check
+    events = e.bus.subscribe()
+    trace.update(confirmed=0, dual_confirmed=0)
+    e._record_display("sample", e._screen)
+    for count in (1, 2, 3):
+        trace.update(confirmed=count, dual_confirmed=count)
+        e._record_display("sample", e._screen)
+    trace["first_error"] = {"kind": "Timeout"}
+    e._record_display("sample", e._screen)
+    assert [(ev["session_id"], ev["event"]) for ev in _drain(events) if ev["type"] == "display_trace"] == [
+        (e._trace_id, "first_frame"), (e._trace_id, "transfer_error")]
+
+
+@pytest.mark.parametrize("dual", [True, False])
+def test_quick_verify_requires_a_new_foreground_ack_then_observes_in_service(display_check, home, dual):
+    e, api, trace = display_check
+    sid = e._trace_id
+    if not dual:
+        e._screen.dual_hid_active = False
+        e.device_info["capabilities"].update(patch_version=5, dual_hid=False)
+        trace["dual_confirmed"] = 0
+    def start():
+        return api.post("/api/screen/verify", {"session_id": sid})
+    events = e.bus.subscribe()
+    assert start()["state"] == "waiting"
+    runner = e._runner
+    assert runner._force.is_set() and runner._wake.is_set()
+    runner._force.clear()
+    trace["cache_confirmed"] += 1
+    e._update_verification()
+    assert start()["state"] == "waiting" and not runner._force.is_set()
+    if dual:
+        trace["confirmed"] += 1
+        e._on_update(None)
+        assert e._verification.state == "waiting"
+        trace["dual_confirmed"] += 1
+    e.clock += 0.2
+    trace["confirmed"] += 1
+    e._on_update(None)
+    assert api.get("/api/status")["device"]["verification"]["state"] == "observing"
+    assert start()["state"] == "observing"
+    e.clock += 10
+    e._update_verification()
+    assert e._runner is runner and e._trace_id == sid and e.runner_state == "running"
+    assert [ev["state"] for ev in _drain(events) if ev["type"] == "display_verification"] == [
+        "waiting", "observing", "verified"]
+    row = json.loads((home / "screen-history.jsonl").read_text(encoding="utf-8"))
+    assert row["event"] == "quick_verify" and row["state"] == "verified" and row["observed_s"] == 10
+    assert row["first_ms"] == 200
+
+
+@pytest.mark.parametrize("problem", ["SESSION_ENDED", "CHANNEL_CHANGED", "TRANSFER_ERROR", "INVALID_COUNTERS",
+                                     "FRAME_TIMEOUT"])
+def test_quick_verify_never_passes_on_error_or_connection_change(display_check, home, problem):
+    e, api, trace = display_check
+    sid = e._trace_id
+    api.post("/api/screen/verify", {"session_id": sid})
+    if problem == "FRAME_TIMEOUT":
+        e.clock += 4
+    else:
+        trace.update(confirmed=5, dual_confirmed=4)
+        e._on_update(None)
+        e.clock += 11
+        if problem == "SESSION_ENDED":
+            e._trace_id = None
+        elif problem == "CHANNEL_CHANGED":
+            e._screen.dual_hid_active = False
+        elif problem == "TRANSFER_ERROR":
+            trace["first_error"] = {"kind": "Timeout"}
+        else:
+            trace["confirmed"] -= 1
+    e._update_verification()
+    e._update_verification()
+    row = json.loads((home / "screen-history.jsonl").read_text(encoding="utf-8"))
+    assert row["session_id"] == sid and row["state"] == "failed" and row["code"] == problem
+
+
+def test_quick_verify_refuses_stale_hidden_and_flashing_sessions(display_check, home):
+    e, api, trace = display_check
+    sid = e._trace_id
+    def rejected(payload, status=409):
+        with pytest.raises(ApiFailure) as err:
+            api.post("/api/screen/verify", payload)
+        assert err.value.status == status and not e._runner._force.is_set()
+    rejected({}, 400)
+    rejected({"session_id": "other"})
+    e.visible = False
+    rejected({"session_id": sid})
+    e.visible = True
+    trace["first_error"] = {"stage": "EP0"}
+    rejected({"session_id": sid})
+    trace["first_error"] = None
+    (home / "flashing.lock").write_text("busy", encoding="utf-8")
+    rejected({"session_id": sid})
 
 
 def test_event_stream_starts_with_status_and_reports_selection_changes(service) -> None:  # noqa: ANN001

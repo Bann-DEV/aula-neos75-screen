@@ -97,13 +97,20 @@ function firmwareReport(fs, path, dir, appVersion, platform, device) {
 // Summarize only the allow-listed trace. Never infer a successful write from
 // progress, or associate an unrelated HID disconnect with a firmware job.
 function firmwareActivity(timeline) {
-  const jobs = new Map(), sessions = new Map();
+  const jobs = new Map(), sessions = new Map(), checks = [];
   for (const row of timeline) {
     if (row.source === "service") {
       const id = row.session_id || row.at_ms;
       if (row.event === "connected") sessions.set(id, { build: row.build, version: row.version,
         dual: row.dual_active, serialized: row.dual_serialized });
       const session = sessions.get(id) || {};
+      if (row.event === "quick_verify") {
+        checks.push({ at_ms: row.at_ms, mode: "quick", phase: "display", version: row.version,
+          build: session.build, dual: row.dual_active, serialized: session.serialized, code: row.code,
+          first_ms: row.first_ms, observed_s: row.observed_s,
+          outcome: row.state === "verified" && !row.code ? "verified" : "error" });
+        continue;
+      }
       const error = row.trace?.first_error || (row.event === "lost" ? row : null);
       if (error && !session.at_ms) {
         Object.assign(session, { at_ms: row.at_ms, mode: "screen", outcome: "error",
@@ -149,7 +156,7 @@ function firmwareActivity(timeline) {
     }
     jobs.set(row.job, job);
   }
-  return [...jobs.values(), ...sessions.values()].filter(item => item.at_ms)
+  return [...jobs.values(), ...sessions.values(), ...checks].filter(item => item.at_ms)
     .sort((a, b) => b.at_ms - a.at_ms).slice(0, 50);
 }
 
