@@ -557,6 +557,45 @@ test("firmware view separates a wired keyboard from a missing or driverless scre
   assert.ok(get("#fw-btn-patch").classes.has("hidden"));
 });
 
+test("firmware view and banner agree on V5 experiments, V6 extensions and newer releases", () => {
+  const { context, run } = renderer("win32");
+  const nodes = new Map();
+  const get = selector => {
+    if (!nodes.has(selector)) nodes.set(selector, new Element("div"));
+    return nodes.get(selector);
+  };
+  context.document.querySelector = get;
+  const state = run("S");
+  state.fwProbe = { platform: "win32", supported: true, latest_patch_version: 6,
+    latest_flags: 255, latest_flags2: 0x43f };
+  state.view = "screen";
+  function render(version, flags2, update) {
+    state.status = { service: {}, device: {
+      state: "connected", realtime: true,
+      capabilities: { patch_version: version, flags: 255, flags2, dual_hid: Boolean(flags2 & 0x400) },
+      dual_hid: { active: false, frames: 0, error: "single HID fallback" },
+    } };
+    run("renderFirmwareView(); renderFirmwareUpgradeChrome()");
+    assert.equal(get("#fw-global-banner").classes.has("hidden"), !update);
+    assert.equal(get("#fw-btn-patch").classes.has("hidden"), !update);
+    assert.equal(get("#fw-btn-patch").disabled, !update);
+    if (update) assert.equal(get("#fw-hero-title").text, get("#fw-banner-title").text);
+  }
+  render(5, 0x43f, true);
+  assert.match(get("#fw-banner-title").text, /第 6 版/);
+  assert.match(get("#fw-whatsnew-list").text, /双通道 HID/);
+  render(6, 0x3f, true);
+  assert.equal(get("#fw-btn-patch").text, "立即更新");
+  assert.match(get("#fw-banner-desc").text, /双通道 HID/);
+  render(6, 0x43f, false);
+  assert.equal(get("#fw-hero-title").text, "已是最新版本");
+  assert.equal(get("#fw-reinstall-row").classes.has("hidden"), false);
+  render(7, 0xc3f, false);
+  assert.match(get("#fw-hero-title").text, /较新版本/);
+  assert.equal(get("#fw-reinstall-row").classes.has("hidden"), true);
+  assert.equal(get("#fw-btn-reinstall").disabled, true);
+});
+
 test("drawer presets follow both switches and edit the service's normalized options", () => {
   const { context, run } = renderer("darwin");
   const nodes = new Map();
@@ -602,6 +641,83 @@ test("drawer presets follow both switches and edit the service's normalized opti
   presets()[1].onclick();
   check("10", { b: "0" });
   assert.deepEqual(options, { b: "0", extra: "keep" });
+});
+
+test("the editor declaration routes file pickers, local crop previews and Page 5 across page names", async () => {
+  const { context, run } = renderer("win32");
+  const nodes = new Map(), picked = [], previews = [];
+  const get = selector => {
+    if (!nodes.has(selector)) nodes.set(selector, new Element("div"));
+    return nodes.get(selector);
+  };
+  context.document.querySelector = get;
+  context.clearTimeout = clearTimeout;
+  context.window.neos.pickImage = async () => { picked.push("image"); return "/a.png"; };
+  context.window.neos.pickMedia = async () => { picked.push("media"); return "/b.mp4"; };
+  context.window.neos.pickFile = async extensions => { picked.push(extensions.join()); return "/c.txt"; };
+  context.renderServerDrawerPreview = () => previews.push("html");
+  context.ensureDrawerCrop = () => ({ sync: options => { previews.push(options.src); return true; } });
+  const state = run("S");
+  const source = { key: "src", type: "file", accept: ["txt"] };
+  async function open(name, editor) {
+    const page = { name, options: [source] };
+    if (editor !== undefined) page.media_editor = editor;
+    state.widgets = [page];
+    await run("pickFileAndOpenDrawer(S.widgets[0])");
+    assert.equal(get("#d-save-page5").classes.has("hidden"), !run("isMediaWidget(S.widgets[0])"));
+  }
+  for (const [name, editor, kind, file] of [
+    ["artwork", "image", "image", "/a.png"], ["clip", "media", "media", "/b.mp4"],
+    ["neos_photo", undefined, "image", "/a.png"], ["neos_media", undefined, "media", "/b.mp4"],
+  ]) {
+    await open(name, editor);
+    assert.equal(picked.pop(), kind);
+    assert.equal(previews.pop(), file);
+    assert.ok(!get("#d-save-page5").classes.has("hidden"));
+    state.drawer.options.src = "";
+    await run("drawerPrimary()");
+    assert.equal(picked.pop(), kind);
+    assert.equal(previews.pop(), file);
+    await get("#d-options").querySelectorAll("button")[0].onclick();
+    assert.equal(picked.pop(), kind);
+    assert.equal(previews.pop(), file);
+    state.drawer.options.src = "https://example.com/photo.png";
+    run("updateDrawerPreview()");
+    assert.equal(previews.pop(), "html");
+  }
+  for (const [name, editor] of [["overlay", undefined], ["neos_media", ""], ["neos_photo", "unknown"]]) {
+    await open(name, editor);
+    assert.equal(picked.length, 0);
+    assert.ok(get("#d-save-page5").classes.has("hidden"));
+    assert.equal(previews.pop(), "html");
+    await get("#d-options").querySelectorAll("button")[0].onclick();
+    assert.equal(picked.pop(), "txt");
+    assert.equal(previews.pop(), "html");
+    assert.ok(get("#d-crop-stage").classes.has("hidden"));
+  }
+});
+
+test("cycle labels follow the editor declaration regardless of catalog and status arrival order", async () => {
+  for (const catalogFirst of [false, true]) {
+    const { context, run } = renderer("darwin");
+    const cycle = new Element("div");
+    context.URLSearchParams = URLSearchParams;
+    context.document.querySelector = s => s === "#cycle" ? cycle : new Element("div");
+    context.document.querySelectorAll = () => [];
+    context.document.createElement = tag => Object.assign(new Element(tag), { addEventListener() {} });
+    context.document.createTextNode = text => text;
+    context.api = async () => [{ name: "custom", media_editor: "image" }, { name: "neos_media", media_editor: "" }];
+    context.renderLibrary = context.renderScreenActions = context.renderScreenOptions = context.renderMacScreenHint = () => {};
+    if (catalogFirst) await run("loadWidgets()");
+    run("S").pages = ["custom", "neos_media"].map(name => ({
+      name, known: true, title: name, entry: name, options: { src: "/local/album.png" },
+    }));
+    run("renderCycle()");
+    if (!catalogFirst) await run("loadWidgets()");
+    const labels = cycle.querySelectorAll(".name");
+    assert.equal(labels[0].querySelectorAll(".filename")[0].title, "/local/album.png");
+    assert.equal(labels[1].text, "neos_media");
+  }
 });
 
 test("empty option values match defaults in combo presets, including an empty bool on-value", () => {

@@ -2,7 +2,7 @@
 from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import os
@@ -17,7 +17,9 @@ ROOT = Path(__file__).resolve().parent
 # The stock-firmware backup of this keyboard: the folder in NEOS75_BACKUP, else ~/Tools/aula_neos75_backup.
 BACKUP = Path(os.environ.get('NEOS75_BACKUP') or Path.home() / 'Tools' / 'aula_neos75_backup') / 'app_8000_7F000.bin'
 BASE, APP_SIZE, CODE = 0x8000, 0x77000, 0x4ab00
-PATCH_VERSION = 4
+PATCH_VERSION = 6
+RELEASE_FLAGS2 = 0x43F
+EP0_PATCH_VERSION = 5  # frozen experimental variants, including "dual"
 
 
 @dataclass(frozen=True)
@@ -113,8 +115,12 @@ TARGETS: tuple[Target, ...] = (
         sha256='66679ff2cb06ab5a5e47673f679e14e68bf2082fb6401b3808ca58d7f2e1a40c',
         raw_sha256=None,
         content_end=0x4aacc,
-        approved_release_sha256='a568158e861650bee8a53133ca2d0edef513837d7e81bc08eb4b5bb6856a3b3d',
+        approved_release_sha256='9a11156b84f95504e6a5fac0656312f314144519c100b8104baa6a13f390e6bb',
         known_patch_images=(
+            (284314, '9a11156b84f95504e6a5fac0656312f314144519c100b8104baa6a13f390e6bb'),  # v6 release
+            (284254, '95c58239ed535fae12dcae2cecd32a8662690f4764e9dcda884745fd2969ebae'),  # v6 dev
+            (282572, 'f1f4698fe3d5a9ced36a230715a739e9a25a52eb40113471441e17506bb272b8'),  # v5 release
+            (282516, 'f7be1ffe920a00370f4e3472c73f8276fd04667f8a1e358e02d08201c6ffacee'),  # v5 dev
             (279912, 'a568158e861650bee8a53133ca2d0edef513837d7e81bc08eb4b5bb6856a3b3d'),  # v4 release
             (279864, '92e50c5fc86697659f3d1b993e9ec6c88e48a54c26038d9e289b8c4c6fcf8c2f'),  # v4 dev
             (279912, '5b3a193ccf52c86757600d93e9f4163bbcc6138e48c6c027fbbb5f976dc8155c'),  # v3m candidate release (hw-verified)
@@ -132,6 +138,7 @@ TARGETS: tuple[Target, ...] = (
             ('animation', 0x338bc, '2de9f047', 'rt_anim', 'stock_anim'),
             ('resource_jpeg', 0x3230c, '2de9f04f', 'rt_resource', 'stock_resource'),
             ('page_switch', 0x3c128, '2de9f047', 'rt_page', 'stock_page'),
+            ('flush_cb', 0x12ab4, '70b582b0', 'rt_flush_cb', 'stock_flush_cb'),
         ),
         init_table=(0x48248, '11e00200'),
         calls=(
@@ -184,6 +191,9 @@ TARGETS: tuple[Target, ...] = (
             'FN_USB_SEND': 0x32034,
             'FN_TRIAL_CONFIRM': 0x2e010,
             'FN_POLL_ACTIVE': 0x33fa4,
+            'FN_LV_DISP_FLUSH_READY': 0x20824,
+            'FN_BACKLIGHT_SET': 0x1dadc,
+            'ADDR_BRIGHTNESS': 0x20004790,
         },
         code_addr=0x4ab00,
         label='出厂预装版',
@@ -195,8 +205,12 @@ TARGETS: tuple[Target, ...] = (
         sha256='74f2fa47a76206526ade19dc66c398fa18dbfecf779c008b4470cf63706a726b',
         raw_sha256='0deb0afce2e5846e2b90336d331361eb70c089a4ea95ca783be70b17c82f8cc0',
         content_end=0x4a7d0,
-        approved_release_sha256='603491195d19e307179f1196436b3b866d3653d2b0afffb4fca534f648612955',
+        approved_release_sha256='25a9770826a9b505417cc295d4d74eb8f10ea4652480d00d9624c7ed9aca516b',
         known_patch_images=(
+            (284314, '25a9770826a9b505417cc295d4d74eb8f10ea4652480d00d9624c7ed9aca516b'),  # v6 cloud 420 release
+            (284254, 'cc60a19a477c5e992aea1d4bb3e5e6822c64c68ebaf07e7ae0abfb5f8e51a9a8'),  # v6 cloud 420 dev
+            (282572, 'c540774dd72b372b0c28ee446f70e9da9b2bab15483c720ba9269bf514a477eb'),  # v5 cloud 420 release
+            (282516, '4a7d423f4ded826633bfaf8ef74a82a745324b174b8eada950d173e4411bc610'),  # v5 cloud 420 dev
             (279912, '603491195d19e307179f1196436b3b866d3653d2b0afffb4fca534f648612955'),  # v4 cloud 420 release
             (279864, 'bec874e5d38454a1953996ec2e09123d2e35725a4ca6b45d06c17fc34ef31e16'),  # v4 cloud 420 dev
             (278856, 'f3a6b3825c9b4254918a604ba888a429eaf88a40dda3ee994e2c194c0d28c86f'),  # v3l cloud 420 release
@@ -211,6 +225,7 @@ TARGETS: tuple[Target, ...] = (
             ('animation', 0x33700, '2de9f047', 'rt_anim', 'stock_anim'),
             ('resource_jpeg', 0x32168, '2de9f04f', 'rt_resource', 'stock_resource'),
             ('page_switch', 0x3beb0, '2de9f047', 'rt_page', 'stock_page'),
+            ('flush_cb', 0x12ab4, '70b582b0', 'rt_flush_cb', 'stock_flush_cb'),
         ),
         init_table=(0x47f9c, '35df0200'),
         calls=(
@@ -263,6 +278,9 @@ TARGETS: tuple[Target, ...] = (
             'FN_USB_SEND': 0x31e88,
             'FN_TRIAL_CONFIRM': 0x2df34,
             'FN_POLL_ACTIVE': 0x33de8,
+            'FN_LV_DISP_FLUSH_READY': 0x207c4,
+            'FN_BACKLIGHT_SET': 0x1da78,
+            'ADDR_BRIGHTNESS': 0x20004768,
         },
         code_addr=0x4ab00,
         label='官方云端版（ID 420）',
@@ -275,8 +293,20 @@ TARGETS: tuple[Target, ...] = (
         sha256='04f51db018753ea54293b880d8f15790afa4c504e2d5b1bc9e4fc29c2f014cc8',
         raw_sha256='8c35d5d73bb041713bd7f1df8e3b19b0c58c9e7a52213ed709bbf606e41ef87c',
         content_end=0x687dc,
-        approved_release_sha256='594f7971888d7d8ad94031e8190adb41fe1ce8d5390d02d6dc089ca55f0e16b8',
+        approved_release_sha256='8a88567a52c8924825e5d76178cf49c133af57b156361bbefe87de4b1984bc02',
         known_patch_images=(
+            (406506, '8a88567a52c8924825e5d76178cf49c133af57b156361bbefe87de4b1984bc02'),  # v6 release, full
+            (406506, '078214ca8b6266c3bf45f241f8348cfb2793d49ef2a0e21034174945b902f002'),  # v6 release, stripped
+            (406446, '9642d8b652c59c71e44497923e1a7c5b02ba860d3ebd6554e53b6076bc2fbd2d'),  # v6 dev, full
+            (406446, '96e6bd120216bb6dd1f0c1f22058f0d7694d7cc7ada06632aad9e1464ba244f2'),  # v6 dev, stripped
+            # v5 release on full-DFU-suffix stock (GCC 14.3.1, code_addr 0x68800, 9500 B)
+            (404764, 'a005471d1a8a464b2ed71db312f942196d9108969919d9b12282becd5467a79c'),
+            # v5 release on dfu-util-stripped stock (ubest_toolbox strips trailing 16-byte DFU 1.1 suffix)
+            (404764, '8f5b88f15e26d02c07403ff8063978baeef50ffc3fa3e41d9671dc0b9e4e9ad1'),
+            # v5 dev on full-DFU-suffix stock (GCC 14.3.1, code_addr 0x68800, 9444 B)
+            (404708, '60ef453b1e6d7635e052f47234aabadb61b05f1908eb411ac1a93a5afba8684e'),
+            # v5 dev on dfu-util-stripped stock
+            (404708, '4f715579cbb264bd72ae5269391a86445d4f36121ea31d8d0feecb50f8df5152'),
             # v4 release on full-DFU-suffix stock (GCC 14.3.1, code_addr 0x68800, 6840 B)
             (402104, '594f7971888d7d8ad94031e8190adb41fe1ce8d5390d02d6dc089ca55f0e16b8'),
             # v4 release on dfu-util-stripped stock (ubest_toolbox strips trailing 16-byte DFU 1.1 suffix)
@@ -295,6 +325,7 @@ TARGETS: tuple[Target, ...] = (
             ('animation', 0x34640, '2de9f047', 'rt_anim', 'stock_anim'),
             ('resource_jpeg', 0x32a4c, '2de9f04f', 'rt_resource', 'stock_resource'),
             ('page_switch', 0x3d228, '2de9f047', 'rt_page', 'stock_page'),
+            ('flush_cb', 0x12dd4, '70b582b0', 'rt_flush_cb', 'stock_flush_cb'),
         ),
         init_table=(0x65f6c, '95e60200'),
         calls=(
@@ -350,6 +381,9 @@ TARGETS: tuple[Target, ...] = (
             'FN_TRIAL_CONFIRM': 0x2e694,
             'FN_POLL_ACTIVE': 0x34dd0,
             'FN_A5_ROUTE': 0x10164,
+            'FN_LV_DISP_FLUSH_READY': 0x20bb8,
+            'FN_BACKLIGHT_SET': 0x1de88,
+            'ADDR_BRIGHTNESS': 0x200047d0,
         },
         code_addr=0x68800,
         label='2026-11 内测版',
@@ -357,7 +391,7 @@ TARGETS: tuple[Target, ...] = (
         # Official ubest_toolbox (dfu-util) strips the 16-byte USB DFU 1.1 suffix before writing to flash.
         alt_stock_sha256='c9ee32bb7ba8a75d92153420c7b4108f909c2499fc09d312830bd681e8c10376',
         alt_content_end=0x687cc,
-        alt_approved_release_sha256='01b7e7acf69ffaf88d2a4826d979735a78c609239dec42cfebae6c4f65aa244e',
+        alt_approved_release_sha256='078214ca8b6266c3bf45f241f8348cfb2793d49ef2a0e21034174945b902f002',
         ui_pack='ui_20261111',
     ),
 )
@@ -367,6 +401,145 @@ SHA256 = TARGETS[0].sha256
 CONTENT_END = TARGETS[0].content_end
 HOOKS = TARGETS[0].hooks
 SUPPORTED_SHAS = {sha: t for t in TARGETS for sha in t.stock_shas}
+
+# The V6 runtime and the V5 USB experiments redirect two IRQ tail branches.
+# Original dispatchers remain callable without replaying PC-relative code.
+# Each pair is (B.W site, stock destination), after POP {r4-r6, lr}.
+EP0_IRQ = {
+    'factory_20260906_2318': ((0xb6f0, 0xb4c4), (0xb706, 0xafb0)),
+    'cloud_20260906_2047':   ((0xb6fc, 0xb4d0), (0xb712, 0xafbc)),
+    'beta_20261111_0021':    ((0xb710, 0xb4e4), (0xb726, 0xafd0)),
+}
+EP0_NAMES = ('ep0_setup', 'ep0_out')
+
+# Startup unpacks the 34-byte HID report descriptor here. Feature-capable
+# builds change its RAM copy and reuse the same two EP0 IRQ slots.
+LAB_REPORT = {
+    'factory_20260906_2318': 0x20003640,
+    'cloud_20260906_2047':   0x2000361c,
+    'beta_20261111_0021':    0x20003638,
+}
+
+# Only the composite build redirects the BL to USBD_Init and the USB IRQ
+# vector in the App. The addresses below omit the Thumb bit.
+BULK_IRQ_VECTOR = 0x8174
+BULK_USB = {  # USBD_Init call site, stock USBD_Init, stock USB IRQ
+    'factory_20260906_2318': (0xb360, 0xb154, 0xb634),
+    'cloud_20260906_2047':   (0xb36c, 0xb160, 0xb640),
+    'beta_20261111_0021':    (0xb380, 0xb174, 0xb654),
+}
+
+# Full padded stock digest -> exact trimmed experimental image. Keep separate
+# from the release/prebuilt allow-list, including for DFU suffix variants.
+EP0_IMAGES: dict[str, tuple[int, str]] = {
+    TARGETS[2].alt_stock_sha256: (405820, '6f5af7f85891a44a576582684a7c1734be119c9e3adaa20ef1e00c4502d7e02c'),
+    TARGETS[2].sha256: (405820, '64449efe623bf205941f59212385a894c696297a093ee397a289ea53f06320bd'),
+    TARGETS[1].sha256: (283628, '5ddbf537a7639ca378ab947cd8c50724ad36f666a30b498cadcbd62eb03a9e39'),
+    TARGETS[0].sha256: (283628, '3e85d5ff008492367dc2a066f41fe992775ee05b3564ed3ee5b0381f37a573aa'),
+}
+
+
+LAB_IMAGES: dict[str, tuple[int, str]] = {
+    TARGETS[2].alt_stock_sha256: (406714, 'd9c07ccde15265c8ac9179a6b3c10bf0560f0472797267eb835a42298e371560'),
+    TARGETS[2].sha256: (406714, '1f6d6558238f2891c1a9aaade33abbbab05d35e6b07617c02f794af98fdbe9cc'),
+    TARGETS[1].sha256: (284522, '43f538fd39474138822ece9003bd13a2016642ea6913a693c64ab08457a43360'),
+    TARGETS[0].sha256: (284522, 'c67b914ebff4841908d52b4a60a535848a12d120c59f6c038d170775b233d855'),
+}
+
+
+WIDE_IMAGES: dict[str, tuple[int, str]] = {
+    TARGETS[2].alt_stock_sha256: (406866, 'dc0828c210d10312a81c63086c010bebaa74ca46cc6db3618d73551243ac11b0'),
+    TARGETS[2].sha256: (406866, '8de9f2231500371b7b4cc15833fd2966192c7fc018961c82e45dc79db4706802'),
+    TARGETS[1].sha256: (284658, 'a19fe51e9776a7e1786a503a9d77518ada1a66601da34915fb663450ca0a6fa6'),
+    TARGETS[0].sha256: (284658, '81d705cad228220ee37d10b226700b914255844bf36267e3956d3a86b04530ee'),
+}
+
+BULK_IMAGES: dict[str, tuple[int, str]] = {
+    TARGETS[2].alt_stock_sha256: (407921, 'c5ba691e2738f529d1eaf455479c53267c6675c539a0d40e01006f2a80418623'),
+    TARGETS[2].sha256: (407921, '2431ab4afde5d77d2b489d8bbb1758cc6f690278aa924a3da33ca724b433f055'),
+    TARGETS[1].sha256: (285713, '9ae9756a5ef2179660b5bceff586b742d876cb641b9f0ea063b3cc0319e4a543'),
+    TARGETS[0].sha256: (285713, '159c38dcd3c60614e7dc11ab9be93be30261da5452d3086b182f6cf6b7b7d478'),
+}
+
+DUAL_IMAGES: dict[str, tuple[int, str]] = {
+    TARGETS[2].alt_stock_sha256: (406526, '1e02783e87a3dba7e7105019d6015c692d7f0b038f4e2c3d430488d1ba9f840f'),
+    TARGETS[2].sha256: (406526, '34f030e8edf2eb2504e20a1ff6fd3898fa27e7da7b47d109a4e50f84b7c68c4b'),
+    TARGETS[1].sha256: (284334, '2765604842b0a89ceef314c857f84cbee7e860e3ac24bd5059046939ee8aaf0f'),
+    TARGETS[0].sha256: (284334, '7bc75d4fd04341ef43f4bf5290e586d0c2402484da386d0afa44ba84d32e6a71'),
+}
+
+EP0_REGISTRIES = {'ep0': EP0_IMAGES, 'lab': LAB_IMAGES, 'wide': WIDE_IMAGES, 'bulk': BULK_IMAGES,
+                  'dual': DUAL_IMAGES}
+
+
+def approved_sha(target: Target, stock: bytes) -> str:
+    """Select the exact release pin for the verified, padded source image."""
+    require(len(stock) == APP_SIZE, 'Expected a full stock App snapshot')
+    sha = digest(stock)
+    if sha == target.sha256:
+        return target.approved_release_sha256
+    if sha == target.alt_stock_sha256 and target.alt_approved_release_sha256:
+        return target.alt_approved_release_sha256
+    raise ValueError(f'Unsupported stock SHA-256 for {target.name}: {sha}')
+
+
+def _patch_version(variant: str) -> int:
+    return EP0_PATCH_VERSION if variant in EP0_REGISTRIES else PATCH_VERSION
+
+
+def _runtime_target(target: Target, variant: str) -> Target:
+    """Use the same driver addresses for source builds and prebuilt bundles."""
+    setup, out = EP0_IRQ[target.name]
+    addrs = dict(target.addrs, FN_EP0_SETUP=setup[1], FN_EP0_OUT=out[1])
+    if variant != 'ep0':
+        addrs['ADDR_LAB_REPORT'] = LAB_REPORT[target.name]
+    if variant == 'bulk':
+        _, init, irq = BULK_USB[target.name]
+        addrs.update(FN_USBD_INIT=init, FN_USBD_IRQ=irq)
+    return replace(target, addrs=addrs)
+
+
+def ep0_fingerprint(stock: bytes, variant: str = 'ep0') -> tuple[int, str]:
+    require(variant in EP0_REGISTRIES, 'Unknown EP0 variant')
+    match = EP0_REGISTRIES[variant].get(digest(stock))
+    if not match:
+        raise ValueError(f'此原厂固件没有登记的 EP0 实验构建（{variant}）')
+    return match
+
+
+def ep0_variant(device_app: bytes, target: Target) -> str | None:
+    """Identify only complete, registered EP0 snapshots with a fully erased tail."""
+    if len(device_app) != APP_SIZE:
+        return None
+    for variant, images in EP0_REGISTRIES.items():
+        for stock_sha in target.stock_shas:
+            entry = images.get(stock_sha)
+            if entry:
+                size, sha = entry
+                if digest(device_app[:size]) == sha and device_app[size:] == b'\xff' * (APP_SIZE - size):
+                    return variant
+    return None
+
+
+def _bulk_originals(target: Target) -> tuple[tuple[int, str], ...]:
+    site, init, irq = BULK_USB[target.name]
+    return ((site, branch(site, init, True).hex()), (BULK_IRQ_VECTOR, struct.pack('<I', irq | 1).hex()))
+
+
+def ep0_slots(device_app: bytes, target: Target) -> tuple[tuple[int, str], ...]:
+    """Never treat arbitrary changes in the USB driver as restorable slots."""
+    if len(device_app) != APP_SIZE:
+        return ()
+    slots = tuple((site, branch(site, dest).hex()) for site, dest in EP0_IRQ[target.name])
+    if all(device_app[site-BASE:site-BASE+4] == bytes.fromhex(raw) for site, raw in slots):
+        return ()  # stock and pre-V6 builds without an EP0 hook
+    variant = ep0_variant(device_app, target)
+    if variant is None and not any(
+        digest(device_app[:size]) == sha and device_app[size:] == b'\xff' * (APP_SIZE - size)
+        for size, sha in target.known_patch_images
+    ):
+        return ()
+    return slots + _bulk_originals(target) if variant == 'bulk' else slots
 
 
 def target_by_name(name: str) -> Target:
@@ -405,10 +578,7 @@ def check_input(data) -> tuple[Target, bytes]:
     target, padded = detect_target(data)
     end = target.stock_content_end(padded)
     require(all(x == 255 for x in padded[end-BASE:]), 'Unexpected data after installed image')
-    for name, address, expected, *_ in target.hooks:
-        check_bytes(padded, address, bytes.fromhex(expected), name)
-    check_bytes(padded, target.init_table[0], bytes.fromhex(target.init_table[1]), 'init_table')
-    for name, address, expected, _ in target.calls:
+    for name, address, expected in _expected_patch_slots(target):
         check_bytes(padded, address, bytes.fromhex(expected), name)
     return target, padded
 
@@ -432,6 +602,7 @@ def unpatch_to_stock(device_app: bytes) -> tuple[Target, bytes, str]:
         candidate = bytearray(device_app)
         slots = [(addr, original) for _, addr, original, *_ in (*target.hooks, *target.calls)]
         slots.append(target.init_table)
+        slots.extend(ep0_slots(device_app, target))
         slots_changed = False
         for address, original in slots:
             off = address - BASE
@@ -497,7 +668,21 @@ def _expected_patch_slots(target: Target) -> list[tuple[str, int, str]]:
     ]
     slots.append(('init_table', target.init_table[0], target.init_table[1]))
     slots.extend((name, address, expected) for name, address, expected, _ in target.calls)
+    slots.extend((name, site, branch(site, dest).hex())
+                 for name, (site, dest) in zip(EP0_NAMES, EP0_IRQ[target.name]))
     return slots
+
+
+def _check_symbols(target: Target, code: bytes, symbols: dict[str, int]) -> None:
+    required = {'rt_init', *(h[3] for h in target.hooks), *(c[3] for c in target.calls),
+                *('rt_' + name for name in EP0_NAMES)}
+    require(required <= symbols.keys(), 'Missing runtime entry point')
+    # nm emits instruction addresses, without the Thumb bit used in function pointers.
+    for name in required:
+        address = symbols[name]
+        require(target.code_addr <= address < target.code_addr + len(code) and address % 2 == 0,
+                f'Invalid Thumb symbol {name}')
+    require(len({symbols[name] for name in required}) == len(required), 'Duplicate runtime entry point')
 
 
 def _compute_patch_entries(target: Target, symbols: dict[str, int]) -> list[dict[str, str]]:
@@ -513,11 +698,14 @@ def _compute_patch_entries(target: Target, symbols: dict[str, int]) -> list[dict
         new = branch(address, symbols[fn_name], True)
         require(len(bytes.fromhex(expected)) == len(new), 'Hook cannot move existing addresses')
         entries.append(dict(name=name, address=f'0x{address:08x}', original=expected, new=new.hex()))
+    for name, (site, dest) in zip(EP0_NAMES, EP0_IRQ[target.name]):
+        entries.append(dict(name=name, address=f'0x{site:08x}',
+                            original=branch(site, dest).hex(), new=branch(site, symbols['rt_' + name]).hex()))
     return entries
 
 
 def _compile_runtime_artifacts(target: Target, variant: str, workdir: Path) -> tuple[bytes, dict[str, int], bytes, bytes, Path | None]:
-    require(variant in ('dev', 'release'), 'Unknown variant')
+    require(variant in ('dev', 'release') or variant in EP0_REGISTRIES, 'Unknown variant')
     gcc = compiler()
     tmp_root = Path(os.environ['NEOS75_WORK_TMP']).expanduser().resolve() if os.environ.get('NEOS75_WORK_TMP') else (workdir / 'tmp')
     tmp_root.mkdir(parents=True, exist_ok=True)
@@ -542,8 +730,19 @@ def _compile_runtime_artifacts(target: Target, variant: str, workdir: Path) -> t
                '-Wl,-T,runtime.ld',
                '-Wl,-Map,'+str(map_file),
                '-o', str(elf), 'runtime.c', str(tramp)]
-    if variant == 'release':
+    if variant == 'release' or variant in EP0_REGISTRIES:
         command.insert(1, '-DRELEASE=1')
+    command.insert(1, f'-DPATCH_VERSION={_patch_version(variant)}')
+    if variant in ('release', 'dev', 'dual'):
+        command.insert(1, '-DDUAL_HID=1')
+    elif variant in EP0_REGISTRIES:
+        command.insert(1, '-DEP0_BENCH=1')
+    if variant in ('lab', 'wide', 'bulk'):
+        command.insert(1, '-DEP0_LAB=1')
+    if variant in ('wide', 'bulk'):
+        command.insert(1, '-DEP0_WIDE=1')
+    if variant == 'bulk':
+        command.insert(1, '-DEP0_BULK=1')
     subprocess.run(command, cwd=ROOT, env=env, check=True, capture_output=True)
     raw_symbols = subprocess.check_output([str(gcc.with_name(tool_name('nm'))), '-n', str(elf)], text=True, env=env)
     symbols = {parts[2]: int(parts[0], 16) for line in raw_symbols.splitlines()
@@ -554,6 +753,7 @@ def _compile_runtime_artifacts(target: Target, variant: str, workdir: Path) -> t
     code = binary.read_bytes()
     require(target.code_addr >= target.content_end and target.code_addr + len(code) <= 0x7f000,
             'Patch exceeds app region')
+    _check_symbols(target, code, symbols)
     su_file = workdir / f'rt_{variant}.elf-runtime.su'
     return code, symbols, elf.read_bytes(), map_file.read_bytes(), (su_file if su_file.is_file() else None)
 
@@ -561,6 +761,7 @@ def _compile_runtime_artifacts(target: Target, variant: str, workdir: Path) -> t
 def compile_runtime(target: Target, variant: str = 'release', outdir: Path | None = None) -> tuple[bytes, dict[str, int], list[dict[str, str]], dict]:
     """Compile the pure open-source runtime & patch table for `target` without touching any stock firmware."""
     require(variant in ('dev', 'release'), 'Unknown variant')
+    target = _runtime_target(target, variant)
     if outdir is not None:
         outdir = Path(outdir).resolve()
         outdir.mkdir(parents=True, exist_ok=True)
@@ -608,6 +809,8 @@ def load_prebuilt(target: Target, base_dir: Path | None = None) -> tuple[bytes, 
     require(isinstance(manifest, dict), f'Invalid prebuilt manifest structure for {target.name}')
     require(manifest.get('format') == 1, f'Unsupported prebuilt manifest format for {target.name}')
     require(manifest.get('variant') == 'release', f'Prebuilt manifest is not a release build for {target.name}')
+    require(manifest.get('proto_version') == 2 and manifest.get('patch_version') == PATCH_VERSION,
+            f'Prebuilt version mismatch for {target.name}')
     require(manifest.get('target') == target.name, f'Prebuilt target mismatch: {manifest.get("target")} != {target.name}')
     require(manifest.get('build_string') == target.build_string, f'Prebuilt build string mismatch for {target.name}')
     require(manifest.get('input_sha256') == target.sha256, f'Prebuilt input SHA-256 mismatch for {target.name}')
@@ -622,15 +825,9 @@ def load_prebuilt(target: Target, base_dir: Path | None = None) -> tuple[bytes, 
     require(digest(code) == manifest.get('code_sha256'), f'Prebuilt runtime SHA-256 mismatch for {target.name}')
     raw_patches = manifest.get('patches')
     symbols = manifest.get('symbols')
-    required = {'rt_init', *(h[3] for h in target.hooks), *(c[3] for c in target.calls)}
-    require(isinstance(symbols, dict) and required <= symbols.keys(), 'Missing prebuilt runtime symbols')
-    parsed = {}
-    for name in required:
-        address = int(str(symbols[name]), 16)
-        # nm emits instruction addresses, without the Thumb bit used in function pointers.
-        require(target.code_addr <= address < target.code_addr + len(code) and address % 2 == 0,
-                f'Invalid prebuilt Thumb symbol {name}')
-        parsed[name] = address
+    require(isinstance(symbols, dict), 'Missing prebuilt runtime symbols')
+    parsed = {name: int(str(value), 16) for name, value in symbols.items()}
+    _check_symbols(target, code, parsed)
     validated_patches = _compute_patch_entries(target, parsed)
     require(isinstance(raw_patches, list) and len(raw_patches) == len(validated_patches),
             f'Prebuilt patch slot count mismatch for {target.name}')
@@ -688,8 +885,8 @@ def _publish_patch_outputs(outdir: Path, target: Target, variant: str, padded: b
             diff_lines.append(f'{BASE+offset:08X}\t{offset:06X}\t{padded[offset]:02X}\t{new:02X}\n')
     _atomic_write(outdir / f'neos75_rt_{variant}.diff.tsv', ''.join(diff_lines).encode('ascii'))
     metadata = dict(variant=variant, target=target.name, build_string=target.build_string,
-                    proto_version=2, patch_version=PATCH_VERSION, source=source,
-                    sha256=digest(image), input_sha256=target.sha256, bytes=len(image),
+                    proto_version=2, patch_version=_patch_version(variant), source=source,
+                    sha256=digest(image), input_sha256=digest(padded), bytes=len(image),
                     appended_start=f'0x{target.code_addr:08x}', appended_bytes=len(code), hooks=changes,
                     addrs={k: f'0x{v:08x}' for k, v in target.addrs.items()},
                     symbols=symbols,
@@ -699,12 +896,10 @@ def _publish_patch_outputs(outdir: Path, target: Target, variant: str, padded: b
     return metadata
 
 
-def apply_prebuilt(data: bytes, outdir: Path | None = None, *, base_dir: Path | None = None) -> tuple[bytes, dict]:
-    """Apply a prebuilt pure-open-source release runtime to verified stock firmware without Arm GCC."""
-    target, padded = check_input(data)
-    loaded = load_prebuilt(target, base_dir)
-    require(loaded is not None, f'未找到 {target.name} 的内置预编译补丁包')
-    code, patches, manifest = loaded
+def _apply_entries(target: Target, padded: bytes, code: bytes, patches: list[dict[str, str]]) -> bytes:
+    """Verify the original EP0 return sequences and every patched word on both build paths."""
+    for name, (site, _) in zip(EP0_NAMES, EP0_IRQ[target.name]):
+        check_bytes(padded, site - 4, bytes.fromhex('bde87040'), name + '_pop')
     image = bytearray(padded[:target.code_addr-BASE] + code)
     for entry in patches:
         address = int(entry['address'], 16)
@@ -713,11 +908,22 @@ def apply_prebuilt(data: bytes, outdir: Path | None = None, *, base_dir: Path | 
         check_bytes(image, address, expected, entry['name'])
         require(len(expected) == len(new), 'Hook cannot move existing addresses')
         image[address-BASE:address-BASE+len(new)] = new
-    product_bytes = bytes(image)
+    return bytes(image)
+
+
+def apply_prebuilt(data: bytes, outdir: Path | None = None, *, base_dir: Path | None = None) -> tuple[bytes, dict]:
+    """Apply a prebuilt pure-open-source release runtime to verified stock firmware without Arm GCC."""
+    target, padded = check_input(data)
+    target = _runtime_target(target, 'release')
+    loaded = load_prebuilt(target, base_dir)
+    require(loaded is not None, f'未找到 {target.name} 的内置预编译补丁包')
+    code, patches, manifest = loaded
+    product_bytes = _apply_entries(target, padded, code, patches)
     actual_sha = digest(product_bytes)
-    require(actual_sha in target.approved_release_shas,
+    expected_sha = approved_sha(target, padded)
+    require(actual_sha == expected_sha,
             f'内置预编译补丁生成摘要（{actual_sha}）与 {target.name} 的已验收发布摘要'
-            f'（{target.approved_release_sha256}）不一致')
+            f'（{expected_sha}）不一致')
     symbols = {str(k): str(v) for k, v in (manifest.get('symbols') or {}).items()}
     if outdir is not None:
         metadata = _publish_patch_outputs(outdir, target, 'release', padded, product_bytes,
@@ -725,7 +931,7 @@ def apply_prebuilt(data: bytes, outdir: Path | None = None, *, base_dir: Path | 
     else:
         metadata = dict(variant='release', target=target.name, build_string=target.build_string,
                         proto_version=2, patch_version=PATCH_VERSION, source='prebuilt',
-                        sha256=actual_sha, input_sha256=target.sha256, bytes=len(product_bytes),
+                        sha256=actual_sha, input_sha256=digest(padded), bytes=len(product_bytes),
                         appended_start=f'0x{target.code_addr:08x}', appended_bytes=len(code), hooks=patches,
                         addrs={k: f'0x{v:08x}' for k, v in target.addrs.items()},
                         symbols=symbols,
@@ -756,21 +962,24 @@ def _atomic_write(path: Path, data: bytes) -> None:
 
 def build(data, variant, outdir):
     target, padded = check_input(data)
-    require(variant in ('dev', 'release'), 'Unknown variant')
-    outdir = Path(outdir).resolve()
+    require(variant in ('dev', 'release') or variant in EP0_REGISTRIES, 'Unknown variant')
+    target = _runtime_target(target, variant)
+    # Resolve only after creating the directory. On Windows, resolving a
+    # missing directory can return a device path that Arm GCC cannot open.
+    outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
+    outdir = outdir.resolve()
     with tempfile.TemporaryDirectory(dir=outdir, prefix=f'.work_{target.name}_{variant}_') as tmp_str:
         workdir = Path(tmp_str)
         code, symbols, elf_bytes, map_bytes, su_file = _compile_runtime_artifacts(target, variant, workdir)
-        image = bytearray(padded[:target.code_addr-BASE] + code)
         changes = _compute_patch_entries(target, symbols)
-        for entry in changes:
-            address = int(entry['address'], 16)
-            expected = bytes.fromhex(entry['original'])
-            new = bytes.fromhex(entry['new'])
-            check_bytes(image, address, expected, entry['name'])
-            require(len(expected) == len(new), 'Hook cannot move existing addresses')
-            image[address-BASE:address-BASE+len(new)] = new
+        if variant == 'bulk':
+            (site, original_bl), (vector, original_irq) = _bulk_originals(target)
+            changes.append(dict(name='bulk_init', address=f'0x{site:08x}', original=original_bl,
+                                new=branch(site, symbols['rt_bulk_init'], True).hex()))
+            changes.append(dict(name='bulk_irq', address=f'0x{vector:08x}', original=original_irq,
+                                new=struct.pack('<I', symbols['rt_bulk_irq'] | 1).hex()))
+        image = _apply_entries(target, padded, code, changes)
 
         # Publish artifacts only after all validations succeed (including GCC .su stack report).
         _atomic_write(outdir / f'rt_{variant}.elf', elf_bytes)
@@ -778,21 +987,23 @@ def build(data, variant, outdir):
         if su_file is not None and su_file.is_file():
             _atomic_write(outdir / su_file.name, su_file.read_bytes())
         metadata = _publish_patch_outputs(
-            outdir, target, variant, padded, bytes(image), code, changes,
+            outdir, target, variant, padded, image, code, changes,
             {k: f'0x{v:08x}' for k, v in symbols.items()}, source='gcc',
         )
-    return bytes(image), metadata
+    return image, metadata
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--input', type=Path, default=BACKUP)
     p.add_argument('--output', type=Path, default=ROOT/'build')
-    p.add_argument('--variant', choices=['dev', 'release', 'both'], default='both')
+    p.add_argument('--variant', choices=['dev', 'release', 'both', *EP0_REGISTRIES], default='both')
     p.add_argument('--build-prebuilt', type=Path,
                    help='Compile pure open-source release runtimes for all supported targets into DIR (no stock dump needed)')
     args = p.parse_args()
     if args.build_prebuilt is not None:
+        if args.variant in EP0_REGISTRIES:
+            p.error('EP0 实验版不可用于预编译发布包')
         try:
             manifests = build_prebuilt_bundle(args.build_prebuilt)
         except subprocess.CalledProcessError as e:

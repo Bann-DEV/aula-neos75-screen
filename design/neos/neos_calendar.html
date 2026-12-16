@@ -36,7 +36,7 @@ header { position: absolute; top: 16px; right: 24px; left: 127px; height: 32px;
 #message { position: absolute; left: 24px; right: 24px; top: 214px; text-align: center;
   color: var(--sub); font-size: 18px; line-height: 1.55; text-wrap: balance; }
 </style></head>
-<body data-status="off" data-live-options data-knob-input data-feeds="calendar" data-max-fps="2">
+<body data-preview-fields="" data-status="off" data-live-options data-knob-input data-feeds="calendar" data-max-fps="2">
 <header id="date"></header>
 <div id="days"></div>
 <div id="message" hidden></div>
@@ -83,6 +83,17 @@ function activeView() {
   return views[viewIdx];
 }
 
+const dayGrid = widgetMemo((year, m, start, count, today, days) => {
+  const daySet = new Set(days);
+  return Array.from("一二三四五六日", d => `<span>${d}</span>`).join("") +
+    Array.from({ length: count }, (_, i) => {
+      const date = new Date(year, m, start + i), key = dayKey(date);
+      const cls = key === today ? "today" : date.getMonth() === m ? "" : "other";
+      const dot = daySet.has(key) ? " has" : "";
+      return `<b class="${cls + dot}">${date.getDate()}</b>`;
+    }).join("");
+});
+
 window.render = () => {
   const env = DATA.feeds?.calendar;
   const live = !!(DATA.feeds || DATA.frame);
@@ -97,16 +108,10 @@ window.render = () => {
   const first = new Date(year, m, month ? 1 : now.getDate());
   const start = first.getDate() - (first.getDay() + 6) % 7;
   const count = month ? 42 : 7;
-  const daySet = new Set(Array.isArray(data?.days) ? data.days : []);
+  const days = Array.isArray(data?.days) ? data.days : null;
 
   put("date", stale && data ? `${year} 年 ${m + 1} 月 · 缓存` : `${year} 年 ${m + 1} 月`);
-  widgetDOM.markup($("days"), Array.from("一二三四五六日", d => `<span>${d}</span>`).join("") +
-    Array.from({ length: count }, (_, i) => {
-      const date = new Date(year, m, start + i), key = dayKey(date);
-      const cls = key === today ? "today" : date.getMonth() === m ? "" : "other";
-      const dot = daySet.has(key) ? " has" : "";
-      return `<b class="${cls + dot}">${date.getDate()}</b>`;
-    }).join(""));
+  widgetDOM.markup($("days"), dayGrid(year, m, start, count, today, days));
 
   const items = Array.isArray(data?.items)
     ? data.items.filter(item => item && Number.isFinite(item.start) && item.start >= nowMs - 5 * 60000)

@@ -75,7 +75,16 @@ private struct AppleEventsArtworkCache {
     var attempts: Int = 0
 }
 
+private let appleEventsMaxArtworkAttempts = 8
+private let appleEventsFastRetryAttempts = 4
 private var appleEventsArtworkCache = AppleEventsArtworkCache()
+
+func appleEventsNeedsFastArtworkRetry() -> Bool {
+    !appleEventsArtworkCache.trackKey.isEmpty
+        && appleEventsArtworkCache.artworkId.isEmpty
+        && appleEventsArtworkCache.attempts > 0
+        && appleEventsArtworkCache.attempts < appleEventsFastRetryAttempts
+}
 
 private func readAppleMusicArtwork(_ target: AE) -> Data? {
     let art1 = indexSpec("cArt", index: 1, of: propertySpec("pTrk"))
@@ -113,7 +122,7 @@ func player(_ app: NSRunningApplication, spotify: Bool) throws -> JSON {
     if key != appleEventsArtworkCache.trackKey {
         appleEventsArtworkCache = AppleEventsArtworkCache(trackKey: key)
     }
-    if !spotify && appleEventsArtworkCache.artworkId.isEmpty && appleEventsArtworkCache.attempts < 2 {
+    if !spotify && appleEventsArtworkCache.artworkId.isEmpty && appleEventsArtworkCache.attempts < appleEventsMaxArtworkAttempts {
         appleEventsArtworkCache.attempts += 1
         if let raw = readAppleMusicArtwork(target), let compressed = compressArtwork(raw) {
             appleEventsArtworkCache.artworkId = compressed.id

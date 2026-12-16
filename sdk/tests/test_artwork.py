@@ -112,6 +112,64 @@ def test_media_clock_preserves_same_track_artwork_and_clears_on_track_change():
     assert clock.snapshot()["artwork"] == ""
 
 
+def test_media_provider_artwork_grace_prevents_coverless_flash_on_track_switch():
+    """Unified fix for macOS Apple Music / MediaRemote / Windows SMTC emitting title before artwork."""
+    mono = [100.0]
+    provider = MediaProvider(now=lambda: mono[0], artwork_sources=(), artwork_grace_s=1.5)
+    red_png = _png_bytes((210, 50, 80), size=(128, 128))
+    blue_png = _png_bytes((40, 120, 230), size=(128, 128))
+
+    # 1. Track A is playing with artwork.
+    provider._publish({"title": "Song A", "artist": "Art", "album": "Alb1", "app": "Apple Music",
+                       "source": "com.apple.Music", "playing": True, "pos": 10, "dur": 200,
+                       "artwork_b64": base64.b64encode(red_png).decode()}, "ok")
+    s1 = provider.snapshot()
+    assert s1["title"] == "Song A" and s1["artwork_id"]
+
+    # 2. Switch to Track B arrives with empty artwork first (Apple Music fetching streaming art).
+    mono[0] += 0.2
+    provider._publish({"title": "Song B", "artist": "Art", "album": "Alb2", "app": "Apple Music",
+                       "source": "com.apple.Music", "playing": True, "pos": 0, "dur": 180,
+                       "artwork_id": "", "artwork_b64": ""}, "ok")
+    s_hold = provider.snapshot()
+    assert s_hold["title"] == "Song A" and s_hold["artwork_id"] == s1["artwork_id"]
+
+    # 3. 0.4 s later, Track B's real cover arrives -> atomic commit of Track B + blue cover (zero flash!).
+    mono[0] += 0.4
+    provider._publish({"title": "Song B", "artist": "Art", "album": "Alb2", "app": "Apple Music",
+                       "source": "com.apple.Music", "playing": True, "pos": 0.4, "dur": 180,
+                       "artwork_b64": base64.b64encode(blue_png).decode()}, "ok")
+    s2 = provider.snapshot()
+    assert s2["title"] == "Song B" and s2["artwork_id"] and s2["artwork_id"] != s1["artwork_id"]
+
+    # 4. Track C truly has no cover at all -> held during grace window, then cleanly promoted after 1.5 s.
+    mono[0] += 1.0
+    provider._publish({"title": "Song C", "artist": "Local", "album": "", "app": "Apple Music",
+                       "source": "com.apple.Music", "playing": True, "pos": 0, "dur": 150,
+                       "artwork_id": "", "artwork_b64": ""}, "ok")
+    assert provider.snapshot()["title"] == "Song B"
+    assert provider.snapshot()["artwork_id"] == s2["artwork_id"]
+    # Returning to Song B before expiry cancels the pending hold and keeps Song B's cover intact.
+    mono[0] += 0.3
+    provider._publish({"title": "Song B", "artist": "Art", "album": "Alb2", "app": "Apple Music",
+                       "source": "com.apple.Music", "playing": True, "pos": 1.7, "dur": 180,
+                       "artwork_id": s2["artwork_id"]}, "ok")
+    assert provider.snapshot()["title"] == "Song B" and provider.snapshot()["artwork_id"] == s2["artwork_id"]
+
+    # Retry Song C and let the 1.5 s grace expire -> promotes cleanly to coverless fallback.
+    mono[0] += 0.5
+    provider._publish({"title": "Song C", "artist": "Local", "album": "", "app": "Apple Music",
+                       "source": "com.apple.Music", "playing": True, "pos": 0, "dur": 150,
+                       "artwork_id": "", "artwork_b64": ""}, "ok")
+    mono[0] += 1.6
+    s3 = provider.snapshot()
+    assert s3["title"] == "Song C" and s3["artwork"] == "" and s3["artwork_id"] == ""
+
+    # 5. Stopping / quitting player still clears immediately with zero delay.
+    provider._publish(None, "not_running")
+    assert not provider.snapshot()["has_media"]
+
+
 def test_external_media_push_validates_and_normalizes_artwork():
     ext = ExternalMedia()
     raw = _png_bytes((60, 180, 140), size=(120, 120))

@@ -7,6 +7,7 @@ regions together are a large share of the screen a full frame is cheaper, and th
 from __future__ import annotations
 
 import heapq
+from collections.abc import Sequence
 
 from PIL import Image, ImageChops
 
@@ -94,7 +95,8 @@ def _bounds(x0: int, y0: int, x1: int, y1: int, height: int) -> Rect:
     return x0, min(y0, height - h), x1 - x0, h
 
 
-def _coalesce(rects: list[Rect], height: int) -> list[Rect]:
+def _coalesce(rects: list[Rect], height: int, *, max_pixels: int = MAX_PIXELS,
+              max_regions: int = MAX_REGIONS) -> list[Rect]:
     """Prefer the pair costing the fewest extra pixels. Keep IDs stable to discard stale heap entries."""
     boxes = dict(enumerate(sorted(rects)))
     candidates = []
@@ -104,7 +106,7 @@ def _coalesce(rects: list[Rect], height: int) -> list[Rect]:
         u, v, a, b = boxes[j]
         joined = _bounds(min(x, u), min(y, v), max(x + w, u + a), max(y + h, v + b), height)
         area = joined[2] * joined[3]
-        if area <= MAX_PIXELS and joined[1] >= 0:
+        if area <= max_pixels and joined[1] >= 0:
             heapq.heappush(candidates, (area - w * h - a * b, i, j, joined))
 
     for j in boxes:
@@ -115,7 +117,7 @@ def _coalesce(rects: list[Rect], height: int) -> list[Rect]:
         cost, i, j, joined = heapq.heappop(candidates)
         if i not in boxes or j not in boxes:
             continue
-        if len(boxes) <= MAX_REGIONS and cost >= 0:
+        if len(boxes) <= max_regions and cost >= 0:
             break
         del boxes[i], boxes[j]
         boxes[next_id] = joined
@@ -126,42 +128,72 @@ def _coalesce(rects: list[Rect], height: int) -> list[Rect]:
     return list(boxes.values())
 
 
-def dirty_regions(previous: Image.Image | None, current: Image.Image) -> list[Rect] | None:
+def dirty_regions(previous: Image.Image | None, current: Image.Image, *,
+                  max_pixels: int = MAX_PIXELS, max_regions: int = MAX_REGIONS) -> list[Rect] | None:
     """[] if nothing changed, the regions to send, or None when a full frame is the better choice."""
     if previous is None or previous.size != current.size:
         return None
-    return _regions(changed_tiles(previous, current), current.size)
+    return _regions(changed_tiles(previous, current), current.size,
+                    max_pixels=max_pixels, max_regions=max_regions)
 
 
-def _regions(tiles: set[tuple[int, int]], size: tuple[int, int]) -> list[Rect] | None:
+def _regions(tiles: set[tuple[int, int]], size: tuple[int, int], *,
+             max_pixels: int = MAX_PIXELS, max_regions: int = MAX_REGIONS) -> list[Rect] | None:
     if not tiles:
         return []
     width, height = size
-    if len(tiles) * TILE * TILE > FULL_SHARE * width * height:
+    # V5 firmware raises max_pixels to 86,400 (50% of 480x360) and batches regions in one UM packet;
+    # scale the full-frame cutoff accordingly so large center animations + small HUD tiles stay regional.
+    full_share = FULL_SHARE if max_pixels <= MAX_PIXELS else 0.56
+    if len(tiles) * TILE * TILE > full_share * width * height:
         return None
     rects = [_rect(group, size) for group in _clusters(tiles)]
-    if any(y < 0 or w % TILE or w * h > MAX_PIXELS for _, y, w, h in rects):
+    if any(y < 0 or w % TILE or w * h > max_pixels for _, y, w, h in rects):
         return None
     if len(rects) > 1:
-        rects = _coalesce(rects, height)
+        rects = _coalesce(rects, height, max_pixels=max_pixels, max_regions=max_regions)
     area = sum(w * h for _, _, w, h in rects)
-    if len(rects) > MAX_REGIONS or area > FULL_SHARE * width * height:
+    if len(rects) > max_regions or area > full_share * width * height:
         return None
     return sorted(rects, key=lambda r: (r[1], r[0]))
 
 
-def live_regions(previous: Image.Image | None, current: Image.Image) -> tuple[list[Rect] | None, Image.Image]:
+def _trim_padding(diff: Image.Image, rect: Rect) -> Rect:
+    """Remove a tile's worth of unchanged padding while keeping JPEG sizes aligned.
+
+    The screen accepts even origins. A 166 px record straddles two tile
+    boundaries, so shifting its origin by 8 saves a whole row and column.
+    """
+    x, y, w, h = rect
+    if w == h == TILE:
+        return rect
+    box = diff.crop((x, y, x + w, y + h)).getbbox()
+    if not box:
+        return rect
+    half = TILE // 2
+    if box[0] >= half and box[2] <= w - half:
+        x, w = x + half, w - TILE
+    if box[1] >= half and box[3] <= h - half:
+        y, h = y + half, h - TILE
+    return x, y, w, h
+
+
+def live_regions(previous: Image.Image | None, current: Image.Image, *,
+                 max_pixels: int = MAX_PIXELS, max_regions: int = MAX_REGIONS) -> tuple[list[Rect] | None, Image.Image]:
     """Plan an HTML update and the comparison image to use *only* after it succeeds."""
     if previous is None or previous.size != current.size:
         return None, current
     diff = _difference(previous, current)
-    exact = _regions(_tiles(diff), current.size)
+    exact = _regions(_tiles(diff), current.size, max_pixels=max_pixels, max_regions=max_regions)
     area = current.width * current.height if exact is None else sum(w * h for _, _, w, h in exact)
-    if area <= MAX_PIXELS:
+    if area <= max_pixels:
+        if exact:
+            exact = [_trim_padding(diff, rect) for rect in exact]
         return exact, current
 
     # An almost unchanged background can join distant moving objects into one oversized box.
-    rects = _regions(_tiles(diff, ignore_roundoff=True), current.size)
+    rects = _regions(_tiles(diff, ignore_roundoff=True), current.size,
+                     max_pixels=max_pixels, max_regions=max_regions)
     if rects is None or sum(w * h for _, _, w, h in rects) >= area:
         return exact, current
     if not rects:
@@ -172,3 +204,31 @@ def live_regions(previous: Image.Image | None, current: Image.Image) -> tuple[li
     for x, y, w, h in rects:
         canvas.paste(current.crop((x, y, x + w, y + h)), (x, y))
     return rects, canvas
+
+
+def solid_fill_rects(frame: Image.Image, rects: Sequence[Rect],
+                     previous: Image.Image | None = None) -> list[tuple[int, int, int, int, int]] | None:
+    """If every rectangle in `rects` (tightened to its exact pixel diff box when `previous` is given)
+    has a uniform solid color in `frame`, return DMA2D `(x, y, w, h, rgb565)` entries so v5 firmware can
+    fill them directly at 1px precision without JPEG encode/decode; else None."""
+    if not rects:
+        return None
+    rgb = frame if frame.mode == "RGB" else frame.convert("RGB")
+    compare = previous is not None and previous.size == rgb.size
+    out: list[tuple[int, int, int, int, int]] = []
+    for x, y, w, h in rects:
+        tx, ty, tw, th = x, y, w, h
+        if compare:
+            box = (x, y, x + w, y + h)
+            sub_box = _difference(previous.crop(box), rgb.crop(box)).getbbox()
+            if sub_box is None:
+                continue
+            tx, ty = x + sub_box[0], y + sub_box[1]
+            tw, th = sub_box[2] - sub_box[0], sub_box[3] - sub_box[1]
+        extrema = rgb.crop((tx, ty, tx + tw, ty + th)).getextrema()
+        if len(extrema) != 3 or any(lo != hi for lo, hi in extrema):
+            return None
+        r, g, b = extrema[0][0], extrema[1][0], extrema[2][0]
+        color = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
+        out.append((tx, ty, tw, th, color))
+    return out or None

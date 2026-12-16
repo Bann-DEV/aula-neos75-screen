@@ -25,6 +25,8 @@ build/
 
 # Local agent tooling / run logs
 .agents/
+.codex-attachments/
+/app/dist-*/
 **/run.log
 **/final.md
 

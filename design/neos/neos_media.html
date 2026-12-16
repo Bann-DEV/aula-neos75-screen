@@ -37,7 +37,8 @@
   background: rgba(255,255,255,.05); color: #d8dce3; font-size: 10.5px; letter-spacing: .04em;
 }
 .empty .hint { color: #7e838d; font-size: 11px; }
-</style></head><body data-status="off" data-fps="20" data-max-fps="20">
+</style></head><body data-preview-fields="" data-status="off" data-fps="20" data-max-fps="20" data-native-media="raster"
+  data-media-editor="media" data-watch="../official/jpg/page5_bg.jpg">
 <script>
 const P = new URLSearchParams(location.search);
 const full = P.get("full") === "1";
@@ -178,7 +179,7 @@ if (src) {
 <script>
 const prevUpdate = window.neos75Update;
 window.neos75Update = async d => {
-  if (prevUpdate) prevUpdate(d);
+  if (prevUpdate) await prevUpdate(d);
   await mediaReady;
 };
 </script>

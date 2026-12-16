@@ -217,16 +217,73 @@ def test_screen_upload_gif_and_static_on_fake_device(tmp_path: Path) -> None:
             assert any(issubclass(w.category, FlashWriteWarning) for w in caught)
             assert fake.realtime is False
             assert res["mode"] == "animated" and res["frames"] == 4
+            assert (res["width"], res["height"]) == (320, 320)
             assert fake.page5_mode == "animated" and len(fake.gif_frames) == 4
+            assert fake.gif_frames[0].size == (320, 320)
             assert fake.gif_delays_ms == [100, 100, 100, 100]
             assert progress and progress[-1][0] == progress[-1][1]
 
             with warnings.catch_warnings(record=True):
                 warnings.simplefilter("always")
                 res2 = screen.upload_media(png_path, persistent=True, settle_s=0)
-            assert res2["mode"] == "static" and fake.page5_mode == "static" and fake.wallpaper is not None
+            assert res2["mode"] == "static" and (res2["width"], res2["height"]) == (320, 320)
+            assert fake.page5_mode == "static" and fake.wallpaper is not None
     finally:
         fake.stop()
+
+
+def test_screen_upload_page5_fullscreen_480x360_on_v5_device(tmp_path: Path) -> None:
+    """New Nov 11 2026+ firmware reports 480x360 via A5 41 14; upload_media/upload_gif must use full screen."""
+    import io
+
+    fake = FakeScreen(profile="v5", host_pages=True)
+    transport = MockTransport(fake)
+    fake.attach(transport)
+    gif_path = _save_gif(tmp_path / "loop_480.gif", count=3, duration_ms=80, size=(240, 180))
+    png_path = _save_static(tmp_path / "still_480.png")
+    try:
+        with Screen.open(transport, FAST) as screen:
+            info = screen.info()
+            assert (info.width, info.height) == (480, 360)
+
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", FlashWriteWarning)
+                res = screen.upload_gif(gif_path, persistent=True, settle_s=0)
+            assert res["mode"] == "animated" and res["frames"] == 3
+            assert (res["width"], res["height"]) == (480, 360)
+            assert fake.page5_mode == "animated" and len(fake.gif_frames) == 3
+            assert all(f.size == (480, 360) for f in fake.gif_frames)
+
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", FlashWriteWarning)
+                res2 = screen.upload_media(png_path, persistent=True, settle_s=0)
+            assert res2["mode"] == "static" and (res2["width"], res2["height"]) == (480, 360)
+            assert fake.page5_mode == "static" and fake.wallpaper is not None
+            jpeg = fake.wallpaper[c.JPEG_STREAM_HEADER_SIZE:]
+            assert len(jpeg) <= c.STOCK_GIF_MAX_FRAME_BYTES
+            assert Image.open(io.BytesIO(jpeg)).size == (480, 360)
+    finally:
+        fake.stop()
+
+
+def test_prepare_stock_media_static_caps_jpeg_to_firmware_buffer_limit(tmp_path: Path) -> None:
+    """Even when B0 partition image_space is 520 KiB, static JPEG must stay <= 0x2A304 (172,804 B)."""
+    import random
+
+    rng = random.Random(42)
+    noisy = Image.frombytes("RGB", (480, 360), bytes(rng.getrandbits(8) for _ in range(480 * 360 * 3)))
+    src = tmp_path / "noisy_480x360.png"
+    noisy.save(src, format="PNG")
+
+    # Sanity check: unconstrained q95 on pure noise exceeds 172,804 B.
+    raw_q95 = encode_jpeg(noisy, quality=95, subsampling="4:2:0", optimize=True)
+    assert len(raw_q95) > c.STOCK_GIF_MAX_FRAME_BYTES
+
+    payload = media.prepare_stock_media(src, size=(480, 360), quality=95, image_space=520_192)
+    assert payload.stream_type == c.STREAM_WALLPAPER
+    assert (payload.width, payload.height) == (480, 360)
+    jpeg = payload.stream[c.JPEG_STREAM_HEADER_SIZE:]
+    assert len(jpeg) <= c.STOCK_GIF_MAX_FRAME_BYTES
 
 
 def test_screen_upload_gif_works_on_stock_firmware(tmp_path: Path) -> None:
@@ -312,7 +369,7 @@ def test_widget_runner_ram_media_skips_chrome_and_caches_regions(tmp_path: Path,
     try:
         with Screen.open(transport, FAST) as screen:
             runner = WidgetRunner([widget], screen=screen, quality=85, log=lambda *_: None)
-            runner.run(seconds=0.22)
+            runner.run(seconds=0.45)
             assert runner.frames >= 1
             assert runner.frames + runner.regions >= 3
             assert len(runner._media_encode_cache) >= 1
@@ -360,6 +417,7 @@ def test_service_page5_upload_and_flash_lock_guard(tmp_path: Path, monkeypatch: 
             "zoom": 1.5, "cx": 0.25, "cy": 0.75,
         })
         assert res["ok"] is True and res["mode"] == "animated" and res["frames"] == 3
+        assert (res["width"], res["height"]) == (480, 360)
 
         # Alias /api/screen/gif works identically, and pauses/resumes an active runner seamlessly.
         api.put("/api/pages", {"pages": [f"neos_media?src={gif.as_posix()}&full=1"]})
@@ -368,7 +426,21 @@ def test_service_page5_upload_and_flash_lock_guard(tmp_path: Path, monkeypatch: 
             if api.get("/api/status")["runner"]["frames"] > 0:
                 break
             time.sleep(0.01)
-        assert api.get("/api/status")["runner"]["state"] == "running"
+        st = api.get("/api/status")
+        assert st["runner"]["state"] == "running"
+        assert st["device"]["page5"]["width"] == 480 and st["device"]["page5"]["height"] == 360
+        assert st["device"]["page5"]["image_space"] > 0 and st["device"]["page5"]["gif_space"] > 0
+
+        # Legacy 320x320 screen reports 320x320 in _describe_device().
+        legacy_fake = FakeScreen(profile="v2-knob", host_pages=True)
+        legacy_transport = MockTransport(legacy_fake)
+        legacy_fake.attach(legacy_transport)
+        try:
+            with Screen.open(legacy_transport, FAST) as legacy_screen:
+                legacy_desc = engine._describe_device(legacy_screen)
+            assert legacy_desc["page5"]["width"] == 320 and legacy_desc["page5"]["height"] == 320
+        finally:
+            legacy_fake.stop()
 
         webp = _save_webp(tmp_path / "svc.webp", count=3, duration_ms=90)
         res2 = api.post("/api/screen/gif", {"path": str(webp)})

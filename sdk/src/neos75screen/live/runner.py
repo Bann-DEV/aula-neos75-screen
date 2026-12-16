@@ -48,8 +48,9 @@ from .. import constants as c
 from ..errors import DeviceLost, FrameRejected, Neos75Error
 from ..imaging import encode_jpeg
 from . import cdp, feeds as feeds_mod, library, media_source, render
-from .pacing import DEFAULT_FPS, MIN_FPS, AdaptiveFPS, IdlePoll, page_rates
-from .regions import dirty_regions, live_regions
+from .pacing import DEFAULT_FPS, MIN_FPS, AdaptiveFPS, IdlePoll, page_rates, wait_for_frame
+from .regions import (MAX_PIXELS as REGION_MAX_PIXELS, MAX_REGIONS as REGION_MAX_COUNT,
+                      dirty_regions, live_regions, solid_fill_rects)
 from .providers import ExternalMedia, MediaProvider, SpectrumProvider, SystemProvider
 
 KEYBOARD_INTERVAL = 5.0
@@ -59,12 +60,21 @@ CACHE_SPACING_S = 1.0      # ordinary background refreshes (~10 KB, ~0.2 s of li
 CACHE_QUIET_S = 0.5        # a full cache upload can't yield the link to the next animation frame
 CACHE_SETTLE_S = 0.15      # coalesce a track change followed by its cover or another skip
 CACHE_UPDATE_S = 0.45      # stagger changed previews across several live frames
+ANIMATION_PRIORITY_S = 0.5  # bounded head start for visible animation over background previews
 CACHE_QUALITY = 80         # shown only until the live frame arrives; fitted to the device's slot size
 STATS_S = 30.0             # log frame/region/byte rates this often
 MOTION_GAP_S = 0.5         # longer gaps between visual changes count as isolated updates
 IDLE_AFTER_S = 2.0         # a page without sustained motion this long ...
 IDLE_FPS = 4.0             # ... polls at this rate plus occasional probes (a paused tape at 12 fps cost
                            # ~0.28 of a core in Chrome + Python for frames that were never sent)
+MOTION_QUALITY_DROP = 20        # lower JPEG quality during large motion/transitions for ~1.5x higher fps
+MOTION_QUALITY_FLOOR = 58       # never drop below this quality even on low-quality pages
+MOTION_QUALITY_MIN_PIXELS = 20_000  # small updates (clock digits, progress bars) stay at full quality
+# V6's second scan-out buffer (ADDR_RGB_BASE on both stock variants). On the
+# keyboard, updating a 192x192 JPEG takes ~44 ms here vs ~30 ms on FB0.
+V6_FB1 = 0x800FE604
+V6_FLIP_MIN_PIXELS = 25_000
+REFINE_SETTLE_S = 0.25          # send one crisp full-quality refinement pass after large motion settles
 
 
 def _capture(page: cdp.Page | render.ElectronBridgePage) -> tuple[bytes, Image.Image | None]:
@@ -75,15 +85,33 @@ def _capture(page: cdp.Page | render.ElectronBridgePage) -> tuple[bytes, Image.I
     return page.screenshot(), None
 
 
-def _track_key(data: dict) -> tuple:
-    return tuple(data.get(k) for k in ("has_media", "app", "source", "title", "artist", "album", "artwork_id"))
+@dataclass(frozen=True)
+class _PreviewPolicy:
+    """Inputs that invalidate a cached page early. Live delivery is independent."""
+    fields: tuple[str, ...] = ("has_media", "app", "source", "title", "artist", "album", "artwork_id")
+    feeds: frozenset[str] | None = None
+
+    @classmethod
+    def from_attrs(cls, attrs: dict[str, str]) -> _PreviewPolicy:
+        def names(key: str) -> list[str]:
+            return attrs[key].replace(",", " ").split()
+
+        fields = tuple(names("data-preview-fields")) if "data-preview-fields" in attrs else cls.fields
+        feeds = frozenset(names("data-preview-feeds")) if "data-preview-feeds" in attrs else None
+        return cls(fields, feeds)
+
+    def watches(self, alias: str, source: str) -> bool:
+        return alias in self.feeds if self.feeds is not None else source not in feeds_mod.STREAMING_TOPICS
+
+
+_DEFAULT_PREVIEW = _PreviewPolicy()
 
 
 @dataclass
 class _Visit:
     """Each visit owns its last complete frame, independent of the sender's pending frame."""
     page: int
-    track: tuple | None
+    fields: tuple | None
     feeds: tuple = ()
     shown: Image.Image | None = None
 
@@ -108,26 +136,59 @@ class _Sender(threading.Thread):
         self.cv = threading.Condition()
         self.frame: Image.Image | None = None
         self.force = False
+        self.motion = False
+        self.refine = False
         self.page: int | None = None                         # the host page the waiting frame shows
         self.visit: _Visit | None = None
         self.pacing: AdaptiveFPS | None = None
         self.render_s = 0.0
         self.replaced = False
         self.jobs: OrderedDict[int, _CacheWrite] = OrderedDict()
+        self.cache_after = 0.0
         self.stopping = False
+        self._wake_on_pop = False
         self.shown: Image.Image | None = None
         self.failures = 0
 
-    def post(self, frame: Image.Image, force: bool, page: int | None = None, *,
-             pacing: AdaptiveFPS | None = None, render_s: float = 0.0, visit: _Visit | None = None) -> None:
+    def has_pending(self) -> bool:
         with self.cv:
-            if self.frame is not None and self.pacing is pacing:
+            return self.frame is not None
+
+    def prioritize_animation(self, now: float) -> None:
+        """Reserve one short window, then leave a gap for overdue previews."""
+        with self.cv:
+            if not self.cache_after or now >= self.cache_after + CACHE_UPDATE_S:
+                self.cache_after = now + ANIMATION_PRIORITY_S
+
+    def arm_slot_wake(self) -> bool:
+        """Ask the sender to wake the render loop once the queued frame is picked up for USB send.
+        Returns True if a frame is still queued (caller should wait), False if already popped."""
+        with self.cv:
+            if self.frame is None or self.stopping:
+                return False
+            self._wake_on_pop = True
+            return True
+
+    def post(self, frame: Image.Image, force: bool, page: int | None = None, *,
+             pacing: AdaptiveFPS | None = None, render_s: float = 0.0, visit: _Visit | None = None,
+             motion: bool = False, refine: bool = False) -> None:
+        with self.cv:
+            if self.frame is not None and not self.refine and not refine and self.pacing is pacing:
                 self.replaced = True
+            prev_refine = self.refine
             self.pacing, self.render_s = pacing, render_s
             self.frame = frame            # replaces a frame that was not sent yet: newest wins
             self.force = self.force or force
+            if force:
+                self.cache_after = 0.0  # a page turn ends the previous animation
             self.page = page
             self.visit = visit
+            self.motion = motion and not self.force
+            self.refine = refine and not self.force
+            if (prev_refine or refine) and not self.refine:
+                clear = getattr(self.runner, "_clear_refine_inflight", None)
+                if clear is not None:
+                    clear()
             self.cv.notify()
 
     def cache(self, page: int, jpeg: bytes, gen: int | None = None, epoch: int | None = None,
@@ -144,10 +205,14 @@ class _Sender(threading.Thread):
     def clear_cache_jobs(self) -> None:
         with self.cv:
             self.jobs.clear()
+            self.cache_after = 0.0
 
     def stop(self) -> None:
         with self.cv:
             self.stopping = True
+            if self._wake_on_pop:
+                self._wake_on_pop = False
+                self.runner._wake.set()
             self.cv.notify()
         self.join(timeout=5)
 
@@ -161,10 +226,15 @@ class _Sender(threading.Thread):
                     self.cv.wait()
                 if self.stopping:
                     return
+                delay = self.cache_after - time.monotonic() if self.jobs and self.cache_after else 0.0
+                if self.frame is None and delay > 0:
+                    # No more live changes (e.g. reduced motion) must still release queued previews.
+                    self.cv.wait(delay)
+                    continue
                 # Never delay a page's first frame. A continuously full queue must still
                 # let a changed preview through, leaving the pending live frame replaceable.
                 first = next(iter(self.jobs.values()), None)
-                if self.frame is None or (first and first.deadline is not None and not self.force
+                if self.frame is None or (first and first.deadline is not None and not self.force and delay <= 0
                                           and not r._cache_blocked and self.shown is not None
                                           and time.perf_counter() >= first.deadline):
                     frame = None
@@ -172,43 +242,58 @@ class _Sender(threading.Thread):
                 else:
                     frame, force, page, visit = self.frame, self.force, self.page, self.visit
                     pacing, render_s = self.pacing, self.render_s
+                    motion, refine = self.motion, self.refine
                     self.replaced = False
                     self.frame, self.force, self.visit = None, False, None
+                    self.motion, self.refine = False, False
+                    if self._wake_on_pop:
+                        self._wake_on_pop = False
+                        r._wake.set()
             try:
                 if frame is not None:
-                    if not r._still_on(page):
-                        self.shown = None   # the knob moved on: this picture is of the page it left
-                        continue
-                    r._sending_page = page   # _show checks it between region frames (subclasses keep _show(frame, shown))
-                    if getattr(r, "screen", None) is not None:
-                        r.screen.frame_page = page   # page-tag firmware drops it if the knob has left the page
-                    previous = None if force else self.shown
-                    # Ignore the initial full frame, forced repaints and no-op comparisons.
-                    if visit is not None or (pacing is not None and previous is not None):
-                        before = r.frames + r.regions
-                    if pacing is not None and previous is not None:
-                        send_at = time.perf_counter()
-                    shown = r._show(frame, previous)
-                    if not r._still_on(page):
-                        # Sent in the few ms between the knob step and its page event reaching us: the
-                        # device may show this picture of the previous page until the next full frame.
-                        r.late_frames += 1
-                        r.log(f"a frame of {library.page_label(page)} reached the screen after the knob moved")
-                        shown = None
-                    elif pacing is not None and not r._hidden:
-                        if shown is None:
-                            pacing.back_off()
-                        elif previous is not None and r.frames + r.regions > before:
-                            # Charge replacements to the transfer blocking the queue, never to
-                            # the next frame after a cache upload or full page switch.
-                            with self.cv:
-                                replaced = self.replaced and self.pacing is pacing
-                            pacing.observe(render_s, time.perf_counter() - send_at, replaced)
-                    if visit is not None and shown is not None and not r._hidden and r.frames + r.regions > before:
-                        # Never use a speculative render or a partially acknowledged set of regions.
-                        # A late completion can only write into the visit that submitted this frame.
-                        visit.shown = shown
-                    self.shown = shown
+                    try:
+                        if not r._still_on(page):
+                            self.shown = None   # the knob moved on: this picture is of the page it left
+                            continue
+                        r._sending_page = page   # _show checks it between region frames (subclasses keep _show(frame, shown))
+                        r._send_motion = motion
+                        r._send_refine = refine
+                        if getattr(r, "screen", None) is not None:
+                            r.screen.frame_page = page   # page-tag firmware drops it if the knob has left the page
+                        previous = None if force else self.shown
+                        # Ignore the initial full frame, forced repaints and no-op comparisons.
+                        if visit is not None or (pacing is not None and previous is not None):
+                            before = r.frames + r.regions
+                        if pacing is not None and previous is not None:
+                            send_at = time.perf_counter()
+                        shown = r._show(frame, previous)
+                        if not r._still_on(page):
+                            # Sent in the few ms between the knob step and its page event reaching us: the
+                            # device may show this picture of the previous page until the next full frame.
+                            r.late_frames += 1
+                            r.log(f"a frame of {library.page_label(page)} reached the screen after the knob moved")
+                            shown = None
+                        elif pacing is not None and not r._hidden:
+                            if shown is None:
+                                pacing.back_off()
+                            elif previous is not None and r.frames + r.regions > before:
+                                # Charge replacements to the transfer blocking the queue, never to
+                                # the next frame after a cache upload or full page switch.
+                                with self.cv:
+                                    replaced = self.replaced and self.pacing is pacing
+                                pacing.observe(render_s, time.perf_counter() - send_at, replaced)
+                        if visit is not None and shown is not None and not r._hidden and r.frames + r.regions > before:
+                            # Never use a speculative render or a partially acknowledged set of regions.
+                            # A late completion can only write into the visit that submitted this frame.
+                            visit.shown = shown
+                        self.shown = shown
+                    finally:
+                        r._send_motion = False
+                        r._send_refine = False
+                        if refine:
+                            clear = getattr(r, "_clear_refine_inflight", None)
+                            if clear is not None:
+                                clear()
                 else:
                     cache_page, write = job
                     cache_epoch, cache_gen = write.epoch, write.gen
@@ -276,8 +361,10 @@ class WidgetRunner:
         self.pages = [p if isinstance(p, library.Widget) else library.Widget(Path(p).resolve()) for p in pages]
         self.screen, self.out_dir = screen, out_dir
         if screen is not None:
-            # hardware 2026-11-08: region frames 23 -> 38 fps (0.7 KB), spectrum 11 -> 17 fps with window 2
-            screen.ack_window = 2
+            # hardware benchmarks: v4 region frames 23 -> 38 fps (w=2);
+            # v5 64-slot RX ring + direct_fb pushes 480x360 full frames 4.37 -> 7.32 fps (w=3, 0 overflows).
+            caps = getattr(screen, "capabilities", None)
+            screen.ack_window = 3 if getattr(caps, "direct_fb", False) else 2
         self.interval, self.quality, self.log = interval, quality, log
         self.index = 0
         self._wake = threading.Event()          # a knob/page/visibility event: do not wait out the interval
@@ -296,6 +383,7 @@ class WidgetRunner:
         self._last_frame: Image.Image | None = None   # the last render of the shown page and when it changed
         self._last_capture: bytes | None = None        # PNG or RGB equality skips the pixel diff
         self._changed_at = 0.0
+        self._change_count = 0                       # visible changes in the current run of motion
         self._step = 0                          # press mode: widgets to advance
         self._target: int | None = None         # page mode: the page the knob moved to
         self.frames = 0
@@ -316,12 +404,23 @@ class WidgetRunner:
         self.bytes = 0                                 # JPEG bytes sent
         self.late_frames = 0                           # frames that crossed a knob step (see _Sender)
         self._sending_page: int | None = None          # the host page of the frame being sent
+        self._send_motion = False                      # set by _Sender around _show() for motion-adaptive quality
+        self._send_refine = False                      # set by _Sender around _show() for crisp still-frame polish
+        self._check_region_fb = False                  # one read-only probe after a full JPEG
+        self._large_region: tuple[int | None, float] | None = None
+        self._soft_lock = threading.Lock()
+        self._soft_full = False                        # True if the whole shown canvas was encoded at motion quality
+        self._soft_box: tuple[int, int, int, int] | None = None  # x0, y0, x1, y1 union of motion-quality regions
+        self._soft_at = 0.0                            # monotonic time of the last soft-quality frame sent
+        self._soft_page: int | None = None             # page index owning the soft state
+        self._refine_inflight = False
         self._sender: _Sender | None = None
         self._cached: dict[int, float] = {}            # page cache: page index -> last attempt/upload time
         self._cache_jpeg: dict[int, tuple[bytes, bytes]] = {}  # page index -> (capture_key, encoded_jpeg)
         self._cache_writes: dict[int, _CacheWrite] = {}  # last upload per device slot, separate from JPEG reuse
         self._cache_due: dict[int, float] = {}          # changed or unconfirmed slots, earliest retry time
-        self._cache_media: tuple | None = None
+        self._preview_policy: dict[library.Widget, _PreviewPolicy] = {}
+        self._cache_fields: dict[int, tuple] = {}
         self._cache_feeds: dict[int, tuple] = {}       # page index -> non-streaming feed signature for cache invalidation
         self._visit: _Visit | None = None
         self._exit_frames: dict[int, Image.Image | bytes] = {}  # acknowledged canvas, then just its slot JPEG
@@ -332,7 +431,7 @@ class WidgetRunner:
         self._warm = True                              # upload every page's picture on the next pass
         self._config_stamp = self._stamp()
         self._config_at = time.monotonic()
-        self._file_stamps: dict[library.Widget, tuple[int, int] | None] = {}
+        self._file_stamps: dict[library.Widget, tuple | None] = {}
         self._file_check_at = time.monotonic()
         self._media_encode_cache: OrderedDict[tuple, tuple[list[tuple[int, int, int, int]] | None, list[bytes]]] = OrderedDict()
         self._media_encode_bytes = 0
@@ -387,6 +486,82 @@ class WidgetRunner:
             self._foreground = None
             self._inputs.clear()
             self._actions.clear()
+        self._clear_soft()
+
+    def _picture_changed(self, now: float, *, fresh: bool) -> None:
+        """Use the same visual cadence for idle detection and preview scheduling.
+
+        Only call on changed pixels. A slow animation may repeat a picture
+        across samples, and an isolated clock tick must not reserve the link.
+        """
+        continuous = now - self._changed_at < MOTION_GAP_S
+        self._changed_at = now
+        if fresh or continuous:
+            self._motion_at = now
+        if fresh or self._sender is None or self._sender.shown is None:
+            self._change_count = 0
+            return
+        self._change_count = self._change_count + 1 if continuous else 1
+        if self._change_count == 2:  # once at onset, never renewed by a loop
+            self._sender.prioritize_animation(now)
+
+    def _clear_soft(self) -> None:
+        with self._soft_lock:
+            self._soft_full = False
+            self._soft_box = None
+            self._soft_at = 0.0
+            self._soft_page = None
+
+    def _mark_soft(self, page: int | None, full: bool, rects: Sequence[tuple[int, int, int, int]] | None) -> None:
+        with self._soft_lock:
+            if (not self._soft_full and self._soft_box is None) or self._soft_page != page:
+                self._soft_full = False
+                self._soft_box = None
+                self._soft_page = page
+            self._soft_at = time.monotonic()
+            if full:
+                self._soft_full = True
+                self._soft_box = None
+            elif not self._soft_full and rects:
+                if self._soft_box is None:
+                    x0 = min(x for x, _, _, _ in rects)
+                    y0 = min(y for _, y, _, _ in rects)
+                    x1 = max(x + w for x, _, w, _ in rects)
+                    y1 = max(y + h for _, y, _, h in rects)
+                else:
+                    x0, y0, x1, y1 = self._soft_box
+                    for x, y, w, h in rects:
+                        x0 = min(x0, x)
+                        y0 = min(y0, y)
+                        x1 = max(x1, x + w)
+                        y1 = max(y1, y + h)
+                self._soft_box = (x0, y0, x1, y1)
+        if self._wake_for_input:
+            self._wake.set()
+
+    def _peek_soft(self, page: int | None) -> tuple[bool, tuple[int, int, int, int] | None]:
+        with self._soft_lock:
+            if (not self._soft_full and self._soft_box is None) or self._soft_page != page:
+                return False, None
+            return self._soft_full, self._soft_box
+
+    def _soft_due(self, page: int | None, now: float) -> tuple[bool, float | None]:
+        with self._soft_lock:
+            if (self._refine_inflight or (not self._soft_full and self._soft_box is None)
+                    or self._soft_page != page):
+                return False, None
+            remaining = self._soft_at + REFINE_SETTLE_S - now
+            if remaining <= 0.0:
+                return True, None
+            return False, max(0.01, remaining)
+
+    def _mark_refine_inflight(self) -> None:
+        with self._soft_lock:
+            self._refine_inflight = True
+
+    def _clear_refine_inflight(self) -> None:
+        with self._soft_lock:
+            self._refine_inflight = False
 
     def page_input(self, knob: str, gesture: str) -> bool:
         """Called by the knob worker only for a gesture explicitly mapped to the foreground page."""
@@ -451,8 +626,11 @@ class WidgetRunner:
 
     def wake_for_feed(self, topic: str) -> None:
         """Wake the render loop when a subscribed feed topic changes or expires."""
-        for subs in list(self._feed_subs.values()):
-            if any(src == topic for src, _ in subs.values()):
+        foreground = self.pages[self.index] if not self._hidden and self.index < len(self.pages) else None
+        for widget, subs in list(self._feed_subs.items()):
+            policy = self._preview_policy.get(widget, _DEFAULT_PREVIEW)
+            if any(auth and src == topic and (widget == foreground or policy.watches(alias, src))
+                   for alias, (src, auth) in subs.items()):
                 self._wake.set()
                 return
 
@@ -550,8 +728,9 @@ class WidgetRunner:
         if not subs or self.feeds is None:
             return ()
         parts: list[tuple] = []
+        policy = self._preview_policy.get(widget, _DEFAULT_PREVIEW)
         for alias, (source_key, authorized) in sorted(subs.items()):
-            if urgent_only and source_key in ("traffic", "typing") and authorized:
+            if urgent_only and authorized and not policy.watches(alias, source_key):
                 continue
             if not authorized or not source_key:
                 parts.append((alias, source_key or "", authorized, 0))
@@ -620,6 +799,7 @@ class WidgetRunner:
         # Bump epoch and flush queued stale UC jobs before waiting on an in-flight upload so the
         # sender thread cannot dequeue another stale job ahead of set_pages().
         self._cache_epoch += 1
+        self._clear_soft()
         if self._sender is not None:
             self._sender.clear_cache_jobs()
         with self._cache_op_lock:
@@ -627,7 +807,7 @@ class WidgetRunner:
             self._cache_jpeg.clear()
             self._cache_writes.clear()
             self._cache_due.clear()
-            self._cache_media = None
+            self._cache_fields.clear()
             self._cache_feeds.clear()
             self._visit = None
             self._exit_frames.clear()
@@ -677,6 +857,7 @@ class WidgetRunner:
             browser = self._sync_tabs(browser, tabs, sources, browser_args)
             self._register()
             while end is None or time.monotonic() < end:
+                cycle_at = time.perf_counter()
                 started = time.monotonic()
                 self._wake.clear()
                 if self.screen is not None and (lost := self.screen.lost) is not None:
@@ -728,6 +909,8 @@ class WidgetRunner:
                         self._target = None
                         self._force.set()
                 elif self._reload_edited_tabs(tabs, sources):
+                    if any(w not in tabs and w not in sources for w in self.pages):
+                        browser = self._sync_tabs(browser, tabs, sources, browser_args)
                     with self._fg_lock:
                         self._last_reported_fg = None
                     self._last_capture = None
@@ -762,6 +945,7 @@ class WidgetRunner:
                 self._notify_media_change(data)
                 if hidden:
                     pacing = None
+                    self._clear_soft()
                     # Track changes while hidden, but the device cannot accept cache writes yet.
                     self._refresh_cache(tabs, data, 1.0, sources=sources)
                     self._wake.wait(self._feed_wait_cap(max(0.0, 1.0 - (time.monotonic() - started))))
@@ -792,9 +976,19 @@ class WidgetRunner:
                     self._refresh_cache(tabs, data, wait_s, sources=sources)
                     self._wake.wait(max(0.0, wait_s - (time.monotonic() - started)))
                     continue
+                # Backpressure: keep 1 frame pre-rendered ahead of USB send, but do not advance
+                # page animations and discard intermediate frames while a heavy frame is still on the wire.
+                if (self._sender is not None and not self._force.is_set()
+                        and self._target is None and self._step == 0 and self._sender.arm_slot_wake()):
+                    self._wake.wait(0.35)
+                    self._wake.clear()
+                    if self._target is not None or self._step or self._hidden or not self._still_on(self.index):
+                        continue
                 page = tabs[widget]
                 render_at = time.perf_counter()
                 tick = self._active_frame(widget, render_at)
+                # Use the actual render clock after waiting for the USB queue.
+                data["now"] = time.time() * 1000
                 self._update_tab(page, {**data, "frame": tick}, widget=widget)
                 capture_key, captured = _capture(page)
                 force = self._force.is_set()
@@ -808,18 +1002,17 @@ class WidgetRunner:
                         force
                         or self._last_frame is None
                         or self._last_frame.size != frame.size
+                        # An Electron key is already the decoded RGB pixel buffer.
+                        # A different PNG from standalone CDP can still look identical.
+                        or (captured is not None and self._last_capture is not None)
                         or ImageChops.difference(self._last_frame, frame).getbbox() is not None
                     )
-                    if frame_changed:
-                        now = time.monotonic()
-                        # Isolated changes (e.g. a clock ticking once a second) are not continuous motion.
-                        if force or self._last_frame is None or now - self._changed_at < MOTION_GAP_S:
-                            self._motion_at = now
-                        self._changed_at = now
                     self._last_capture = capture_key
                     self._last_frame = frame
                 if self._target is not None:
                     continue   # the knob moved while this was rendered: it shows the page it left
+                if frame_changed:
+                    self._picture_changed(time.monotonic(), fresh=force or not tick["dt_ms"])
                 rate = self._fps.get(widget, DEFAULT_FPS if self.screen is not None else 1.0 / self.interval)
                 if tick["inputs"] or tick.get("actions"):
                     self._motion_at = started
@@ -835,18 +1028,42 @@ class WidgetRunner:
                 else:
                     idle = None
                     if widget in self._max_fps:
-                        if pacing is None or force:
+                        pipelined = bool(getattr(self.screen, "dual_hid_active", False))
+                        if pacing is None or force or pacing.pipelined != pipelined:
                             # A late completion for a previous page can only adjust its own controller.
-                            pacing = AdaptiveFPS(rate, self._max_fps[widget])
+                            pacing = AdaptiveFPS(rate, self._max_fps[widget], pipelined=pipelined)
                         rate = pacing.fps
                     else:
                         pacing = None
                     period = 1.0 / rate
                 self._wake_for_input = idle is not None or rate < DEFAULT_FPS
+                cur_page = self.index if self.paged else None
                 if frame_changed or self._sender.shown is None:
-                    self._sender.post(frame, force, self.index if self.paged else None,
-                                      visit=self._frame_visit(force, data),
-                                      pacing=pacing, render_s=time.perf_counter() - render_at)
+                    refine_due = (
+                        not force
+                        and self._sender.shown is not None
+                        and self._soft_due(cur_page, time.monotonic())[0]
+                    )
+                    if refine_due:
+                        self._mark_refine_inflight()
+                    self._sender.post(
+                        frame, force, cur_page,
+                        visit=self._frame_visit(force, data),
+                        pacing=None if refine_due else pacing,
+                        render_s=time.perf_counter() - render_at,
+                        motion=idle is None and not force and self._sender.shown is not None,
+                        refine=refine_due,
+                    )
+                else:
+                    due, _ = self._soft_due(cur_page, time.monotonic())
+                    if due and not self._sender.has_pending():
+                        self._mark_refine_inflight()
+                        self._sender.post(
+                            frame, False, cur_page,
+                            visit=self._frame_visit(False, data),
+                            pacing=None,
+                            refine=True,
+                        )
                 if time.monotonic() - stats_at >= STATS_S:
                     now = time.monotonic(); dt = now - stats_at
                     f, g, b = self.frames - stats[0], self.regions - stats[1], self.bytes - stats[2]
@@ -854,7 +1071,14 @@ class WidgetRunner:
                              f"{b / dt / 1000:.1f} KB/s")
                     stats_at, stats = now, (self.frames, self.regions, self.bytes)
                 self._refresh_cache(tabs, data, period, sources=sources, animating=pacing is not None)
-                self._wake.wait(self._feed_wait_cap(max(0.0, period - (time.monotonic() - started))))
+                wait_s = self._feed_wait_cap(max(0.0, period - (time.perf_counter() - cycle_at)))
+                _, refine_wait = self._soft_due(cur_page, time.monotonic())
+                if refine_wait is not None:
+                    wait_s = min(wait_s, refine_wait)
+                if pacing is not None:
+                    wait_for_frame(self._wake, wait_s)
+                else:
+                    self._wake.wait(wait_s)
         finally:
             self._leave_page()
             self._notify_foreground_change(None, False)
@@ -880,11 +1104,11 @@ class WidgetRunner:
     def _frame_visit(self, force: bool, data: dict | None = None) -> _Visit | None:
         if not self.paged or not self.screen.capabilities.page_cache or not self.screen.cache_slot_bytes:
             return None
-        track = _track_key(data) if data is not None else None  # native images don't depend on the song
+        fields = self._preview_fields(self.pages[self.index], data) if data is not None else None
         feed_key = self._page_feed_key(self.pages[self.index], urgent_only=True) if data is not None else ()
         if (force or self._visit is None or self._visit.page != self.index
-                or self._visit.track != track or self._visit.feeds != feed_key):
-            self._visit = _Visit(self.index, track, feed_key)
+                or self._visit.fields != fields or self._visit.feeds != feed_key):
+            self._visit = _Visit(self.index, fields, feed_key)
         return self._visit
 
     def _save_departure(self) -> None:
@@ -893,7 +1117,7 @@ class WidgetRunner:
         if visit is None or visit.page != self.index:
             return
         image = visit.shown
-        if image is None or (visit.track is not None and visit.track != self._cache_media):
+        if image is None or (visit.fields is not None and visit.fields != self._cache_fields.get(visit.page)):
             return
         if visit.feeds != self._page_feed_key(self.pages[visit.page], urgent_only=True):
             return
@@ -929,19 +1153,18 @@ class WidgetRunner:
         self._cached.pop(i, None)
         self._cache_jpeg.pop(i, None)
 
+    def _preview_fields(self, widget: library.Widget, data: dict) -> tuple:
+        return tuple(data.get(key) for key in self._preview_policy.get(widget, _DEFAULT_PREVIEW).fields)
+
     def _changed_previews(self, data: dict, sources: dict, now: float) -> None:
-        # Arbitrary HTML may use the track, including pages without a spectrum.
-        # Playing position and audio samples are deliberately absent.
-        key = _track_key(data)
-        if self._cache_media != key:
-            self._cache_media = key
-            if not self._warm:
-                for i, widget in enumerate(self.pages):
-                    if widget not in sources:
-                        self._invalidate_preview(i, now + CACHE_SETTLE_S)
         for i, widget in enumerate(self.pages):
             if widget in sources:
                 continue
+            fields = self._preview_fields(widget, data)
+            if self._cache_fields.get(i) != fields:
+                self._cache_fields[i] = fields
+                if not self._warm:
+                    self._invalidate_preview(i, now + CACHE_SETTLE_S)
             feed_key = self._page_feed_key(widget, urgent_only=True)
             prev_key = self._cache_feeds.get(i)
             if prev_key != feed_key:
@@ -1031,6 +1254,8 @@ class WidgetRunner:
         self._changed_previews(data, sources, now)
         if self._hidden or self._target is not None:
             return
+        if not self._warm and self._sender is not None and now < self._sender.cache_after:
+            return
         for i in self._preview_slots(now, animating or period < CACHE_QUIET_S):
             urgent = i in self._cache_due
             self._cache_due.pop(i, None)
@@ -1059,13 +1284,7 @@ class WidgetRunner:
                 self.log(f"page cache {library.page_label(i)}: {exc}")
         self._warm = False
 
-    @staticmethod
-    def _file_stamp(path: Path) -> tuple[int, int] | None:
-        try:
-            st = path.stat()
-        except OSError:
-            return None
-        return st.st_mtime_ns, st.st_size
+    _file_stamp = staticmethod(library.page_stamp)
 
     def _build_feed_delta(self, page, widget: library.Widget) -> tuple[dict | None, bool]:  # noqa: ANN001
         """Compute per-tab incremental feed updates; returns `(delta_or_None, reset_flag)`."""
@@ -1147,7 +1366,10 @@ class WidgetRunner:
             page = tabs.pop(old)
             tabs[new] = page
             if old in self._file_stamps:
-                self._file_stamps[new] = self._file_stamps.pop(old)
+                self._file_stamps.pop(old)
+                self._file_stamps[new] = self._file_stamp(new.path, new.query)
+            if old in self._preview_policy:
+                self._preview_policy[new] = self._preview_policy.pop(old)
             if old in self._fps:
                 self._fps[new] = self._fps.pop(old)
             if old in self._max_fps:
@@ -1203,6 +1425,7 @@ class WidgetRunner:
         self._notify_subscriptions_changed()
 
     def _read_page_attrs(self, page, widget: library.Widget) -> None:  # noqa: ANN001
+        self._preview_policy[widget] = _PreviewPolicy.from_attrs(library.page_attributes(widget.path))
         fps = page.evaluate("() => Number(document.body.dataset.fps || '0')") or 0
         maximum = page.evaluate("() => Number(document.body.dataset.maxFps || '0')") or 0
         start, ceiling = page_rates(fps, maximum)
@@ -1239,76 +1462,85 @@ class WidgetRunner:
             self._media_encode_cache.clear()
             self._media_encode_bytes = 0
 
+    def _close_tab(self, tabs: dict, widget: library.Widget) -> None:
+        page = tabs.pop(widget)
+        self._tab_artwork_id.pop(page, None)
+        self._tab_feed_revs.pop(page, None)
+        self._tab_feeds_reset.discard(page)
+        page.close()
+        self._file_stamps.pop(widget, None)
+        self._fps.pop(widget, None)
+        self._max_fps.pop(widget, None)
+        self._audio.discard(widget)
+        self._quality.pop(widget, None)
+        self._input_pages.discard(widget)
+        self._live_options.discard(widget)
+        self._feed_specs.pop(widget, None)
+        self._feed_subs.pop(widget, None)
+        self._preview_policy.pop(widget, None)
+
     def _reload_edited_tabs(self, tabs: dict,
                             sources: dict[library.Widget, media_source.MediaSource] | None = None) -> bool:
-        """Hot-reload any active widget tab or local media file that changed on disk (checked once a second)."""
+        """Refresh changed local assets. A change of renderer is completed by _sync_tabs."""
         now = time.monotonic()
         if now - self._file_check_at < CONFIG_CHECK_S:
             return False
         self._file_check_at = now
-        reloaded = False
-        sources = sources or {}
-        for i, widget in enumerate(self.pages):
-            if widget in sources:
-                if sources[widget].file_changed():
-                    try:
-                        sources[widget].reload()
-                    except Exception as exc:  # noqa: BLE001
-                        self.log(f"reload media {widget.name}: {exc}")
-                        continue
-                    self._clear_media_encode_cache()
-                    self._reset_preview(i)
-                    self.log(f"reloaded edited media: {widget.name}")
-                    reloaded = True
+        sources = {} if sources is None else sources
+        edited = set()
+        for widget in dict.fromkeys(self.pages):
+            stamp = self._file_stamp(widget.path, widget.query)
+            if stamp is None:
                 continue
-            if widget not in tabs:
+            source = sources.get(widget)
+            if stamp == self._file_stamps.get(widget):
                 continue
-            stamp = self._file_stamp(widget.path)
-            if stamp is None or stamp == self._file_stamps.get(widget):
-                continue
-            self._file_stamps[widget] = stamp
             try:
-                self._open(tabs[widget], widget)
-                self._read_page_attrs(tabs[widget], widget)
-                self._tab_artwork_id.pop(tabs[widget], None)
-                self._tab_feed_revs.pop(tabs[widget], None)
-                self._tab_feeds_reset.add(tabs[widget])
-            except Exception as exc:  # noqa: BLE001 - keep running if the file was half-written
+                if source is not None:
+                    if media_source.resolve_local_src(widget) is None:
+                        del sources[widget]
+                    else:
+                        source.reload()
+                    self._clear_media_encode_cache()
+                elif widget in tabs:
+                    if media_source.resolve_local_src(widget) is not None:
+                        self._close_tab(tabs, widget)
+                    else:
+                        page = tabs[widget]
+                        self._open(page, widget)
+                        self._read_page_attrs(page, widget)
+                        self._tab_artwork_id.pop(page, None)
+                        self._tab_feed_revs.pop(page, None)
+                        self._tab_feeds_reset.add(page)
+                else:
+                    continue
+            except Exception as exc:  # noqa: BLE001 - retry a partially written file on the next check
                 self.log(f"reload {widget.name}: {exc}")
                 continue
-            self._reset_preview(i)
+            self._file_stamps[widget] = stamp
+            edited.add(widget)
             self.log(f"reloaded edited page: {widget.name}")
-            reloaded = True
-        if reloaded:
+        if edited:
+            for i, widget in enumerate(self.pages):
+                if widget in edited:
+                    self._reset_preview(i)
             self._notify_subscriptions_changed()
-        return reloaded
+        return bool(edited)
 
     def _sync_tabs(self, browser: render.Browser | None, tabs: dict,
                    sources: dict[library.Widget, media_source.MediaSource] | None = None,
                    browser_args: Sequence[str] = ()) -> render.Browser | None:
-        """Open native PC-RAM sources for local `neos_media` raster files, and browser tabs for the rest."""
+        """Open declared raster templates in RAM and browser tabs for the rest."""
         if sources is None:
             sources = {}
         wanted = set(self.pages)
         sources_changed = False
         for path in [p for p in sources if p not in wanted]:
             sources.pop(path, None)
+            self._file_stamps.pop(path, None)
             sources_changed = True
         for path in [p for p in tabs if p not in wanted]:
-            closed_tab = tabs.pop(path)
-            self._tab_artwork_id.pop(closed_tab, None)
-            self._tab_feed_revs.pop(closed_tab, None)
-            self._tab_feeds_reset.discard(closed_tab)
-            closed_tab.close()
-            self._file_stamps.pop(path, None)
-            self._fps.pop(path, None)
-            self._max_fps.pop(path, None)
-            self._audio.discard(path)
-            self._quality.pop(path, None)
-            self._input_pages.discard(path)
-            self._live_options.discard(path)
-            self._feed_specs.pop(path, None)
-            self._feed_subs.pop(path, None)
+            self._close_tab(tabs, path)
         need_browser: list[library.Widget] = []
         for path in self.pages:
             if path in sources:
@@ -1319,20 +1551,8 @@ class WidgetRunner:
                     sources[path] = media_source.MediaSource(path, src_path)
                     sources_changed = True
                     if path in tabs:
-                        closed_tab = tabs.pop(path)
-                        self._tab_artwork_id.pop(closed_tab, None)
-                        self._tab_feed_revs.pop(closed_tab, None)
-                        self._tab_feeds_reset.discard(closed_tab)
-                        closed_tab.close()
-                        self._file_stamps.pop(path, None)
-                        self._fps.pop(path, None)
-                        self._max_fps.pop(path, None)
-                        self._audio.discard(path)
-                        self._quality.pop(path, None)
-                        self._input_pages.discard(path)
-                        self._live_options.discard(path)
-                        self._feed_specs.pop(path, None)
-                        self._feed_subs.pop(path, None)
+                        self._close_tab(tabs, path)
+                    self._file_stamps[path] = self._file_stamp(path.path, path.query)
                     self.log(f"RAM media cache: {path.name} ({len(sources[path]._base_frames)} frame(s))")
                     continue
                 except Exception as exc:  # noqa: BLE001 - fall back to HTML page error view
@@ -1349,7 +1569,7 @@ class WidgetRunner:
                     tabs[path] = browser.new_page()
                     self._open(tabs[path], path)
                     self._read_page_attrs(tabs[path], path)
-                    self._file_stamps[path] = self._file_stamp(path.path)
+                    self._file_stamps[path] = self._file_stamp(path.path, path.query)
                 pending.pop_all()
         elif not tabs and browser is not None:
             with contextlib.suppress(Exception):
@@ -1361,11 +1581,7 @@ class WidgetRunner:
         return browser
 
     def _open(self, page, widget: library.Widget) -> None:  # noqa: ANN001
-        """Open each tab once. Fonts are awaited after injecting the actual page data."""
-        webamp = widget.stem == "hifi_player"
-        page.goto(widget.url, timeout=20 if webamp else 5, allow_pending=not webamp)
-        if webamp:
-            time.sleep(2.5)  # Webamp also loads its skin asynchronously
+        render.open_widget(page, widget.url)
 
     def _cache_media_encode(self, key: tuple, rects: list[tuple[int, int, int, int]] | None,
                             jpegs: list[bytes]) -> None:
@@ -1380,19 +1596,60 @@ class WidgetRunner:
                 _, (_, dropped) = self._media_encode_cache.popitem(last=False)
                 self._media_encode_bytes -= sum(len(b) for b in dropped)
 
+    def _prefer_flip(self, previous: tuple[int | None, float] | None) -> bool:
+        """Check the live buffer once for sustained large-area animation.
+
+        A full JPEG swaps buffers. Region writes keep targeting the same buffer,
+        so a single ordinary full update can move the rest of the animation to FB0.
+        The reported address is only a hint, never a write destination.
+        """
+        # A soft full frame already indicates motion. On a crisp canvas wait for
+        # a second large region before spending bandwidth on a possible flip.
+        if not self._peek_soft(self._sending_page)[0] and (
+            previous is None or previous[0] != self._sending_page
+            or time.monotonic() - previous[1] >= MOTION_GAP_S
+        ):
+            return False
+        self._check_region_fb = False
+        caps = self.screen.capabilities
+        if (getattr(caps, "patch_version", None) != 6 or not getattr(caps, "hw_diag", False)
+                or not getattr(caps, "direct_fb", False)):
+            return False
+        try:
+            diag = self.screen.diag()
+        except DeviceLost:
+            raise
+        except (Neos75Error, OSError):
+            return False
+        return diag.direct_fb and diag.front_addr == diag.lcd_l0_addr == V6_FB1
+
     def _show(self, frame: Image.Image, shown: Image.Image | None) -> Image.Image | None:
         """Return the acknowledged canvas for the next comparison, or None to force a full retry."""
-        if shown is frame:
+        motion = bool(getattr(self, "_send_motion", False))
+        refine = bool(getattr(self, "_send_refine", False))
+        previous, self._large_region = self._large_region, None
+        if shown is frame and not refine:
             return frame
-        region_ok = self.screen is not None and self.screen.capabilities.region
+        caps = getattr(self.screen, "capabilities", None) if self.screen is not None else None
+        region_ok = bool(caps is not None and getattr(caps, "region", False))
+        batch_ok = bool(region_ok and getattr(caps, "batch_region", False) and hasattr(self.screen, "show_regions"))
+        fill_ok = bool(region_ok and getattr(caps, "solid_fill", False) and hasattr(self.screen, "fill_rects"))
+        max_pixels = int(getattr(caps, "max_region_pixels", REGION_MAX_PIXELS) or REGION_MAX_PIXELS) if region_ok else REGION_MAX_PIXELS
+        max_regions = c.MAX_BATCH_REGIONS if batch_ok else REGION_MAX_COUNT
         quality = self._quality.get(self.pages[self.index], self.quality)
         curr_key = frame.info.get("neos_media_key")
         prev_key = shown.info.get("neos_media_key") if shown is not None else None
-        cache_key = (prev_key, curr_key, quality, region_ok) if curr_key is not None and (shown is None or prev_key is not None) else None
-        cap_bytes = (getattr(getattr(self.screen, "capabilities", None), "max_frame_bytes", None)
-                     if self.screen is not None else None)
+        cache_key = (
+            (prev_key, curr_key, quality, region_ok, max_pixels, max_regions)
+            if curr_key is not None and (shown is None or prev_key is not None) else None
+        )
+        cap_bytes = getattr(caps, "max_frame_bytes", None) if caps is not None else None
         full_max = (cap_bytes - 13) if (cap_bytes and cap_bytes > 13) else None
         region_max = (cap_bytes - 14) if (cap_bytes and cap_bytes > 14) else None
+        motion_q = (
+            min(quality, max(MOTION_QUALITY_FLOOR, quality - MOTION_QUALITY_DROP))
+            if curr_key is None and self.out_dir is None else quality
+        )
         if cache_key is not None:
             with self._media_encode_lock:
                 cached = self._media_encode_cache.get(cache_key)
@@ -1402,6 +1659,17 @@ class WidgetRunner:
                 cached_rects, cached_jpegs = cached
                 if cached_rects is not None:
                     try:
+                        if batch_ok and len(cached_rects) > 1:
+                            if not self._still_on(self._sending_page):
+                                return None
+                            result = self.screen.show_regions(
+                                [(jpeg, x, y) for (x, y, _, _), jpeg in zip(cached_rects, cached_jpegs)]
+                            )
+                            if not result.shown:
+                                return None
+                            self.regions += len(cached_rects)
+                            self.bytes += sum(len(j) for j in cached_jpegs)
+                            return frame
                         for (x, y, _, _), jpeg in zip(cached_rects, cached_jpegs):
                             if not self._still_on(self._sending_page):
                                 return None
@@ -1417,41 +1685,162 @@ class WidgetRunner:
                         # Fall through to send a full frame when canvas is absent.
                 else:
                     return frame if self._send(cached_jpegs[0]) else None
-        if region_ok:
-            if curr_key is None and prev_key is None:
-                rects, canvas = live_regions(shown, frame)
+        rects: list[tuple[int, int, int, int]] | None = None
+        canvas = frame
+        computed_regions = False
+        if refine and curr_key is None and self.out_dir is None and shown is not None:
+            soft_full, soft_box = self._peek_soft(self._sending_page)
+            if not soft_full and soft_box is None:
+                if shown is frame:
+                    return frame
             else:
-                # Cached media transitions are keyed by exact source frames.
-                rects, canvas = dirty_regions(shown, frame), frame
-            if rects == []:
-                return canvas
-        else:
-            if shown is not None and shown.size == frame.size and ImageChops.difference(shown, frame).getbbox() is None:
-                return frame
-            rects = None
+                if shown is frame:
+                    rects, canvas = [], frame
+                elif region_ok:
+                    rects, canvas = live_regions(shown, frame, max_pixels=max_pixels, max_regions=max_regions)
+                else:
+                    rects, canvas = None, frame
+                computed_regions = True
+                new_large = rects is None or sum(w * h for _, _, w, h in rects) >= MOTION_QUALITY_MIN_PIXELS
+                if not new_large:
+                    if not soft_full and soft_box is not None and region_ok:
+                        x0, y0, x1, y1 = soft_box
+                        for rx, ry, rw, rh in rects:
+                            x0 = min(x0, rx)
+                            y0 = min(y0, ry)
+                            x1 = max(x1, rx + rw)
+                            y1 = max(y1, ry + rh)
+                        rw, rh = x1 - x0, y1 - y0
+                        if rw > 0 and rh > 0 and rw * rh <= max_pixels:
+                            try:
+                                if not self._still_on(self._sending_page):
+                                    return None
+                                jpeg = encode_jpeg(
+                                    frame.crop((x0, y0, x1, y1)), quality, optimize=True, max_bytes=region_max
+                                )
+                                if not self._still_on(self._sending_page):
+                                    return None
+                                result = self.screen.show_region(jpeg, x0, y0)
+                                if not result.shown:
+                                    return None
+                                self.regions += 1
+                                self.bytes += len(jpeg)
+                                self._clear_soft()
+                                return canvas
+                            except FrameRejected as exc:
+                                if exc.status != c.FRAME_NO_CANVAS:
+                                    raise
+                    if not self._still_on(self._sending_page):
+                        return None
+                    full_jpeg = encode_jpeg(frame, quality, optimize=True, max_bytes=full_max)
+                    if not self._send(full_jpeg):
+                        return None
+                    self._clear_soft()
+                    return frame
+        if not computed_regions:
+            if region_ok:
+                if curr_key is None and prev_key is None:
+                    rects, canvas = live_regions(shown, frame, max_pixels=max_pixels, max_regions=max_regions)
+                else:
+                    # Cached media transitions are keyed by exact source frames.
+                    rects, canvas = dirty_regions(shown, frame, max_pixels=max_pixels, max_regions=max_regions), frame
+                if rects == []:
+                    return canvas
+            else:
+                if shown is not None and shown.size == frame.size and ImageChops.difference(shown, frame).getbbox() is None:
+                    return frame
+                rects = None
+        had_small_rects = False
         if rects:
+            area = sum(w * h for _, _, w, h in rects)
+            had_small_rects = area < MOTION_QUALITY_MIN_PIXELS
+            soft_region = bool(shown is not None and motion_q < quality and not had_small_rects)
+            q = motion_q if soft_region else quality
             try:
-                encoded_regions: list[bytes] = []
+                if fill_ok and curr_key is None:
+                    fills = solid_fill_rects(frame, rects, previous=shown)
+                    if fills is not None:
+                        if not self._still_on(self._sending_page):
+                            return None
+                        result = self.screen.fill_rects(fills)
+                        if not result.shown:
+                            return None
+                        self.regions += len(fills)
+                        self.bytes += 4 + 10 * len(fills)
+                        return canvas
+                large_motion = (
+                    self._check_region_fb and motion and not refine and curr_key is None
+                    and len(rects) == 1 and area >= V6_FLIP_MIN_PIXELS
+                    and getattr(self.screen, "dual_hid_active", False)
+                )
+                if large_motion and self._prefer_flip(previous):
+                    # Keep crisp labels/backgrounds crisp. Only reuse motion
+                    # quality if the entire canvas already needs refinement.
+                    soft_full, _ = self._peek_soft(self._sending_page)
+                    jpeg = encode_jpeg(frame, motion_q if soft_full else quality,
+                                       optimize=True, max_bytes=full_max)
+                    if not self._still_on(self._sending_page) or not self._send(jpeg):
+                        return None
+                    self._check_region_fb = False
+                    if soft_full:
+                        self._mark_soft(self._sending_page, True, None)
+                    else:
+                        self._clear_soft()
+                    return frame
+                if batch_ok and len(rects) > 1:
+                    if not self._still_on(self._sending_page):
+                        return None
+                    encoded_regions = [
+                        encode_jpeg(frame.crop((x, y, x + w, y + h)), q, optimize=True, max_bytes=region_max)
+                        for x, y, w, h in rects
+                    ]
+                    if not self._still_on(self._sending_page):
+                        return None
+                    result = self.screen.show_regions(
+                        [(jpeg, x, y) for (x, y, _, _), jpeg in zip(rects, encoded_regions)]
+                    )
+                    if not result.shown:
+                        return None
+                    self.regions += len(rects)
+                    self.bytes += sum(len(j) for j in encoded_regions)
+                    if cache_key is not None:
+                        self._cache_media_encode(cache_key, rects, encoded_regions)
+                    if soft_region:
+                        self._mark_soft(self._sending_page, False, rects)
+                    return canvas
+                encoded_regions = []
                 for x, y, w, h in rects:
                     if not self._still_on(self._sending_page):
                         return None
-                    jpeg = encode_jpeg(frame.crop((x, y, x + w, y + h)), quality, optimize=True, max_bytes=region_max)
+                    jpeg = encode_jpeg(frame.crop((x, y, x + w, y + h)), q, optimize=True, max_bytes=region_max)
                     encoded_regions.append(jpeg)
                     result = self.screen.show_region(jpeg, x, y)
                     if not result.shown:
                         return None
+                    if large_motion and self._check_region_fb:
+                        self._large_region = (self._sending_page, time.monotonic())
                     self.regions += 1
                     self.bytes += len(jpeg)
                 if cache_key is not None:
                     self._cache_media_encode(cache_key, rects, encoded_regions)
+                if soft_region:
+                    self._mark_soft(self._sending_page, False, rects)
                 return canvas
             except FrameRejected as exc:
                 if exc.status != c.FRAME_NO_CANVAS:
                     raise
-        full_jpeg = encode_jpeg(frame, quality, optimize=True, max_bytes=full_max)
+        soft_full = bool(shown is not None and motion_q < quality and not had_small_rects and (region_ok or motion))
+        q = motion_q if soft_full else quality
+        full_jpeg = encode_jpeg(frame, q, optimize=True, max_bytes=full_max)
         if cache_key is not None:
             self._cache_media_encode(cache_key, None, [full_jpeg])
-        return frame if self._send(full_jpeg) else None
+        if not self._send(full_jpeg):
+            return None
+        if soft_full:
+            self._mark_soft(self._sending_page, True, None)
+        else:
+            self._clear_soft()
+        return frame
 
     def _send(self, jpeg: bytes) -> bool:
         if self.out_dir is not None:
@@ -1461,5 +1850,6 @@ class WidgetRunner:
             return False
         # Like regions, count a full frame only after confirmation. The mirror uses this as a ready signal.
         self.frames += 1
+        self._check_region_fb = True
         self.bytes += len(jpeg)
         return True

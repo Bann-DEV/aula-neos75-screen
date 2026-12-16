@@ -105,6 +105,29 @@ _CREDIT_WEBAMP: dict[str, str] = {
     "url": "https://github.com/captbaritone/webamp",
 }
 
+
+def _editor_options(editor: str) -> list[dict]:
+    """Default form for the standard crop editor, unless the page supplies its own."""
+    if editor not in ("image", "media"):
+        return []
+    options = [
+        {"key": "src", "type": "file", "label": "图片" if editor == "image" else "图片 / 动图 / 视频",
+         "accept": _PHOTO_EXT if editor == "image" else _MEDIA_EXT},
+        {"key": "full", "type": "bool", "label": "全屏（不显示左侧装饰条）", "on": "1", "off": "", "default": False},
+        {"key": "fit", "type": "select", "label": "缩放", "default": "cover",
+         "choices": [["cover", "填满裁切"], ["contain", "完整显示"]]},
+    ]
+    if editor == "media":
+        options.extend([
+            {"key": "speed", "type": "select", "label": "播放倍速", "default": "1",
+             "choices": [["0.5", "0.5×"], ["1", "1×"], ["1.5", "1.5×"], ["2", "2×"]]},
+            {"key": "fps", "type": "select", "label": "帧率上限", "default": "20",
+             "choices": [["10", "10 fps"], ["15", "15 fps"], ["20", "20 fps"], ["30", "30 fps"]]},
+        ])
+    options.append({"key": "pill", "type": "bool", "label": "显示页码", "on": "", "off": "0", "default": True})
+    return options
+
+
 BUILTIN: dict[str, dict] = {
     "neos_clock": {
         "title": "时钟",
@@ -173,29 +196,11 @@ BUILTIN: dict[str, dict] = {
     "neos_photo": {
         "title": "图片", "description": "你的图片，像原厂自定义图片页；可选全屏",
         "credits": [_CREDIT_MSH],
-        "options": [
-            {"key": "src", "type": "file", "label": "图片", "accept": _PHOTO_EXT},
-            {"key": "full", "type": "bool", "label": "全屏（不显示左侧装饰条）", "on": "1", "off": "", "default": False},
-            {"key": "fit", "type": "select", "label": "缩放", "default": "cover",
-             "choices": [["cover", "填满裁切"], ["contain", "完整显示"]]},
-            {"key": "pill", "type": "bool", "label": "显示页码", "on": "", "off": "0", "default": True},
-        ],
     },
     "neos_media": {
         "title": "图片 / 动图 / 视频",
         "description": "支持静图、GIF / WebP / APNG 动图与 MP4 / WebM / MOV 短视频；本地素材内存直推流畅播放，也可一键持久存入键盘 Page 5 离线显示",
         "credits": [_CREDIT_MSH],
-        "options": [
-            {"key": "src", "type": "file", "label": "图片 / 动图 / 视频", "accept": _MEDIA_EXT},
-            {"key": "full", "type": "bool", "label": "全屏（不显示左侧装饰条）", "on": "1", "off": "", "default": False},
-            {"key": "fit", "type": "select", "label": "缩放", "default": "cover",
-             "choices": [["cover", "填满裁切"], ["contain", "完整显示"]]},
-            {"key": "speed", "type": "select", "label": "播放倍速", "default": "1",
-             "choices": [["0.5", "0.5×"], ["1", "1×"], ["1.5", "1.5×"], ["2", "2×"]]},
-            {"key": "fps", "type": "select", "label": "帧率上限", "default": "20",
-             "choices": [["10", "10 fps"], ["15", "15 fps"], ["20", "20 fps"], ["30", "30 fps"]]},
-            {"key": "pill", "type": "bool", "label": "显示页码", "on": "", "off": "0", "default": True},
-        ],
     },
     "hifi_clock": {"title": "经典 · Hi-Fi 时钟", "description": "Braun 风格表盘", "credits": [_CREDIT_HIFI_CLOCK]},
     "hifi_system": {"title": "经典 · Hi-Fi 系统", "description": "VU 表与推子", "credits": [_CREDIT_HIFI_SYSTEM]},
@@ -205,13 +210,6 @@ BUILTIN: dict[str, dict] = {
 }
 
 _META = re.compile(r"<meta\s+name=[\"']neos75:(title|description|category|options|variants|actions|credit|credits)[\"']\s+content=(\"[^\"]*\"|'[^']*')", re.I)
-_FPS_VALUE = r"""\s*=\s*["']?([0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?=["'\s>])"""
-_FPS = re.compile(r"<body\b[^>]*\sdata-fps" + _FPS_VALUE, re.I)
-_MAX_FPS = re.compile(r"<body\b[^>]*\sdata-max-fps" + _FPS_VALUE, re.I)
-_QUALITY = re.compile(r"<body[^>]*\bdata-quality=[\"']?([0-9]+)", re.I)
-_FEEDS = re.compile(r"<body\b[^>]*\sdata-feeds=[\"']([^\"']+)[\"']", re.I)
-_CONTROL = re.compile(r"<body\b[^>]*\sdata-control=[\"']([^\"']+)[\"']", re.I)
-_STATUS_OFF = re.compile(r"<body[^>]*\bdata-status=[\"']?off", re.I)
 _TITLE = re.compile(r"<title>([^<]+)</title>", re.I)
 _INFERRED_QUICK_KEYS = frozenset({"style", "variant", "theme", "mode", "layout", "cover"})
 
@@ -540,17 +538,21 @@ def describe(name: str, path: Path, dirs: Sequence[Path] = ()) -> dict:
     if "title" not in info:
         match = _TITLE.search(head)
         info["title"] = match.group(1).strip() if match else name
-    fps, maximum = _FPS.search(head), _MAX_FPS.search(head)
-    start, limit = page_rates(float(fps.group(1)) if fps else 0, float(maximum.group(1)) if maximum else 0)
-    options_list = info.get("options", [])
+    attrs = library.page_attributes(path)
+
+    def rate(key: str) -> float:
+        try:
+            return float(attrs.get(key, "0"))
+        except ValueError:
+            return 0
+
+    start, limit = page_rates(rate("data-fps"), rate("data-max-fps"))
+    editor = attrs.get("data-media-editor", "")
+    quality = attrs.get("data-quality", "").strip()
+    options_list = info["options"] if "options" in info else _editor_options(editor)
     variants_list = resolve_variants(options_list, info.get("variants"))
     actions_list = info.get("actions", [])
-    control_match = _CONTROL.search(head)
-    control_val = (
-        control_match.group(1).strip().lower()
-        if control_match and control_match.group(1).strip()
-        else None
-    )
+    control_val = attrs.get("data-control", "").strip().lower() or None
     group = _group(path, dirs)
     category = _resolve_category(name, info.get("category"), group)
     entry = {
@@ -567,15 +569,17 @@ def describe(name: str, path: Path, dirs: Sequence[Path] = ()) -> dict:
         "control": control_val,
         "fps": start,
         "adaptive": start < limit,
-        "status_bar": not _STATUS_OFF.search(head),
-        "quality": int(q.group(1)) if (q := _QUALITY.search(head)) else None,
+        "status_bar": attrs.get("data-status", "").lower() != "off",
+        "quality": int(quality) if re.fullmatch(r"[0-9]{1,3}", quality) else None,
+        "media_editor": editor if editor in ("image", "media") else "",
+        "native_media": "raster" if attrs.get("data-native-media") == "raster" else "",
         "path": str(path),
         "mtime": st.st_mtime if st is not None else 0,
     }
     if start < limit < MAX_FPS:
         entry["max_fps"] = limit
-    if (feeds_match := _FEEDS.search(head)):
-        declared = [t for t in re.split(r"[\s,]+", feeds_match.group(1).strip()) if t]
+    if (spec := attrs.get("data-feeds")):
+        declared = [t for t in re.split(r"[\s,]+", spec.strip()) if t]
         if declared:
             entry["feeds"] = declared
     if st is not None:

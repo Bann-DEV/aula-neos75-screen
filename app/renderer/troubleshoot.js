@@ -19,8 +19,18 @@
  * }} ScreenDiagnosis
  */
 
-const LATEST_FIRMWARE_PATCH_VERSION = 4;
-const LATEST_FIRMWARE_FLAGS = 127;
+const LATEST_FIRMWARE_PATCH_VERSION = 6;
+const LATEST_FIRMWARE_FLAGS = 255;
+const LATEST_FIRMWARE_FLAGS2 = 0x43f;
+
+function firmwareTarget(probe, info) {
+  const latestVersion = Number(probe?.latest_patch_version || info?.latestFirmwarePatchVersion || LATEST_FIRMWARE_PATCH_VERSION);
+  return {
+    latestVersion,
+    latestFlags: Number(probe?.latest_flags ?? info?.latestFirmwareFlags ?? LATEST_FIRMWARE_FLAGS),
+    latestFlags2: latestVersion < 6 ? 0 : Number(probe?.latest_flags2 ?? info?.latestFirmwareFlags2 ?? LATEST_FIRMWARE_FLAGS2),
+  };
+}
 
 /**
  * @typedef {{
@@ -28,6 +38,8 @@ const LATEST_FIRMWARE_FLAGS = 127;
  *   latestVersion: number,
  *   currentFlags: number | null,
  *   latestFlags: number,
+ *   currentFlags2: number | null,
+ *   latestFlags2: number,
  *   reason: "version" | "flags" | "base",
  *   build: string | null,
  *   targetBuild?: string | null,
@@ -49,48 +61,25 @@ function getFirmwareUpgradeInfo(status, probe, info) {
   const d = status.device || {};
   if (d.state !== "connected" || d.realtime !== true) return null;
   const caps = d.capabilities || {};
-  const curVer = (typeof caps.patch_version === "number" && caps.patch_version > 0) ? caps.patch_version : 0;
-  if (!curVer) return null;
-  const latestVer = Number(
-    (probe && probe.latest_patch_version)
-    || (info && info.latestFirmwarePatchVersion)
-    || LATEST_FIRMWARE_PATCH_VERSION
-  );
-  const latestFlags = Number(
-    (probe && probe.latest_flags)
-    || (info && info.latestFirmwareFlags)
-    || LATEST_FIRMWARE_FLAGS
-  );
-  const hasFlags = typeof caps.flags === "number";
-  if (curVer < latestVer) {
-    return {
-      currentVersion: curVer,
-      latestVersion: latestVer,
-      currentFlags: hasFlags ? caps.flags : null,
-      latestFlags,
-      reason: "version",
-      build: d.build ? String(d.build) : null,
-    };
-  }
-  if (hasFlags && (caps.flags & latestFlags) !== latestFlags) {
-    return {
-      currentVersion: curVer,
-      latestVersion: latestVer,
-      currentFlags: caps.flags,
-      latestFlags,
-      reason: "flags",
-      build: d.build ? String(d.build) : null,
-    };
+  const currentVersion = caps.patch_version;
+  const target = firmwareTarget(probe, info);
+  // Never recommend downgrading a newer installation, even for a different stock base.
+  if (!Number.isInteger(currentVersion) || currentVersion <= 0 || currentVersion > target.latestVersion) return null;
+  const currentFlags = Number.isInteger(caps.flags) && caps.flags >= 0 ? caps.flags : null;
+  const currentFlags2 = Number.isInteger(caps.flags2) && caps.flags2 >= 0 ? caps.flags2 : null;
+  const details = { ...target, currentVersion, currentFlags, currentFlags2, build: d.build ? String(d.build) : null };
+  if (currentVersion < target.latestVersion) return { ...details, reason: "version" };
+  // Mirror the flasher's exact extension mask for this release. A host-side
+  // fallback to single HID does not mean the firmware needs another flash.
+  if (((currentFlags ?? 0) & target.latestFlags) !== target.latestFlags
+      || (target.latestFlags2 && currentFlags2 !== target.latestFlags2)) {
+    return { ...details, reason: "flags" };
   }
   const up = probe && probe.upgrade_target;
   if (up && up.build_string && d.build && String(d.build).trim() !== String(up.build_string).trim()) {
     return {
-      currentVersion: curVer,
-      latestVersion: latestVer,
-      currentFlags: hasFlags ? caps.flags : null,
-      latestFlags,
+      ...details,
       reason: "base",
-      build: String(d.build),
       targetBuild: String(up.build_string),
       targetLabel: up.label || up.name || null,
     };
@@ -484,7 +473,7 @@ const FAQ_ITEMS = [
     lead: "两种方式各有适用场景，可以同时搭配使用：",
     points: [
       "添加到旋钮（Page 7–14，实时模式）：480×360 全分辨率、支持时钟/监控/频谱/任意自定义 HTML 和长视频，纯 RAM 运行零闪存磨损；需要键盘 USB 有线连着电脑且本软件在后台运行。",
-      "存入 Page 5（离线模式）：320×320 分辨率，将静图或 2–256 帧动图/短视频持久写入键盘外置闪存，覆盖原厂 Page 5。写入后即便关掉软件、拔掉电脑或切到 2.4G / 蓝牙无线，屏幕仍能离线循环播放。",
+      "存入 Page 5（离线模式）：自动适配当前固件分辨率（新版 480×360 全屏 / 旧版 320×320），将静图或 2–256 帧动图/短视频持久写入键盘外置闪存，覆盖原厂 Page 5。写入后即便关掉软件、拔掉电脑或切到 2.4G / 蓝牙无线，屏幕仍能离线循环播放。",
       "注意：在「屏幕页面」中直接把图片/GIF/视频拖到原厂 Page 5 缩略图上，即可快速打开离线写入弹窗。",
     ],
     actions: [
@@ -499,7 +488,8 @@ const FAQ_ITEMS = [
     keywords: ["闪存", "寿命", "磨损", "写入", "ram", "内存", "烧屏", "发热"],
     lead: "不会。Page 7–14 的全部实时画面均在屏幕芯片 RAM 中运行，日常使用零闪存写入。",
     points: [
-      "本项目的实时协议仅通过 USB 推送增量 16×16 局部帧到 RAM，不触碰外置或内置 Flash；切换自定义页时也在 RAM 中瞬切。",
+      "本项目的实时协议仅通过 USB 推送增量局部帧、硬件纯色填充或实时背光指令到芯片 RAM，不触碰外置或内置 Flash；切换自定义页时也在 RAM 中瞬切。",
+      "实时亮度调节（含 0% 息屏）同样只在内存中生效，切回原厂页、退出软件或断连后会自动恢复键盘原厂亮度。",
       "只有当你主动点击「写入离线 Page 5」或执行「屏幕固件刷写 / 还原」时才会写入闪存。",
     ],
   },
@@ -597,6 +587,13 @@ function buildDiagnosticReport(ctx) {
   ];
   if (diag) {
     lines.push(`自动诊断: [${diag.code}] ${diag.title}`);
+  }
+  if (d.capabilities?.patch_version) {
+    lines.push(`屏幕补丁 V${d.capabilities.patch_version} · ${d.capabilities.dual_hid ? "支持双通道 HID" : "常规 HID"}`);
+    if (d.capabilities.dual_hid && d.dual_hid) {
+      lines.push(`当前使用${d.dual_hid.active ? "双通道" : "单通道"} HID · 双通道已显示 ${d.dual_hid.frames ?? 0} 帧`);
+      if (d.dual_hid.error) lines.push(`双通道回退原因 · ${d.dual_hid.error}`);
+    }
   }
   if (st.render_backend) lines.push(`渲染后端: ${st.render_backend}`);
   const providers = st.providers;

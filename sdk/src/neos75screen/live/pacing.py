@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import math
+import sys
+import threading
+import time
 
 MIN_FPS = 0.1
 DEFAULT_FPS = 12.0
@@ -9,6 +12,21 @@ DEFAULT_FPS = 12.0
 # HELLO has no panel Hz field. A frame-done signals handoff to the GUI, not scan-out.
 GUI_REFRESH_S = 0.015
 MAX_FPS = 1.0 / GUI_REFRESH_S
+
+
+def wait_for_frame(wake: threading.Event, delay: float) -> None:
+    """Use a high-resolution short sleep on Windows without changing the system timer."""
+    if delay <= 0:
+        return
+    if sys.platform != "win32" or delay > 0.045:
+        wake.wait(delay)
+    else:
+        # Windows Event.wait can round a 1 ms remainder up to a full 15.6 ms
+        # tick. Keep the uninterruptible portion within one GUI refresh.
+        until = time.perf_counter() + delay
+        while delay > 0 and not wake.is_set():
+            time.sleep(min(delay, GUI_REFRESH_S))
+            delay = until - time.perf_counter()
 
 
 def page_rates(fps: float = 0, maximum: float = 0) -> tuple[float, float]:
@@ -30,11 +48,16 @@ class IdlePoll:
         # after that sample would make e.g. the seconds on a clock drift or skip.
         if now >= self.deadline:
             self.deadline = now + period
+        if changed:
+            # Sample at live speed first. If a slower animation repeats that
+            # frame, allow an off-phase probe before the original idle deadline.
+            self.probe_at = now
+            return min_period
         remaining = max(min_period, self.deadline - now)
         # Sample off phase occasionally even if the last pair of pictures matched.
         # Keep the gap short enough to detect motion, respecting a slow page's limit.
         probe = max(min_period, min(0.29, period * 0.6))
-        if (changed or now >= self.probe_at) and probe + min_period <= remaining:
+        if now >= self.probe_at and probe + min_period <= remaining:
             self.probe_at = now + 2.0
             return probe
         return remaining
@@ -43,9 +66,10 @@ class IdlePoll:
 class AdaptiveFPS:
     """Delay-based AIMD for one visible animation. Only the sender writes, the render loop reads fps."""
 
-    def __init__(self, base: float, ceiling: float) -> None:
+    def __init__(self, base: float, ceiling: float, *, pipelined: bool = False) -> None:
         self.fps = base
         self.ceiling = ceiling
+        self.pipelined = pipelined
         self.floor = min(base, 1.0)
         self._costs: list[float] = []
         self._replaced = 0
@@ -70,14 +94,16 @@ class AdaptiveFPS:
             return
         if len(self._costs) < 12:
             return
-        # P75 of 12 updates ignores three outliers (e.g. the seconds display). Leave 15% headroom
-        # when probing upwards, with a separate down threshold to avoid oscillation at the limit.
-        cost = sorted(self._costs)[8]
-        if cost * self.fps > 0.98:
+        # A one-frame queue with backpressure can absorb short paint/USB jitter.
+        # Aim slightly above sustained throughput in that mode to keep both
+        # stages occupied. Replacements and failures still back off immediately.
+        cost = sorted(self._costs)[5 if self.pipelined else 8]
+        if cost * self.fps > (1.40 if self.pipelined else 0.98):
             self.back_off()
             return
         if not self._replaced and cost > 0:
-            capacity = self._target(min(self.fps + 2, 0.85 / cost))
+            target = 1.18 if self.pipelined else 0.85
+            capacity = self._target(min(self.fps + (4 if self.pipelined else 2), target / cost))
             if capacity > self.fps:
                 self.fps = min(self.ceiling, capacity)
         self._costs.clear()

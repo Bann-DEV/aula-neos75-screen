@@ -12,16 +12,21 @@ Automates the full safe workflow while keeping every hardware safety guard intac
      20:47:09) + known bootloader stable fingerprint; upgrade-from-patch requires compatible
      bootloader (tolerating the normal 0x7F00..0x7F0F trial row) AND exact match against known
      patch digests
-  6. Compile matching release patch via `firmware/make_patch.py`, verify exact approved release
+  6. Compile matching patch via `firmware/make_patch.py`, verify the selected variant's pinned
      SHA-256, re-verify backup on disk, require explicit confirmation, flash app-only with exact
      erase/manifest boundary tracking (`tools/flash.py`), auto-restore on the same device ONLY if
      an erase was actually attempted and readback was not yet verified, enforce 20 s silent boot on
-     ALL exit paths (normal, restore, rollback, error), and verify HELLO flags == 127.
+     ALL exit paths (normal, restore, rollback, error), and verify HELLO flags and variant.
 
 Usage:
     firmware/.venv/Scripts/python -B tools/patch_screen.py              # auto-detect & flash
     firmware/.venv/Scripts/python -B tools/patch_screen.py --restore    # restore stock firmware
     firmware/.venv/Scripts/python -B tools/patch_screen.py --dry-run    # offline build + flash plan
+    firmware/.venv/Scripts/python -B tools/patch_screen.py --dry-run --ep0-bench  # experimental HID benchmark
+    firmware/.venv/Scripts/python -B tools/patch_screen.py --dry-run --ep0-lab    # adds a 1024-byte Feature report
+    firmware/.venv/Scripts/python -B tools/patch_screen.py --dry-run --ep0-wide   # adds a 2048-byte Feature report
+    firmware/.venv/Scripts/python -B tools/patch_screen.py --dry-run --ep0-bulk   # composite HID + USB Bulk
+    firmware/.venv/Scripts/python -B tools/patch_screen.py --dry-run --dual-hid   # legacy V5 dual HID experiment
 """
 from __future__ import annotations
 
@@ -61,8 +66,17 @@ import flash as dfu_flash  # noqa: E402
 import fw_bundle  # noqa: E402
 import make_patch  # noqa: E402
 
-LATEST_FLAGS = 127
+LATEST_FLAGS = 255
 LATEST_PATCH_VERSION = make_patch.PATCH_VERSION
+LATEST_FLAGS2 = make_patch.RELEASE_FLAGS2
+# Record exact release images only. Verification of an earlier patch on the
+# same stock target does not establish hardware coverage for the current one.
+HARDWARE_VERIFIED_RELEASES: frozenset[str] = frozenset()
+EP0_FLAG_MASK = 0x7C0  # HELLO.flags2 bits 6..10
+EP0_VARIANT_FLAGS = {'ep0': 0x7F, 'lab': 0xFF, 'wide': 0x1FF, 'bulk': 0x3FF, 'dual': 0x43F}
+EP0_VARIANT_LABELS = {'ep0': 'EP0 测速实验', 'lab': 'EP0 Lab 测速实验', 'wide': 'EP0 Wide 测速实验',
+                      'bulk': 'USB Bulk 测速实验', 'dual': '双通道 HID 实验'}
+EP0_FEATURE_BYTES = {'lab': 1024, 'wide': 2048, 'bulk': 2048, 'dual': 2048}
 OFFICIAL_CLOUD_STOCK_TARGET = 'cloud_20260906_2047'
 OFFICIAL_CLOUD_STOCK_URL = 'https://hubapi.aulacn.com/user/BIN/getFile/420'
 # When AULA publishes a newer screen firmware on official CDN (with `Target.cdn_url` populated),
@@ -78,6 +92,19 @@ def active_upgrade_target() -> make_patch.Target | None:
         return None
     target = make_patch.target_by_name(OFFICIAL_UPGRADE_TARGET)
     return target if target.cdn_url else None
+
+
+def _trial_notice(variant: str | None) -> str:
+    if variant is None:
+        return '请保持键盘通电，运行满 60 秒且 GUI 回调达到 1000 次后会自动确认试运行，无需发送图像。'
+    if variant == 'dual':
+        return ('双通道 HID 实验固件须在本次上电后成功显示至少一帧双通道图像，'
+                '运行满 60 秒且 GUI 回调达到 1000 次后才会确认试运行。')
+    channel = 'USB Bulk' if variant == 'bulk' else 'EP0'
+    return (f'{channel} 测速实验固件须在本次上电后首次测速成功（仅用 {channel}，至少 64 个 64 字节包且 CRC 一致），'
+            '运行满 60 秒且 GUI 回调达到 1000 次后才会确认试运行。')
+
+
 BOOT_WAIT_S = 20
 DFU_WAIT_S = 30 if sys.platform == 'win32' else 15
 DEFAULT_BACKUP_DIR = Path(os.environ.get('NEOS75_BACKUP') or Path.home() / 'Tools' / 'aula_neos75_backup')
@@ -286,6 +313,8 @@ def _identify_device_app_target(device_app: bytes) -> make_patch.Target | None:
     if len(device_app) != make_patch.APP_SIZE:
         return None
     for t in make_patch.TARGETS:
+        if make_patch.ep0_slots(device_app, t):
+            return t
         for known_len, known_sha in t.known_patch_images:
             if (known_len <= len(device_app)
                     and digest(device_app[:known_len]) == known_sha
@@ -529,6 +558,7 @@ def run_probe_json(backup_dir: Path) -> int:
         'supports_cloud_fallback': True,
         'latest_patch_version': LATEST_PATCH_VERSION,
         'latest_flags': LATEST_FLAGS,
+        'latest_flags2': LATEST_FLAGS2,
         'prebuilt_ready': prebuilt_ready,
         'patch_engine': 'prebuilt' if prebuilt_ready else 'toolchain',
         'zadig_bundled': zadig_path is not None,
@@ -554,7 +584,7 @@ def run_probe_json(backup_dir: Path) -> int:
                 'cdn_ready': bool(t.cdn_url),
                 'ui_pack': t.ui_pack,
                 'ui_cdn_ready': bool((ui := t.paired_ui_pack()) is not None and ui.cdn_url),
-                'hw_verified': t.name in ('factory_20260906_2318', 'beta_20261111_0021'),
+                'hw_verified': all(sha in HARDWARE_VERIFIED_RELEASES for sha in t.approved_release_shas),
             }
             for t in make_patch.TARGETS
         ],
@@ -1251,24 +1281,30 @@ def _is_verified_patch_of(device_app: bytes, stock_app: bytes, target: make_patc
     """Return True only if `device_app` is genuinely a prior patch built on top of `stock_app` for `target`.
 
     By default, requires:
-      1. Every byte before `make_patch.CODE` outside the exact 12 known hook/call/init_table slots
+      1. Every byte before the target's runtime outside the exact known hook/call/init_table slots
          matches `stock_app` byte-for-byte.
       2. The active prefix + trailing 0xFF padding matches an exact `(length, sha256)` entry in
-         `target.known_patch_images`.
-    With `allow_unregistered=True` (developer opt-in), allows custom self-built patches if all 12
-    slots differ from stock and runtime code at `CODE` is non-empty.
+         the release history or the separate EP0 registry.
+    Developer opt-in for unregistered builds never grants extra USB slots.
     """
     if len(device_app) != make_patch.APP_SIZE or len(stock_app) != make_patch.APP_SIZE:
         return False
     code_off = target.code_addr - make_patch.BASE
     allowed_offsets: set[int] = set()
     slot_addrs = [addr for _, addr, *_ in target.hooks] + [target.init_table[0]] + [addr for _, addr, *_ in target.calls]
+    ep0_slots = make_patch.ep0_slots(device_app, target)
+    if ep0_slots:
+        if digest(stock_app) not in target.stock_shas:
+            return False
+        slot_addrs.extend(addr for addr, _ in ep0_slots)
     for addr in slot_addrs:
         off = addr - make_patch.BASE
         allowed_offsets.update(range(off, off + 4))
     for i in range(code_off):
         if i not in allowed_offsets and device_app[i] != stock_app[i]:
             return False
+    if ep0_slots:  # Exact registered length, digest and erased tail verified by ep0_slots().
+        return True
     for known_len, known_sha in target.known_patch_images:
         if (code_off < known_len <= len(device_app)
                 and digest(device_app[:known_len]) == known_sha
@@ -1800,7 +1836,7 @@ def probe_hid_screen() -> dict | None:
         ver = screen.version()
         hello = screen.hello()
         return dict(path=path, model=ver.model, build=ver.build, realtime=bool(hello.realtime),
-                    flags=int(hello.flags), proto_version=int(hello.proto_version),
+                    flags=int(hello.flags), flags2=int(hello.flags2), proto_version=int(hello.proto_version),
                     patch_version=int(hello.patch_version))
 
 
@@ -2120,8 +2156,27 @@ def wait_for_reboot_silence(deadline: float) -> None:
                 print(f'    剩余 {left_after} 秒…', flush=True)
 
 
+def _matches_patch(info: dict, ep0_variant: str | None, min_patch_version: int = LATEST_PATCH_VERSION) -> bool:
+    if not info.get('realtime') or (int(info.get('flags') or 0) & LATEST_FLAGS) != LATEST_FLAGS:
+        return False
+    version = int(info.get('patch_version') or 0)
+    flags2 = int(info.get('flags2') or 0)
+    if ep0_variant:
+        # The V5 dual experiment shares V6 capabilities but has a different trial policy.
+        return version == make_patch.EP0_PATCH_VERSION and flags2 == EP0_VARIANT_FLAGS[ep0_variant]
+    if version < min_patch_version:
+        return False
+    if version < LATEST_PATCH_VERSION:
+        # Only an explicit developer override permits a lower version, never a V5 experiment.
+        return not (flags2 & EP0_FLAG_MASK)
+    if version == LATEST_PATCH_VERSION:
+        return flags2 == LATEST_FLAGS2
+    # Leave a newer release installed if it adds capabilities compatible with this build.
+    return (flags2 & (LATEST_FLAGS2 | EP0_FLAG_MASK)) == LATEST_FLAGS2
+
+
 def wait_and_verify_boot(silence_deadline: float, expect_realtime: bool, backup_dir: Path,
-                         *, min_patch_version: int = LATEST_PATCH_VERSION) -> dict:
+                         *, min_patch_version: int = LATEST_PATCH_VERSION, ep0_variant: str | None = None) -> dict:
     """Wait out the 20 s HID silence deadline after DFU exit, then verify screen version & HELLO."""
     wait_for_reboot_silence(silence_deadline)
     info = None
@@ -2141,11 +2196,11 @@ def wait_and_verify_boot(silence_deadline: float, expect_realtime: bool, backup_
             f'若异常可运行 `{dfu_ops.restore_command(backup_dir)}` 恢复原厂。'
         )
     if expect_realtime:
-        if (not info['realtime']
-                or (info['flags'] & LATEST_FLAGS) != LATEST_FLAGS
-                or int(info.get('patch_version') or 0) < min_patch_version):
+        if not _matches_patch(info, ep0_variant, min_patch_version):
+            expected = (f'EP0 实验版 patch_version = {make_patch.EP0_PATCH_VERSION}, flags2 = 0x{EP0_VARIANT_FLAGS[ep0_variant]:X}'
+                        if ep0_variant else f'patch_version >= {min_patch_version}, flags2 = 0x{LATEST_FLAGS2:X}')
             raise RuntimeError(
-                f'重启后实时协议验收未通过（期望 patch_version >= {min_patch_version}, flags & {LATEST_FLAGS} == {LATEST_FLAGS}，实得 {info}）。\n'
+                f'重启后实时协议验收未通过（期望 {expected}, flags = {LATEST_FLAGS}，实得 {info}）。\n'
                 f'如果屏幕处于异常状态，请运行 `{dfu_ops.restore_command(backup_dir)}` 恢复原厂。'
             )
     else:
@@ -2154,9 +2209,40 @@ def wait_and_verify_boot(silence_deadline: float, expect_realtime: bool, backup_
     return info
 
 
+def _build_ep0(stock: bytes, target: make_patch.Target, outdir: Path, variant: str = 'ep0') -> tuple[bytes, dict]:
+    """Pin the experimental build separately and prove that the exact original can be recovered."""
+    expected = make_patch.ep0_fingerprint(stock, variant)
+    image, meta = make_patch.build(stock, variant, outdir)
+    dfu_flash.require((len(image), digest(image)) == expected, 'EP0 实验固件长度或 SHA-256 与登记值不符')
+    snapshot = image.ljust(make_patch.APP_SIZE, b'\xff')
+    dfu_flash.require(make_patch.ep0_variant(snapshot, target) == variant
+                      and make_patch.unpatch_to_stock(snapshot) == (target, stock, 'patched'),
+                      'EP0 实验固件无法逐字节还原当前原厂基线')
+    return image, meta
+
+
+def _build_release(stock: bytes, target: make_patch.Target, outdir: Path, *,
+                   use_prebuilt: bool, allow_unapproved: bool) -> tuple[bytes, dict]:
+    """Pin to this exact padded stock, including the presence or absence of its DFU suffix."""
+    if use_prebuilt:
+        image, meta = make_patch.apply_prebuilt(stock, outdir)
+    else:
+        image, meta = make_patch.build(stock, 'release', outdir)
+    if not allow_unapproved:
+        expected = make_patch.approved_sha(target, stock)
+        actual = digest(image)
+        dfu_flash.require(actual == expected,
+                          f'生成补丁产物 SHA-256（{actual}）与 {target.name} 的已验收发布摘要（{expected}）不一致，已拒绝刷写。\n'
+                          '请检查安装文件完整性或仓库源码与 Arm GNU 14.3.Rel1 工具链。')
+        snapshot = image.ljust(make_patch.APP_SIZE, b'\xff')
+        dfu_flash.require(make_patch.unpatch_to_stock(snapshot) == (target, stock, 'patched'),
+                          '正式固件无法逐字节还原当前原厂基线')
+    return image, meta
+
+
 def run_dry(input_path: Path | None, backup_dir: Path, restore: bool,
             *, restore_source: str = 'auto', allow_unapproved: bool = False,
-            ui_image_path: Path | None = None) -> int:
+            ui_image_path: Path | None = None, ep0_variant: str | None = None) -> int:
     src = input_path or (backup_dir / 'app_8000_7F000.bin')
     if not src.is_file():
         raise FileNotFoundError(f'未找到固件备份文件：{src}')
@@ -2171,14 +2257,19 @@ def run_dry(input_path: Path | None, backup_dir: Path, restore: bool,
                 target, device, stock, state = t_any, padded_any, padded_any, 'stock'
         else:
             device = data
+            trimmed_ep0 = None
             if len(device) != make_patch.APP_SIZE:
                 # Offline files may be a registered, trimmed build artifact or a known raw stock DFU.
                 fingerprint = (len(data), digest(data))
-                if any(fingerprint in t.known_patch_images for t in make_patch.TARGETS):
-                    device = data.ljust(make_patch.APP_SIZE, b'\xff')
+                padded = data.ljust(make_patch.APP_SIZE, b'\xff')
+                trimmed_ep0 = next((v for t in make_patch.TARGETS if (v := make_patch.ep0_variant(padded, t))), None)
+                if trimmed_ep0 or any(fingerprint in t.known_patch_images for t in make_patch.TARGETS):
+                    device = padded
                 else:
                     _, device = make_patch.check_input(data)
             target, stock, state = make_patch.unpatch_to_stock(device)
+            if trimmed_ep0:
+                dfu_flash.require(fingerprint == make_patch.ep0_fingerprint(stock, trimmed_ep0), 'EP0 实验固件裁剪长度或摘要不符')
         plan = dfu_flash.Plan(_build_restore_image(stock, device, target))
         stock_sha = digest(stock)
         print(json.dumps({'mode': 'restore', 'target': target.name if target is not None else 'custom_stock',
@@ -2188,23 +2279,27 @@ def run_dry(input_path: Path | None, backup_dir: Path, restore: bool,
     target, padded = make_patch.check_input(data)
     print(f'识别到受支持的原厂固件：{target.name}（{target.build_string}）')
     outdir = (REPO / 'firmware' / 'build' / 'auto_dryrun' / target.name).resolve()
-    if not allow_unapproved and make_patch.prebuilt_ready():
-        image, meta = make_patch.apply_prebuilt(padded, outdir)
+    if ep0_variant:
+        image, meta = _build_ep0(padded, target, outdir, ep0_variant)
+        approved = make_patch.ep0_fingerprint(padded, ep0_variant)[1]
     else:
-        make_patch.compiler()
-        image, meta = make_patch.build(padded, 'release', outdir)
+        image, meta = _build_release(padded, target, outdir,
+                                     use_prebuilt=not allow_unapproved and make_patch.prebuilt_ready(),
+                                     allow_unapproved=allow_unapproved)
+        approved = make_patch.approved_sha(target, padded)
     actual_sha = digest(image)
-    if not allow_unapproved and actual_sha not in target.approved_release_shas:
-        raise ValueError(
-            f'构建产物 SHA-256（{actual_sha}）与已验收发布摘要（{target.approved_release_sha256}）不一致。'
-        )
     plan = dfu_flash.Plan(image)
     summary: dict[str, object] = {
         'mode': 'patch',
         'target': target.name,
         'build_string': target.build_string,
+        'patch_version': meta['patch_version'],
+        'variant': meta['variant'],
+        'experimental': ep0_variant is not None,
+        'flags': LATEST_FLAGS,
+        'flags2': EP0_VARIANT_FLAGS[ep0_variant] if ep0_variant else LATEST_FLAGS2,
         'patched_sha256': actual_sha,
-        'approved_sha256': target.approved_release_sha256,
+        'approved_sha256': approved,
         'patched_bytes': len(image),
         'erase_write_sectors': len(plan.sectors),
         'range': f'0x{plan.sectors[0]:05X}..0x{plan.end - 1:05X}',
@@ -2243,10 +2338,21 @@ def confirm_before_write(prompt: str, assume_yes: bool, details: dict | None = N
 
 def main(argv: list[str] | None = None) -> int:
     global _GUI
-    ap = argparse.ArgumentParser(description='AULA Neos75 屏幕固件全自动识别与安全刷写工具')
+    ap = argparse.ArgumentParser(description=f'AULA Neos75 屏幕固件安全刷写工具，默认安装 V{LATEST_PATCH_VERSION} 双通道 HID 正式版')
     ap.add_argument('--restore', action='store_true', help='从已校验的备份或设备闪存无损恢复原厂屏幕固件')
     ap.add_argument('--restore-source', choices=('auto', 'backup', 'unpatch'), default='auto',
                     help='恢复来源：自动选择、本机原厂备份或从设备闪存重建')
+    ep0 = ap.add_mutually_exclusive_group()
+    ep0.add_argument('--ep0-bench', action='store_const', const='ep0', dest='ep0_variant',
+                     help='实验性 HID EP0 Output 测速固件，测速成功后才可确认试运行')
+    ep0.add_argument('--ep0-lab', action='store_const', const='lab', dest='ep0_variant',
+                     help='实验性 HID EP0 Lab 固件，额外声明 1024 字节的 Feature 报告')
+    ep0.add_argument('--ep0-wide', action='store_const', const='wide', dest='ep0_variant',
+                     help='实验性 HID EP0 Wide 固件，额外声明 2048 字节的 Feature 报告')
+    ep0.add_argument('--ep0-bulk', action='store_const', const='bulk', dest='ep0_variant',
+                     help='实验性 HID + USB Bulk 复合设备固件，须通过 Bulk 测速才可确认试运行')
+    ep0.add_argument('--dual-hid', action='store_const', const='dual', dest='ep0_variant',
+                     help='指定旧版 V5 双通道 HID 实验固件。安装最新双通道正式版请省略此选项')
     ap.add_argument('--dry-run', action='store_true', help='离线干跑：自动识别固件并试编译，不访问 USB 设备')
     ap.add_argument('--probe-json', action='store_true', help='快速只读探测本机备份、编译工具链与 DFU 状态（JSON）')
     ap.add_argument('--gui-json', action='store_true', help='桌面端结构化 JSON 事件流交互模式')
@@ -2254,7 +2360,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--ui-image', type=Path, help='配合 --dry-run 验证配套的外部屏幕 UI 资源包（0x70080000）')
     ap.add_argument('--backup', type=Path, default=DEFAULT_BACKUP_DIR,
                     help=f'原厂备份目录（默认 {DEFAULT_BACKUP_DIR}）')
-    ap.add_argument('--force', action='store_true', help='即使屏幕已报告 flags=127（或已是原厂）也重新刷写')
+    ap.add_argument('--force', action='store_true', help='即使屏幕已运行目标补丁（或已是原厂）也重新刷写')
     ap.add_argument('--yes', '-y', action='store_true', help='跳过交互确认提示')
     ap.add_argument('--allow-unapproved-build', action='store_true',
                     help='（仅开发者）允许写入 SHA-256 不同于内置已验收发布摘要的自编译补丁')
@@ -2263,6 +2369,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--allow-unknown-bootloader', action='store_true',
                     help='（仅开发者）允许未知稳定指纹的新批次 Bootloader')
     args = ap.parse_args(argv)
+    if args.ep0_variant and (args.restore or args.gui_json or args.probe_json or args.ui_image is not None
+                             or args.allow_unapproved_build or args.allow_unregistered_patch or args.allow_unknown_bootloader):
+        ap.error('EP0 实验固件仅支持命令行刷写或离线干跑，不能与恢复、GUI、探测、UI 资源包或 --allow-* 组合。')
     if not args.restore and args.restore_source != 'auto':
         ap.error('--restore-source backup / unpatch 仅可配合 --restore 使用。')
     if args.input is not None and not args.dry_run:
@@ -2287,12 +2396,24 @@ def main(argv: list[str] | None = None) -> int:
     active_backup_dir = args.backup
     try:
         print('=== AULA Neos75 屏幕固件一键刷写工具（支持出厂版、官方云端版与 2026-11 内测版）===', flush=True)
+        patch_version = make_patch.EP0_PATCH_VERSION if args.ep0_variant else LATEST_PATCH_VERSION
+        if args.ep0_variant:
+            print(f'  已选择旧版 V{patch_version} 实验固件，仅使用当前原厂基线。{_trial_notice(args.ep0_variant)}', flush=True)
+            if args.ep0_variant == 'bulk':
+                print('  屏幕将重新枚举为 HID + USB Bulk 复合设备，VID/PID 仍为 5542:0001，应用态 USB 序列号增加 B 后缀。', flush=True)
+            if args.ep0_variant in EP0_FEATURE_BYTES:
+                feature_bytes = EP0_FEATURE_BYTES[args.ep0_variant]
+                label = '双通道 HID' if args.ep0_variant == 'dual' else args.ep0_variant.title()
+                print(f'  {label} 版会在 HID 报告描述符中新增 {feature_bytes} 字节的 Feature 报告。', flush=True)
+        elif not args.restore:
+            print(f'  默认安装 V{patch_version} 双通道 HID 正式版，支持 64 字节 Output 和 2048 字节 Feature 报告。', flush=True)
         if args.dry_run:
             return run_dry(args.input, args.backup, args.restore, restore_source=args.restore_source,
-                           allow_unapproved=args.allow_unapproved_build, ui_image_path=args.ui_image)
+                           allow_unapproved=args.allow_unapproved_build, ui_image_path=args.ui_image,
+                           ep0_variant=args.ep0_variant)
 
         total_steps = 5 if args.restore else 6
-        use_prebuilt = (not args.restore) and (not args.allow_unapproved_build) and make_patch.prebuilt_ready()
+        use_prebuilt = not (args.restore or args.ep0_variant or args.allow_unapproved_build) and make_patch.prebuilt_ready()
         step1_title = (
             '检查桌面服务与冲突程序' if args.restore
             else ('检查桌面服务、冲突程序与内置补丁' if use_prebuilt else '检查桌面服务、冲突程序与编译工具链')
@@ -2333,18 +2454,18 @@ def main(argv: list[str] | None = None) -> int:
                 if not hid_was_realtime:
                     hid_stock_info = hid_info
                 print(f"  屏幕型号：{hid_info['model']}  当前构建：{hid_info['build']}", flush=True)
-                up_target = active_upgrade_target()
+                up_target = None if args.ep0_variant else active_upgrade_target()
                 base_upgrade_available = (
                     up_target is not None
                     and str(hid_info.get('build') or '').strip() != up_target.build_string
                 )
-                if (not args.restore and hid_info['realtime']
-                        and (hid_info['flags'] & LATEST_FLAGS) == LATEST_FLAGS
-                        and int(hid_info.get('patch_version') or 0) >= LATEST_PATCH_VERSION
+                if (not args.restore and _matches_patch(hid_info, args.ep0_variant)
                         and not base_upgrade_available
                         and not args.force):
-                    msg = (f"检测到屏幕已运行最新实时补丁（第 {hid_info['patch_version']} 版，flags={LATEST_FLAGS}），"
-                           "无需重复刷写。如需强制覆盖重刷，可勾选「强制重新刷写」。")
+                    label = EP0_VARIANT_LABELS[args.ep0_variant] + '固件' if args.ep0_variant else '双通道 HID 正式版'
+                    force_hint = '可指定 --force' if _GUI is None else '可勾选「强制重新刷写」'
+                    msg = (f"检测到屏幕已运行{label}（第 {hid_info['patch_version']} 版，flags={LATEST_FLAGS}），"
+                           f"无需重复刷写。如需强制覆盖重刷，{force_hint}。")
                     print(f'  {msg}')
                     if _GUI is not None:
                         _GUI.done('already_latest', msg, backup_dir=active_backup_dir, info=hid_info)
@@ -2455,6 +2576,8 @@ def main(argv: list[str] | None = None) -> int:
                 dev_serial=str(dev_serial) if dev_serial else None,
                 allow_unregistered_patch=args.allow_unregistered_patch,
                 allow_unknown_bootloader=args.allow_unknown_bootloader,
+                allow_cloud_fallback=not args.ep0_variant,
+                allow_base_upgrade=not args.ep0_variant,
                 hid_was_realtime=hid_was_realtime,
                 hid_stock_info=hid_stock_info,
                 transient_rollback_dir=run_dir / 'rollback_stock',
@@ -2463,6 +2586,7 @@ def main(argv: list[str] | None = None) -> int:
             stock_app = patch_src.build_stock_app
             active_backup_dir = patch_src.backup_dir
             print(f'  识别成功：{target.name}（{target.build_string}）', flush=True)
+            variant_label = EP0_VARIANT_LABELS.get(args.ep0_variant, '双通道 HID 正式版')
             if patch_src.source_kind == 'official_base_upgrade':
                 print(
                     f'  已验证最新官方基线（{target.build_string}），将从 {patch_src.device_build_string} 无缝升级至新基线 + '
@@ -2488,31 +2612,27 @@ def main(argv: list[str] | None = None) -> int:
                     print(f'  已从当前补丁无损重建并存档原厂备份到：{active_backup_dir}', flush=True)
                 print(
                     f'  当前设备为已登记补丁，'
-                    + (f'将使用内置第 {LATEST_PATCH_VERSION} 版 Release 补丁原地升级。'
-                       if use_prebuilt else f'将原地编译第 {LATEST_PATCH_VERSION} 版 Release 补丁升级。'),
+                    + (f'将使用内置 V{patch_version} {variant_label} 补丁原地升级。'
+                       if use_prebuilt else f'将原地编译 V{patch_version} {variant_label} 补丁。'),
                     flush=True,
                 )
 
             confirmed_rollback_sha = digest(patch_src.rollback_stock_app)
             build_dir = run_dir / 'build'
-            if use_prebuilt:
-                image, meta = make_patch.apply_prebuilt(stock_app, build_dir)
+            if args.ep0_variant:
+                image, meta = _build_ep0(stock_app, target, build_dir, args.ep0_variant)
             else:
-                image, meta = make_patch.build(stock_app, 'release', build_dir)
+                image, meta = _build_release(stock_app, target, build_dir, use_prebuilt=use_prebuilt,
+                                             allow_unapproved=args.allow_unapproved_build)
             actual_sha = digest(image)
-            if not args.allow_unapproved_build and actual_sha not in target.approved_release_shas:
-                raise ValueError(
-                    f'生成补丁产物 SHA-256（{actual_sha}）与 {target.name} 的已验收发布摘要'
-                    f'（{target.approved_release_sha256}）不一致，已拒绝刷写。\n'
-                    '请检查安装文件完整性（或仓库源码与 Arm GNU 14.3.Rel1 工具链是否被修改）；'
-                    '若确为开发者自编译测试，请显式附加 `--allow-unapproved-build`。'
-                )
             write_image = _pad_patch_write_image(image, device_app)
             plan = dfu_flash.Plan(write_image)
             build_label = '内置补丁核验通过' if use_prebuilt else '编译并核验通过'
-            print(f"  {build_label}：{meta['target']} release v{LATEST_PATCH_VERSION}  SHA-256={actual_sha[:16]}… "
+            print(f"  {build_label}：{meta['target']} {variant_label} v{patch_version}  SHA-256={actual_sha[:16]}… "
                   f"({len(write_image)} 字节，擦写 0x{plan.sectors[0]:05X}..0x{plan.end - 1:05X})", flush=True)
-            if patch_src.source_kind == 'official_base_upgrade':
+            if args.ep0_variant:
+                confirm_text = f'原厂备份和 {variant_label}固件已校验。确认写入屏幕 App 区（不动 Bootloader 与 Config）？'
+            elif patch_src.source_kind == 'official_base_upgrade':
                 confirm_text = (
                     f'已保留你原有的原厂备份（{patch_src.device_build_string}），'
                     f'将无缝升级至已校验的最新官方基线（{target.build_string}）+ 第 {LATEST_PATCH_VERSION} 版实时补丁。'
@@ -2525,9 +2645,9 @@ def main(argv: list[str] | None = None) -> int:
                     '请妥善保留该原厂备份目录（换电脑或丢失备份后，自动还原仅能恢复狼蛛官方云端基线，无法逐字节找回原出厂版本）。确认写入？'
                 )
             elif use_prebuilt:
-                confirm_text = f'已完整备份原厂固件并完成第 {LATEST_PATCH_VERSION} 版内置 Release 补丁校验。确认写入屏幕 App 区（不动 Bootloader 与 Config）？'
+                confirm_text = f'已完整备份原厂固件并校验内置 V{patch_version} 双通道 HID 正式版。确认写入屏幕 App 区（不动 Bootloader 与 Config）？'
             else:
-                confirm_text = f'已完整备份原厂固件并完成第 {LATEST_PATCH_VERSION} 版 Release 补丁编译校验。确认写入屏幕 App 区（不动 Bootloader 与 Config）？'
+                confirm_text = f'已完整备份原厂固件并编译校验 V{patch_version} 双通道 HID 正式版。确认写入屏幕 App 区（不动 Bootloader 与 Config）？'
             if not confirm_before_write(
                 confirm_text,
                 args.yes,
@@ -2537,7 +2657,9 @@ def main(argv: list[str] | None = None) -> int:
                     'build_string': target.build_string,
                     'source_kind': patch_src.source_kind,
                     'device_build_string': patch_src.device_build_string,
-                    'patch_version': LATEST_PATCH_VERSION,
+                    'patch_version': patch_version,
+                    'flags': LATEST_FLAGS,
+                    'flags2': EP0_VARIANT_FLAGS[args.ep0_variant] if args.ep0_variant else LATEST_FLAGS2,
                     'backup_dir': str(active_backup_dir),
                     'sha256': actual_sha,
                     'bytes': len(write_image),
@@ -2577,11 +2699,13 @@ def main(argv: list[str] | None = None) -> int:
                 reboot_silence_until,
                 expect_realtime=True,
                 backup_dir=active_backup_dir,
-                min_patch_version=1 if args.allow_unapproved_build else LATEST_PATCH_VERSION,
+                min_patch_version=1 if args.allow_unapproved_build else patch_version,
+                ep0_variant=args.ep0_variant,
             )
+            confirmation = _trial_notice(args.ep0_variant)
             msg = (
-                f"成功！实时补丁固件已生效：{info['model']} / {info['build']}（proto={info['proto_version']}, "
-                f"patch={info['patch_version']}, flags={info['flags']}）。保持键盘通电约 60 秒后会自动锁定永久生效。"
+                f"成功！{variant_label}已生效：{info['model']} / {info['build']}（proto={info['proto_version']}, "
+                f"patch={info['patch_version']}, flags={info['flags']}, flags2=0x{int(info.get('flags2') or 0):X}）。{confirmation}"
             )
             print(f'\n{msg}')
             print(f'您的原厂备份保存在：{active_backup_dir}')

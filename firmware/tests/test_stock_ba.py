@@ -78,4 +78,4 @@ def test_short_mid_block_packets_match_original_receiver(n):
     patched.packet('rt_receive',b'\xba\x3e'+prefix)
     patched.packet('rt_receive',packet)
     assert patched.state().received==62+n and patched.state().state==1
-    assert bytes(patched.uc.mem_read(0x800d4200,62+n))==prefix+payload
+    assert bytes(patched.uc.mem_read(0x800d4200+patched.state().rx_off,62+n))==prefix+payload

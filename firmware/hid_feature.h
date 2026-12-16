@@ -1,0 +1,17 @@
+/* Shared by lab and dual HID builds. Keep the 34-byte descriptor,
+ * Usage and 64-byte Input/Output fields. The globals already in force at
+ * offset 22 also apply to Output. Only change the checked RAM copy. */
+static void ep0_lab_descriptor(void) {
+    static const uint8_t stock[] = {
+        0x06, 0x60, 0xff, 0x09, 0x61, 0xa1, 0x01, 0x09, 0x62, 0x15, 0x00,
+        0x26, 0xff, 0x00, 0x95, 0x40, 0x75, 0x08, 0x81, 0x02, 0x09, 0x03,
+        0x15, 0x00, 0x26, 0xff, 0x00, 0x95, 0x40, 0x75, 0x08, 0x91, 0x02, 0xc0
+    };
+    static const uint8_t tail[] = {
+        0x75, 0x08, 0x91, 0x02, 0x09, 0x04, 0x96, 0x00, LAB_BLOCKS / 4u, 0xb1, 0x02, 0xc0
+    };
+    for (unsigned i = 0; i < sizeof(stock); i++)
+        if (U8(ADDR_LAB_REPORT + i) != stock[i]) return;
+    for (unsigned i = 0; i < sizeof(tail); i++) U8(ADDR_LAB_REPORT + 22u + i) = tail[i];
+    BARRIER();
+}

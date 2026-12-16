@@ -180,6 +180,56 @@ class Hello:
     buffers: int = 0
     flags: int = 0
     host_timeout_ms: int = 0   # proto 2 only; 0 on proto 1
+    flags2: int = 0            # v5 extended capability bits (when flags & FLAG_EXT_CAPS)
+    max_region_bytes: int = c.DEFAULT_REGION_BYTES
+    cache_pool_bytes: int = c.DEFAULT_CACHE_POOL_BYTES
+    rx_ring_slots: int = c.DEFAULT_RX_RING_SLOTS
+
+    @property
+    def ext_caps(self) -> bool:
+        """True if HELLO included the v5 extended capability block (flags bit 7)."""
+        return self.realtime and bool(self.flags & c.FLAG_EXT_CAPS)
+
+    @property
+    def direct_fb(self) -> bool:
+        """True if the firmware drives LCD Layer 0 directly with VSYNC double buffering (v5)."""
+        return self.ext_caps and bool(self.flags2 & c.FLAG2_DIRECT_FB)
+
+    @property
+    def dual_hid(self) -> bool:
+        """Firmware can reassemble a single live frame from Feature and interrupt OUT."""
+        return (self.direct_fb and self.proto_version == 2 and self.patch_version >= 5
+                and self.buffers == 1 and bool(self.flags2 & c.FLAG2_DUAL_HID))
+
+    @property
+    def batch_region(self) -> bool:
+        """True if the firmware accepts `'UM'` multi-region batch JPEG streams (v5)."""
+        return self.ext_caps and bool(self.flags2 & c.FLAG2_BATCH_REGION)
+
+    @property
+    def solid_fill(self) -> bool:
+        """True if the firmware accepts `'UF'` hardware DMA2D solid-rectangle fill streams (v5)."""
+        return self.ext_caps and bool(self.flags2 & c.FLAG2_SOLID_FILL)
+
+    @property
+    def live_backlight(self) -> bool:
+        """True if the firmware supports RAM-only PWM backlight control (`A5 3B 08`, v5)."""
+        return self.ext_caps and bool(self.flags2 & c.FLAG2_LIVE_BACKLIGHT)
+
+    @property
+    def button_events(self) -> bool:
+        """True if the firmware reports hardware button/hold events (`0x23`) and test injection (`0x31`, v5)."""
+        return self.ext_caps and bool(self.flags2 & c.FLAG2_BUTTON_EVENTS)
+
+    @property
+    def hw_diag(self) -> bool:
+        """True if the firmware answers read-only hardware diagnostics (`A5 3B 09`, v5)."""
+        return self.ext_caps and bool(self.flags2 & c.FLAG2_HW_DIAG)
+
+    @property
+    def max_region_pixels(self) -> int:
+        """Maximum pixel count of one region rectangle (40960 on v4, 86400 on v5)."""
+        return max(0, self.max_region_bytes // 2)
 
     @property
     def test_knob(self) -> bool:
@@ -322,6 +372,49 @@ class KnobEvent:
     taken: bool = False
 
 
+@dataclass(frozen=True)
+class ButtonEvent:
+    """A hardware button or long-press event reported by v5 firmware (`A5 3B ... 23`).
+
+    `action`: 1 = short press, 2 = hold. `taken`: True when swallowed from the stock UI (host slot active
+    or knob takeover enabled), False when passed through to a stock page.
+    """
+
+    button: int
+    action: int
+    raw_code: int
+    taken: bool = False
+
+    @property
+    def action_name(self) -> str:
+        return {c.BUTTON_ACTION_PRESS: "press", c.BUTTON_ACTION_HOLD: "hold"}.get(self.action, str(self.action))
+
+
+@dataclass(frozen=True)
+class BacklightStatus:
+    """Outcome of RAM-only live PWM backlight control (`A5 3B 08`)."""
+
+    percent: int
+    override: bool
+
+
+@dataclass(frozen=True)
+class HwDiag:
+    """Read-only v5 hardware diagnostics (`A5 3B 09`)."""
+
+    direct_fb: bool
+    backlight_override: bool
+    backlight_percent: int
+    stock_backlight_percent: int
+    overflow_count: int
+    dma2d_ops: int
+    flips: int
+    lcd_l0_addr: int
+    front_addr: int
+    ring_peak: int
+    tx_peak: int
+
+
 def is_realtime_report(report: bytes, sub: int) -> bool:
     """True if the report is `A5 3B ... sub` (a response, or the frame-done event for sub 0x10)."""
     ok = len(report) > c.RT_FIELDS_OFFSET and report[0] == c.A5 and report[1] == c.CMD_REALTIME \
@@ -342,11 +435,21 @@ def parse_hello(report: bytes) -> Hello | None:
     if magic != c.HELLO_MAGIC:
         return None
     host_timeout_ms = 0
+    flags2 = 0
+    max_region_bytes = c.DEFAULT_REGION_BYTES
+    cache_pool_bytes = c.DEFAULT_CACHE_POOL_BYTES
+    rx_ring_slots = c.DEFAULT_RX_RING_SLOTS
     if proto >= c.PROTO_KNOB:
         offset = c.RT_FIELDS_OFFSET + struct.calcsize(c.HELLO_FORMAT)
         host_timeout_ms = struct.unpack_from(c.HELLO_V2_FORMAT, report, offset)[0] or c.DEFAULT_HOST_TIMEOUT_MS
+        ext_off = offset + struct.calcsize(c.HELLO_V2_FORMAT)
+        ext_size = struct.calcsize(c.HELLO_V5_FORMAT)
+        if (flags & c.FLAG_EXT_CAPS) and report[c.A5_LEN_OFFSET] >= 2 + struct.calcsize(c.HELLO_FORMAT) + struct.calcsize(c.HELLO_V2_FORMAT) + ext_size:
+            flags2, max_region_bytes, cache_pool_bytes, rx_ring_slots = struct.unpack_from(
+                c.HELLO_V5_FORMAT, report, ext_off)
     return Hello(proto in c.PROTO_VERSIONS, proto, patch, canvas_w, canvas_h, image_w, image_h, formats,
-                 max_bytes, buffers, flags, host_timeout_ms)
+                 max_bytes, buffers, flags, host_timeout_ms,
+                 flags2, max_region_bytes, cache_pool_bytes, rx_ring_slots)
 
 
 def parse_result_status(report: bytes) -> int:
@@ -374,6 +477,19 @@ def parse_keyboard_status(report: bytes) -> KeyboardStatus:
                           raw[c.TELEMETRY_LINK])
 
 
+def parse_backlight(report: bytes) -> BacklightStatus:
+    """BACKLIGHT (`08`) response: status(u8), percent(u8), override(u8)."""
+    return BacklightStatus(int(report[c.RT_FIELDS_OFFSET + 1]), bool(report[c.RT_FIELDS_OFFSET + 2]))
+
+
+def parse_diag(report: bytes) -> HwDiag:
+    """HW_DIAG (`09`) response: 26-byte hardware diagnostic snapshot."""
+    (direct, bl_ov, bl_pct, stock_pct, ov_cnt, dma_ops, flips, lcd_l0, front,
+     ring_peak, tx_peak) = struct.unpack_from(c.DIAG_FORMAT, report, c.RT_FIELDS_OFFSET)
+    return HwDiag(bool(direct), bool(bl_ov), int(bl_pct), int(stock_pct), int(ov_cnt),
+                  int(dma_ops), int(flips), int(lcd_l0), int(front), int(ring_peak), int(tx_peak))
+
+
 def is_frame_done(report: bytes) -> bool:
     return is_realtime_report(report, c.RT_EVENT_FRAME_DONE)
 
@@ -382,8 +498,8 @@ def parse_frame_done(report: bytes) -> FrameDone:
     return FrameDone(*struct.unpack_from(c.FRAME_DONE_FORMAT, report, c.RT_FIELDS_OFFSET))
 
 
-def parse_event(report: bytes) -> VisibilityEvent | KnobEvent | PageEvent | None:
-    """A visibility (`20`), knob (`21`) or page (`22`) event, or None for any other report."""
+def parse_event(report: bytes) -> VisibilityEvent | KnobEvent | PageEvent | ButtonEvent | None:
+    """A visibility (`20`), knob (`21`), page (`22`) or button (`23`) event, or None for any other report."""
     if is_realtime_report(report, c.RT_EVENT_PAGE):
         return PageEvent(report[c.RT_FIELDS_OFFSET], report[c.RT_FIELDS_OFFSET + 1])
     if is_realtime_report(report, c.RT_EVENT_VISIBILITY):
@@ -392,6 +508,13 @@ def parse_event(report: bytes) -> VisibilityEvent | KnobEvent | PageEvent | None
         code = report[c.RT_FIELDS_OFFSET]
         return KnobEvent({c.KNOB_NEXT: 1, c.KNOB_PREVIOUS: -1}.get(code, 0),
                          taken=report[3] >= 4 and report[c.RT_FIELDS_OFFSET + 1] == 1)  # 3 fields: taken byte
+    if is_realtime_report(report, c.RT_EVENT_BUTTON) and report[c.A5_LEN_OFFSET] >= 6:
+        return ButtonEvent(
+            int(report[c.RT_FIELDS_OFFSET]),
+            int(report[c.RT_FIELDS_OFFSET + 1]),
+            int(report[c.RT_FIELDS_OFFSET + 2]),
+            bool(report[c.RT_FIELDS_OFFSET + 3]),
+        )
     return None
 
 
@@ -438,6 +561,34 @@ def build_gif_stream(frames: Sequence[bytes], delays_10ms: Sequence[int], width:
 def build_region_stream(jpeg: bytes, x: int, y: int, width: int, height: int) -> bytes:
     """A region frame: `jpeg` (width x height) replaces that rectangle of the shown full frame at (x, y)."""
     return c.REGION_STREAM_MAGIC + struct.pack(">HHHHI", width, height, x, y, len(jpeg)) + jpeg
+
+
+def build_batch_region_stream(regions: Sequence[tuple[int, int, int, int, bytes]]) -> bytes:
+    """A v5 `'UM'` batch region stream: 1..8 `(x, y, w, h, jpeg)` tiles padded to 4-byte alignment."""
+    n = len(regions)
+    if not 1 <= n <= c.MAX_BATCH_REGIONS:
+        raise ValueError(f"batch region count {n} out of range (1..{c.MAX_BATCH_REGIONS})")
+    out = bytearray(c.BATCH_STREAM_MAGIC + bytes([n, 0]))
+    for x, y, w, h, jpeg in regions:
+        if not jpeg:
+            raise ValueError("batch region JPEG is empty")
+        out += struct.pack(">HHHHI", x, y, w, h, len(jpeg))
+        out += jpeg
+        pad_n = (-len(jpeg)) & 3
+        if pad_n:
+            out += b"\x00" * pad_n
+    return bytes(out)
+
+
+def build_solid_fill_stream(rects: Sequence[tuple[int, int, int, int, int]]) -> bytes:
+    """A v5 `'UF'` hardware DMA2D solid-fill stream: 1..128 `(x, y, w, h, rgb565)` rectangles."""
+    n = len(rects)
+    if not 1 <= n <= c.MAX_FILL_RECTS:
+        raise ValueError(f"solid fill count {n} out of range (1..{c.MAX_FILL_RECTS})")
+    out = bytearray(c.FILL_STREAM_MAGIC + struct.pack(">H", n))
+    for x, y, w, h, rgb565 in rects:
+        out += struct.pack(">HHHHH", x, y, w, h, rgb565 & 0xFFFF)
+    return bytes(out)
 
 
 def build_cache_stream(jpeg: bytes, page: int) -> bytes:

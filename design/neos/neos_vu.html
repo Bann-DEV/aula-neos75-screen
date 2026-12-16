@@ -42,7 +42,7 @@ svg { width: 100%; height: 100%; color: #292523; }
 .quiet::after { content: ""; position: absolute; inset: auto 162px 46px; height: 13px;
   background: repeating-linear-gradient(90deg,#111 0 3px,#ffffff1a 3px 4px,transparent 4px 8px); }
 </style></head>
-<body data-audio data-status="off" data-pill="off" data-live-options data-fps="20" data-max-fps="24" data-quality="84">
+<body data-preview-fields="" data-audio data-status="off" data-pill="off" data-live-options data-fps="20" data-max-fps="24" data-quality="84">
 <header>STEREO PEAK</header>
 <main id="pair"></main><div id="analyzer"></div>
 <script src="../widgets/data.js"></script>
@@ -88,7 +88,7 @@ window.render = () => {
   const {style, spec, damping} = DATA.options;
   widgetDOM.attr(document.body, "data-tone", style || "warm");
   document.body.classList.toggle("quiet", spec === "0");
-  const dt = DATA.frame?.active ? DATA.frame.dt_ms : 0;
+  const dt = widgetFrameMs();
   const tau = damping === "fast" ? 25 : damping === "slow" ? 180 : 80;
   pair.forEach((meter, i) => {
     const level = (i ? DATA.lvl_r : DATA.lvl_l) || 0;

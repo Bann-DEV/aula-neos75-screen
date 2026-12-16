@@ -10,8 +10,10 @@ from test_runtime import (checksum, frame_done, full_canvas, jpeg_stream, minima
                           region_stream, upload)
 
 RGB_BASE = 0x800fe604
-CACHE_BASE = RGB_BASE + 480 * 360 * 2 + 81920
-CACHE_BYTES = 0x7e900 - 480 * 360 * 2 - 81920
+REGION_RGB = 0x800a9e00
+REGION_BYTES = 172800
+CACHE_BASE = RGB_BASE + 480 * 360 * 2
+CACHE_BYTES = 0x7e900 - 480 * 360 * 2
 
 
 def set_pages(m, count):
@@ -58,7 +60,7 @@ def test_gui_timer_period_is_5_ms_while_shown_and_10_otherwise():
     assert struct.unpack('<I', m.uc.mem_read(timer, 4))[0] == 10
 
 
-@pytest.mark.parametrize('variant,flags', [('dev', 127), ('release', 127)])
+@pytest.mark.parametrize('variant,flags', [('dev', 255), ('release', 255)])
 def test_hello_flags_report_the_smoothness_features(variant, flags):
     m = Machine(variant); m.control(1)
     p = m.sent[-1]; checksum(p)
@@ -69,23 +71,28 @@ def test_hello_flags_report_the_smoothness_features(variant, flags):
 
 def test_a_start_behind_a_complete_frame_shows_that_frame_first():
     m = Machine(); full_canvas(m); m.sent.clear()
+    ops_before = len(m.dma2d_ops)
+    front = m.state().front
     a, b = region_stream(0, 0, 16, 16), region_stream(16, 0, 16, 16)
     reports = list(packets(a, 0x5a)) + list(packets(b, 0x5a))
-    assert len(reports) <= 32
+    assert len(reports) <= 64
     for r in reports: m.hid(r)            # both frames queued before one GUI tick
     for _ in range(6): m.gui()
     assert done_statuses(m) == [1, 1]     # no 04 busy: A was shown when B's start came
-    assert [area for _, area in m.invalidated[-2:]] == [(0, 0, 15, 15), (16, 0, 31, 15)]
+    assert m.dma2d_ops[ops_before:] == [
+        ('copy', front, REGION_RGB, 16, 16, 480, 16),
+        ('copy', front + 32, REGION_RGB, 16, 16, 480, 16),
+    ]
     assert m.state().ok == 3 and m.state().errors == 0
 
 
-def test_rgb_copy_in_progress_keeps_the_next_start_queued():
+def test_rgb_copy_completes_in_one_tick_via_dma2d_and_accepts_next_start():
     m = Machine(); m.control(2)
-    big = b'WQ' + struct.pack('>HHH', 64, 64, 1) + b'\0' + bytes(64 * 64 * 2)   # copied over ticks
+    big = b'WQ' + struct.pack('>HHH', 64, 64, 1) + b'\0' + bytes(64 * 64 * 2)
     upload(m, big, 0x5b)
-    for p in packets(region_stream(0, 0, 16, 16), 0x5a): m.hid(p)
+    for p in packets(jpeg_stream(480, 360), 0x5a): m.hid(p)
     for _ in range(8): m.gui()
-    assert 4 not in done_statuses(m)
+    assert 4 not in done_statuses(m) and m.state().canvas == 1
 
 
 # --- page cache --------------------------------------------------------------------------------------
@@ -105,15 +112,15 @@ def test_cached_page_is_shown_when_the_knob_reaches_it():
         upload(m, cache_stream(p, j), 0x5a); m.gui()
         assert frame_done(m)[6] == 1
     assert bytes(m.uc.mem_read(CACHE_BASE + slot, len(pages[1]))) == pages[1]
-    before = bytes(m.uc.mem_read(RGB_BASE, 8))
+    before = bytes(m.uc.mem_read(m.state().front, 8))
     assert before != pattern(pages[1])                           # storing does not touch the canvas
     m.sent.clear(); knob(m, 1)
     assert m.state().page == 1 and m.state().active
-    assert bytes(m.uc.mem_read(RGB_BASE, 8)) == pattern(pages[1])
-    assert m.state().canvas == 1 and not m.objects[m.state().image]['hidden']
+    assert bytes(m.uc.mem_read(m.state().front, 8)) == pattern(pages[1])
+    assert m.state().canvas == 1 and m.lcd_flips[-1] == m.state().front
     assert [p[5] for p in m.sent if p[0] == 0xa5 and p[5] in (0x21, 0x22)] == [0x21, 0x22]
     knob(m, 1)
-    assert bytes(m.uc.mem_read(RGB_BASE, 8)) == pattern(pages[2])
+    assert bytes(m.uc.mem_read(m.state().front, 8)) == pattern(pages[2])
     calls = len(m.decode_calls)
     knob(m, -1); knob(m, -1)                                     # page 0 has no cache: canvas stays
     assert m.state().page == 0 and len(m.decode_calls) == calls + 1
@@ -151,7 +158,7 @@ def test_entering_the_slot_by_knob_shows_the_cached_page():
     m.uc.mem_write(0x200044ad, b'\x00')                          # on stock page 1
     knob(m, -1)                                                  # counter-clockwise: the last host page
     assert m.state().active and m.state().page == 2
-    assert bytes(m.uc.mem_read(RGB_BASE, 8)) == pattern(j) and m.state().canvas == 1
+    assert bytes(m.uc.mem_read(m.state().front, 8)) == pattern(j) and m.state().canvas == 1
 
 
 @pytest.mark.parametrize('case', ['page', 'size', 'jpeg', 'reserved'])
@@ -176,13 +183,13 @@ def test_changing_the_page_count_forgets_the_cache():
     set_pages(m, 3); assert not any(m.state().cache_len)
 
 
-def test_region_scratch_stops_before_the_cache():
+def test_region_scratch_uses_idle_staging_pool_and_doubles_limit():
     m = Machine(); full_canvas(m)
-    upload(m, region_stream(0, 0, 320, 128), 0x5a); m.gui()       # 81920 bytes: the largest allowed
+    upload(m, region_stream(0, 0, 480, 176), 0x5a); m.gui()       # 168960 bytes <= 172800: allowed
     assert frame_done(m)[6] == 1
     call = m.decode_calls[-1]
-    assert call[3] + call[4] == CACHE_BASE
-    upload(m, region_stream(0, 0, 480, 96), 0x5a); m.gui()        # 92160 bytes: refused
+    assert call[3] == REGION_RGB and call[4] == REGION_BYTES
+    upload(m, region_stream(0, 0, 480, 192), 0x5a); m.gui()       # 184320 bytes: refused
     assert frame_done(m)[6] == 3
 
 
@@ -202,17 +209,19 @@ def send(m, reports):
 
 def test_a_frame_tagged_with_the_shown_page_is_shown():
     m = Machine(); full_canvas(m); set_pages(m, 3); m.sent.clear()
+    ops_before = len(m.dma2d_ops)
     send(m, tagged(region_stream(0, 0, 16, 16), 1))           # page 0 + 1
-    assert done_statuses(m) == [1] and m.invalidated[-1][1] == (0, 0, 15, 15)
+    assert done_statuses(m) == [1] and len(m.dma2d_ops) == ops_before + 1
 
 
 def test_a_frame_of_a_page_the_knob_left_is_dropped():
     m = Machine(); full_canvas(m); set_pages(m, 3)
     knob(m, 1); assert m.state().page == 1
-    before = bytes(m.uc.mem_read(RGB_BASE, 480 * 360 * 2)); m.sent.clear(); n = len(m.invalidated)
+    front = m.state().front
+    before = bytes(m.uc.mem_read(front, 480 * 360 * 2)); m.sent.clear(); ops_n = len(m.dma2d_ops)
     send(m, tagged(region_stream(0, 0, 16, 16), 1))           # drawn for page 0
-    assert done_statuses(m) == [7] and len(m.invalidated) == n
-    assert bytes(m.uc.mem_read(RGB_BASE, 480 * 360 * 2)) == before
+    assert done_statuses(m) == [7] and len(m.dma2d_ops) == ops_n
+    assert bytes(m.uc.mem_read(front, 480 * 360 * 2)) == before
     send(m, tagged(jpeg_stream(480, 360), 1))                 # a full frame too
     assert done_statuses(m) == [7, 7] and m.state().canvas == 1
     send(m, tagged(region_stream(0, 0, 16, 16), 2))           # drawn for page 1: shown
@@ -269,5 +278,6 @@ def test_cache_aligned_copy_preserves_exact_bytes_across_mod4_lengths():
     for p in (1, 2, 3):
         knob(m, 1)
         assert m.state().page == p
-        assert bytes(m.uc.mem_read(0x800d4200, len(pages[p]))) == pages[p]
-        assert bytes(m.uc.mem_read(RGB_BASE, 8)) == pattern(pages[p])
+        assert m.decode_calls[-1][0] == CACHE_BASE + p * slot
+        assert m.decode_calls[-1][1] == len(pages[p])
+        assert bytes(m.uc.mem_read(m.state().front, 8)) == pattern(pages[p])

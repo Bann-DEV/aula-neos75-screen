@@ -35,7 +35,7 @@ async function attachPlayer() {
   const w = new Webamp({initialSkin: {url: `https://r2.webampskins.org/skins/${skin}.wsz`}, initialTracks: []});
   const host = document.createElement("div"); host.id = "webamp-host"; document.body.appendChild(host);
   await w.renderWhenReady(host);
-  await new Promise(r => setTimeout(r, 1200));
+  await new Promise(requestAnimationFrame);
   const root = document.getElementById("webamp");
   for (const sel of ["#playlist-window", "#equalizer-window"]) { const el = root.querySelector(sel); if (el) el.parentElement.style.display = "none"; }
   const main = root.querySelector("#main-window").parentElement;
@@ -65,10 +65,11 @@ window.render = () => {
 };
 render();
 // The optional museum skin must never delay the local metadata panel or its fonts.
-window.addEventListener("load", () => {
+window.neos75Ready = new Promise(resolve => window.addEventListener("load", () => {
   const script = document.createElement("script");
   script.src = "https://unpkg.com/webamp@1.5.0/built/webamp.bundle.min.js";
-  script.onload = () => attachPlayer().catch(err => console.warn("Webamp skin:", err));
+  script.onload = () => attachPlayer().catch(err => console.warn("Webamp skin:", err)).finally(resolve);
+  script.onerror = () => resolve();
   document.head.appendChild(script);
-});
+}, { once: true }));
 </script></body></html>

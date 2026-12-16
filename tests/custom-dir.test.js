@@ -181,6 +181,37 @@ test("packaged Windows main.js routes NEOS75_CUSTOM, info, and agentPrompt to <d
   }
 });
 
+test("the global prompt resolves the skill's nested documents in source and installed layouts", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "neos75 skill 测试 "));
+  const source = path.join(__dirname, "..", ".claude", "skills", "neos75-screen");
+  try {
+    const res = path.join(tmp, "resources");
+    createFakeBundledDesign(res, "installed");
+    const bundled = path.join(res, "skill");
+    fs.mkdirSync(path.join(bundled, "references"), { recursive: true });
+    fs.writeFileSync(path.join(bundled, "SKILL.md"), "---\nname: test\n---\n[文档](references/new-guide.md)\n[API](API.md)");
+    fs.writeFileSync(path.join(bundled, "references", "new-guide.md"), "read on demand");
+    fs.writeFileSync(path.join(bundled, "API.md"), "api");
+    for (const platform of ["darwin", "win32"]) {
+      for (const isPackaged of [true, false]) {
+        const { context } = loadPackagedMain({ isPackaged, platform, resourcesPath: res, homeDir: tmp });
+        const prompt = vm.runInContext("agentPrompt()", context);
+        const expected = isPackaged ? path.join(bundled, "references", "new-guide.md")
+          : path.join(source, "references", "agent-usage.md");
+        const linked = Array.from(prompt.matchAll(/\]\(<([^>]+\.md)>\)/g), m => m[1]);
+        assert.ok(linked.includes(expected));
+        assert.ok(linked.includes(vm.runInContext("resolveSkillPaths().apiDoc", context)));
+        assert.ok(linked.every(p => path.isAbsolute(p) && fs.existsSync(p)));
+        assert.ok(prompt.includes(vm.runInContext("pythonPath()", context)));
+        assert.ok(prompt.includes(`NEOS75_HOME=${tmp}`));
+        assert.ok(!prompt.includes("read on demand"));
+      }
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test("installer.nsh PowerShell hooks parse cleanly and migrate legacy custom pages safely on Windows", { skip: process.platform !== "win32" }, () => {
   const commands = extractNshPowerShellCommands();
   assert.equal(commands.length, 3, "installer.nsh should contain migrate, flashing.lock, and quit hooks");

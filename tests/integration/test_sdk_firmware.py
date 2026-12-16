@@ -192,7 +192,9 @@ def test_region_frames_from_the_sdk() -> None:
     assert screen.show(Image.new("RGB", (480, 360), "black")).shown
     result = screen.show_region(patch, 96, 48)
     assert result.shown
-    assert machine.invalidated[-1][1] == (96, 48, 159, 79)
+    assert machine.dma2d_ops[-1][0] == "copy"
+    assert machine.dma2d_ops[-1][1] == machine.state().front + (48 * 480 + 96) * 2
+    assert (machine.dma2d_ops[-1][3], machine.dma2d_ops[-1][4]) == (64, 32)
     with pytest.raises(ValueError, match="multiples of 16"):
         screen.show_region(encode_jpeg(Image.new("RGB", (40, 32)), 85), 0, 0)
     with pytest.raises(ValueError):
@@ -218,3 +220,59 @@ def test_single_symbol_dc_jpeg_sanitized_accepted_by_rt_jpeg() -> None:
     screen.set_pages(2)
     full_gray = encode_jpeg(Image.new("RGB", (480, 360), (128, 128, 128)), 80, optimize=True)
     assert screen.cache_page(1, full_gray).shown and machine.state().errors == 0
+
+
+def test_v5_batch_fill_backlight_diag_and_button_end_to_end() -> None:
+    from neos75screen import ButtonEvent
+    from neos75screen.imaging import encode_jpeg
+
+    screen, machine = connect("release")
+    hello = screen.hello()
+    assert hello.patch_version == 6 and hello.flags == 255 and hello.dual_hid
+    assert not screen.dual_hid_active  # this mock offers only interrupt OUT
+    assert hello.direct_fb and hello.batch_region and hello.solid_fill
+    assert hello.live_backlight and hello.button_events and hello.hw_diag
+    assert hello.max_region_pixels == 86400
+
+    assert screen.show(Image.new("RGB", (480, 360), "black")).shown
+
+    # Batch regions ('UM') in one round-trip
+    p1 = encode_jpeg(Image.new("RGB", (32, 16), "red"), 85)
+    p2 = encode_jpeg(Image.new("RGB", (16, 32), "blue"), 85)
+    ops_before = len(machine.dma2d_ops)
+    assert screen.show_regions([(p1, 0, 0), (p2, 64, 32)]).shown
+    assert len(machine.dma2d_ops) == ops_before + 2
+
+    # Oversized v5 single region (> 40960 px v4 limit, <= 86400 px v5 limit): 288x288 = 82944 px
+    big = encode_jpeg(Image.new("RGB", (288, 288), "green"), 80)
+    assert screen.show_region(big, 0, 0).shown
+
+    # Hardware DMA2D solid fill ('UF') with odd 1px coordinates
+    ops_before = len(machine.dma2d_ops)
+    assert screen.fill_rects([(3, 5, 7, 11, 0xF800), (100, 200, 1, 50, 0x07E0)]).shown
+    assert len(machine.dma2d_ops) == ops_before + 2
+    assert bytes(machine.uc.mem_read(machine.state().front + (5 * 480 + 3) * 2, 2)) == b"\x00\xf8"
+
+    # RAM-only live PWM backlight (08) + hardware diagnostics (09)
+    machine.uc.mem_write(0x20004790, b"\x06")  # stock 60%
+    bl = screen.set_backlight(25)
+    assert bl.percent == 25 and bl.override is True
+    diag = screen.diag()
+    assert diag.direct_fb is True and diag.backlight_override is True
+    assert diag.backlight_percent == 25 and diag.stock_backlight_percent == 60
+    assert diag.overflow_count == 0 and diag.dma2d_ops >= 4 and diag.flips >= 2
+    assert diag.lcd_l0_addr == diag.front_addr == machine.state().front
+
+    bl_restored = screen.set_backlight(None)
+    assert bl_restored.percent == 60 and bl_restored.override is False
+
+    # Hardware button test injection (31 -> 23 ButtonEvent)
+    received: list[ButtonEvent] = []
+    screen.on_button(received.append)
+    screen.inject_button(3, hold=True)
+    for _ in range(4):
+        machine.gui()
+    # Pump any remaining reports from machine into transport
+    events = [ev for ev in screen.events(timeout=0.05) if isinstance(ev, ButtonEvent)]
+    assert events and events[-1] == ButtonEvent(button=3, action=2, raw_code=0x02, taken=True)
+    screen.close()

@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
@@ -37,7 +38,16 @@ class Client:
     def discover(cls, path: Path | None = None, timeout: float = 30.0) -> Client:
         path = path or discovery_file()
         try:
-            info = json.loads(path.read_text(encoding="utf-8"))
+            raw_text = ""
+            for attempt in range(5):
+                try:
+                    raw_text = path.read_text(encoding="utf-8")
+                    break
+                except PermissionError:
+                    if attempt == 4:
+                        raise
+                    time.sleep(0.015)
+            info = json.loads(raw_text)
             client = cls(int(info["port"]), str(info["token"]), timeout, info)
         except (OSError, ValueError, KeyError) as exc:
             raise ServiceUnavailable(f"neos75d is not running (no {path})") from exc

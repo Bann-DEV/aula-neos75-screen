@@ -4,6 +4,9 @@ const { randomBytes, randomUUID, timingSafeEqual } = require("node:crypto");
 
 const partition = "neos75-widget-render";
 const capabilities = { bgra: true, png: true, cdp: true, events: true };
+// This is the offscreen compositor's clock. The SDK still paces actual screen updates.
+const LIVE_PAINT_HZ = 240;
+const LIVE_GAP_MS = 180;
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -143,9 +146,27 @@ async function startRenderBridge({ BrowserWindow, nativeImage, createServer = ht
     const id = randomUUID();
     /** @type {Set<http.ServerResponse>} */
     const streams = new Set();
-    const page = { win, streams, width, height };
+    const normalHz = wc.getFrameRate();
+    let lastCapture;
+    let restore;
+    function liveCapture() {
+      const now = performance.now();
+      // Boost the first paint and sustained activity. A single background preview
+      // or the 4 Hz idle poll should not leave all the hidden tabs running fast.
+      const active = lastCapture === undefined || now - lastCapture < LIVE_GAP_MS;
+      lastCapture = now;
+      if (!active || normalHz >= LIVE_PAINT_HZ) return;
+      if (!restore) wc.setFrameRate(LIVE_PAINT_HZ);
+      clearTimeout(restore);
+      restore = setTimeout(() => {
+        restore = undefined;
+        if (!win.isDestroyed()) wc.setFrameRate(normalHz);
+      }, LIVE_GAP_MS);
+    }
+    const page = { win, streams, width, height, liveCapture };
     pages.set(id, page);
     win.once("closed", () => {
+      clearTimeout(restore);
       for (const stream of streams) stream.end();
       streams.clear();
       pages.delete(id);
@@ -242,6 +263,7 @@ async function startRenderBridge({ BrowserWindow, nativeImage, createServer = ht
         // callback still runs before paint. Give Chromium a paint opportunity before capturePage,
         // with a bounded wait if a widget stops receiving animation callbacks.
         if (format === "bgra") {
+          page.liveCapture();
           await wc.debugger.sendCommand("Runtime.evaluate", {
             expression: `new Promise(resolve => {
               const timer = setTimeout(resolve, 20);
@@ -253,7 +275,10 @@ async function startRenderBridge({ BrowserWindow, nativeImage, createServer = ht
             awaitPromise: true,
           });
         }
-        const image = await wc.capturePage(undefined, { stayHidden: true });
+        // On fractional desktop scaling the hidden window can have a few extra
+        // pixels on its right/bottom edges. Capture only the emulated viewport.
+        const viewport = { x: 0, y: 0, width: page.width, height: page.height };
+        const image = await wc.capturePage(viewport, { stayHidden: true });
         const bytes = captureBytes(image, page.width, page.height, format, nativeImage);
         res.writeHead(200, { "Content-Type": format === "png" ? "image/png" : "application/octet-stream",
           "Content-Length": bytes.length });

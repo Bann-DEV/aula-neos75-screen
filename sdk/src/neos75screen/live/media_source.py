@@ -1,6 +1,6 @@
-"""Native PC-RAM media player fast-path for `neos_media` pages.
+"""Native PC-RAM playback for pages declaring `<body data-native-media="raster">`.
 
-When a `neos_media` widget points to a local raster image or animated image (GIF, animated WebP,
+When an opted-in widget points to a local raster image or animated image (GIF, animated WebP,
 APNG/PNG, multi-page TIFF, JPEG, BMP, ...), this module decodes and composites its 480x360 frames
 once in PC RAM (matching `neos_media.html`'s layout: official left strip + 320x320 box or 480x360
 full screen, plus the Page N pill).
@@ -35,7 +35,7 @@ _PILL_MIN_W = 80
 _DEFAULT_LIVE_FPS = 20.0
 _MAX_LIVE_FRAMES = c.STOCK_GIF_MAX_FRAMES  # 256 frames (~130 MB upper bound at 480x360 RGB)
 
-_STRIP_CACHE: tuple[str, Image.Image | None] | None = None
+_STRIP_CACHE: tuple[Path, tuple[int, int] | None, Image.Image | None] | None = None
 _FONT_CACHE: ImageFont.ImageFont | ImageFont.FreeTypeFont | None = None
 
 
@@ -44,33 +44,37 @@ def _parse_query(query: str) -> dict[str, str]:
 
 
 def resolve_local_src(widget: library.Widget) -> Path | None:
-    """Return the local file path if `widget` is `neos_media` with a local existing raster file."""
-    if widget.stem != "neos_media" or not widget.query:
+    """Opt in to the fixed raster template only when the page declares it and the file exists."""
+    if not widget.query:
         return None
     opts = _parse_query(widget.query)
     raw = (opts.get("src") or "").strip()
-    if not raw or _URL_RE.match(raw):
+    if not raw or _URL_RE.match(raw) or library.page_attributes(widget.path).get("data-native-media") != "raster":
         return None
-    path = Path(raw).expanduser()
-    if not path.is_file() or not media.is_raster_path(path):
+    try:
+        path = Path(raw).expanduser()
+        if media.is_raster_path(path) and path.is_file():
+            return path
+    except (ValueError, RuntimeError, OSError):
         return None
-    return path
+    return None
 
 
 def _load_strip_image() -> Image.Image | None:
     global _STRIP_CACHE
     path = library.ROOT / "design" / "official" / "jpg" / "page5_bg.jpg"
-    key = str(path)
-    if _STRIP_CACHE is not None and _STRIP_CACHE[0] == key:
-        return _STRIP_CACHE[1]
+    stamp = _file_stamp(path)
+    cached = _STRIP_CACHE
+    if cached is not None and cached[:2] == (path, stamp):
+        return cached[2]
     img: Image.Image | None = None
-    if path.is_file():
+    if stamp is not None:
         try:
             with Image.open(path) as raw:
                 img = raw.convert("RGB").resize((_STRIP_RECT[2], _STRIP_RECT[3]), Image.Resampling.LANCZOS)
         except OSError:
             img = None
-    _STRIP_CACHE = (key, img)
+    _STRIP_CACHE = (path, stamp, img)
     return img
 
 
@@ -130,7 +134,7 @@ def _file_stamp(path: Path) -> tuple[int, int] | None:
 
 
 class MediaSource:
-    """Pre-decoded 480x360 PC-RAM frame sequence for one `neos_media` widget."""
+    """Pre-decoded 480x360 PC-RAM frame sequence for one raster widget."""
 
     def __init__(self, widget: library.Widget, src_path: Path) -> None:
         self.widget = widget

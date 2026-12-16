@@ -1,7 +1,9 @@
 # Neos75 firmware — offline build
 
 源规格为 `../docs/DESIGN.md` 和 `../docs/PROTOCOL.md`；本机地址、限制及上机顺序见
-`../docs/FIRMWARE.md`。这两个镜像均为未上机验证的候选补丁，文件名 release 仅表示试运行标志策略。
+`../docs/FIRMWARE.md`。文件名 release 表示试运行标志策略。V6 已在无 DFU 后缀的 11 月内测底包上完成真机升级，持续压测中出现过一次屏幕掉线，详见[测试记录](../docs/USB_HID.md)。
+
+V6 的 dev、release 和桌面端离线补丁均默认支持[双通道 HID 实时显示](../docs/USB_HID.md)。正常刷写请省略 `--dual-hid`，该选项只用于复现 V5 实验版。普通 V5 和早期 `--ep0-*` 测速版仍通过 BA 显示。
 
 在仓库根目录使用 PowerShell：
 
@@ -39,7 +41,7 @@ firmware/.venv/Scripts/python -B tools/flash.py --restore --dry-run
 
 普通用户可直接运行一键脚本 `powershell -ExecutionPolicy Bypass -File tools/patch_screen.ps1`（恢复原厂加 `--restore`；离线干跑加 `--dry-run`）。`build/neos75_rt_{dev,release}.json` 记录所有钩子、目标地址表和符号；
 `.diff.tsv` 是相对备份的逐字节差异（含 app 偏移和绝对 VA），`.sha256` 是镜像摘要。
-输出保留原内容及 DFU suffix，新增代码从 `0x4AB00` 开始，不重定位原代码。
+输出保留原底包的 DFU 后缀状态。新增代码从 9 月版的 `0x4AB00` 或 11 月版的 `0x68800` 开始，不重定位原代码。
 输出在新增代码末尾截断；备份剩余的 FF 尾区未包含在 bin 中，也不在此 bin 的擦写范围内。
 `firmware/write_build_tables.py` 可根据最终 build 元数据刷新报告中的钩子、符号与 Runtime 字段表。
 

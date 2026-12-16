@@ -1,7 +1,7 @@
 """HID transports. Every write passes the allow-list in guard.py first.
 
-`open_transport()` uses the `hidapi` package (import name `hid`) and falls back to a Windows ctypes
-implementation when it is unavailable. `MockTransport` replaces the device in tests.
+`open_transport()` uses hidapi, except on Windows when hidapi is unavailable or the device offers
+dual-HID reports requiring cancellable overlapped I/O. `MockTransport` replaces the device in tests.
 """
 from __future__ import annotations
 
@@ -11,14 +11,18 @@ import sys
 import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import Future, TimeoutError as FutureTimeout
 from contextlib import contextmanager
 from dataclasses import dataclass
 from types import ModuleType, TracebackType
 
 from . import constants as c
-from .errors import DeviceLost, DeviceNotFound
+from .errors import DeviceLost, DeviceNotFound, ForbiddenPacket
 from .guard import PacketGuard
 from .protocol import pad
+
+_FEATURE_TIMEOUT_S = 2.0
+_DUAL_CONTROLS = (c.RT_DUAL_START, c.RT_DUAL_COMMIT, c.RT_DUAL_ABORT)
 
 
 class Transport(ABC):
@@ -30,13 +34,15 @@ class Transport(ABC):
         self._closed = False
         self._close_lock = threading.Lock()
         self._write_lock = threading.Lock()
+        self._feature_lock = threading.Lock()
+        self._feature_error: OSError | None = None
         self._filter: Callable[[bytes], bool] | None = None
         self._reader: ReaderThread | None = None   # device transports: the thread that reads input reports
 
     @property
     def lost(self) -> OSError | None:
-        """Why the device went away (its input reads failed: unplugged, keyboard reconnected), or None."""
-        return self._reader.error if self._reader is not None else None
+        """Why the handle became unusable (read failure or stalled Feature write), or None."""
+        return self._feature_error or (self._reader.error if self._reader is not None else None)
 
     def set_report_filter(self, report_filter: Callable[[bytes], bool] | None) -> None:
         """Install a function that sees every input report first, on the receiving thread; reports for which
@@ -54,12 +60,59 @@ class Transport(ABC):
         once the device has gone away."""
         report = pad(payload)
         with self._write_lock:
+            # Control reports fence both writers. Side packets do not wait for a Feature write.
+            if report[0] == c.A5 and report[1] == c.CMD_REALTIME and report[5] in _DUAL_CONTROLS:
+                with self._feature_lock:
+                    self._send(report, feature=False)
+            else:
+                self._send(report, feature=False)
+
+    def _ready(self) -> None:
+        if self._closed:
+            raise OSError("HID transport closed")
+        if (lost := self.lost) is not None:
+            raise DeviceLost(lost)
+
+    def _send(self, report: bytes, *, feature: bool) -> None:
+        self._ready()
+        if feature:
+            self._guard.check_feature(report)
+        else:
             self._guard.check(report)
-            if self._closed:
-                raise OSError("HID transport closed")
-            if (lost := self.lost) is not None:
-                raise DeviceLost(lost)
-            self._write_report(report)
+        try:
+            if feature:
+                self._write_feature(report)
+            else:
+                self._write_report(report)
+        except BaseException:
+            self._guard.dual_write_failed(report)
+            raise
+
+    def supports_dual_hid(self) -> bool:
+        """Whether the current OS handle can carry the 2048-byte Feature report."""
+        return False
+
+    @contextmanager
+    def dual_session(self, start: bytes, features: tuple[bytes, ...], sides: tuple[bytes, ...],
+                     commit: bytes, abort: bytes) -> Iterator[None]:
+        """Authorize one RAM frame. The caller starts, joins both writers and commits or aborts."""
+        if not self.supports_dual_hid():
+            raise ForbiddenPacket("2048-byte HID Feature reports are unavailable")
+        with self._write_lock, self._feature_lock:
+            self._ready()
+            self._guard.open_dual(start, features, sides, commit, abort)
+        try:
+            yield
+        finally:
+            with self._write_lock, self._feature_lock:
+                self._guard.close_dual()
+
+    def write_feature(self, report: bytes) -> None:
+        with self._feature_lock:
+            self._send(report, feature=True)
+
+    def _write_feature(self, report: bytes) -> None:
+        raise ForbiddenPacket("unsupported Feature report")
 
     def read(self, timeout: float) -> bytes | None:
         """Next input report (64 bytes), or None after `timeout` seconds."""
@@ -101,7 +154,7 @@ class Transport(ABC):
             self._wake_readers()
             if self._reader is not None:
                 self._reader.stop()
-            with self._write_lock:
+            with self._write_lock, self._feature_lock:
                 self._close_device()
 
     def _close_device(self) -> None:
@@ -166,6 +219,8 @@ class HidapiTransport(Transport):
 
     def __init__(self, hid: ModuleType, path: bytes | str) -> None:
         super().__init__()
+        self._feature_queue: queue.SimpleQueue[tuple[bytes, Future[int]] | None] = queue.SimpleQueue()
+        self._feature_thread: threading.Thread | None = None
         self._dev = hid.device()
         try:
             self._dev.open_path(os.fsencode(path))
@@ -187,8 +242,58 @@ class HidapiTransport(Transport):
         if written != len(packet):
             raise OSError(f"HID short/failed write: {written}/{len(packet)}")
 
-    def _close_device(self) -> None:
+    def supports_dual_hid(self) -> bool:
+        if sys.platform != "darwin":
+            return False
+        # The wide descriptor has no numbered reports. Verify the entire collection
+        # so a stale descriptor or an unrelated 2048-byte feature cannot qualify.
+        expected = bytes.fromhex("06 60 ff 09 61 a1 01 09 62 15 00 26 ff 00 95 40 75 08 81 02 09 03 "
+                                 "75 08 91 02 09 04 96 00 08 b1 02 c0")
+        with self._feature_lock:
+            try:
+                self._ready()
+                return (callable(getattr(self._dev, "send_feature_report", None))
+                        and bytes(self._dev.get_report_descriptor()) == expected)
+            except Exception:
+                return False
+
+    def _feature_loop(self) -> None:
+        # hidapi has no cancellation API for a synchronous IOHIDDeviceSetReport.
+        # The worker keeps the device alive until a timed-out native call returns.
+        while (item := self._feature_queue.get()) is not None:
+            packet, result = item
+            if result.set_running_or_notify_cancel():
+                try:
+                    result.set_result(self._dev.send_feature_report(packet))
+                except Exception as exc:
+                    result.set_exception(exc)
         self._dev.close()
+
+    def _write_feature(self, report: bytes) -> None:
+        if self._feature_thread is None:
+            worker = threading.Thread(target=self._feature_loop, name="neos75-feature", daemon=True)
+            worker.start()
+            self._feature_thread = worker
+        packet = bytes([c.REPORT_ID]) + report
+        result: Future[int] = Future()
+        self._feature_queue.put((packet, result))
+        try:
+            written = result.result(_FEATURE_TIMEOUT_S)
+        except FutureTimeout as exc:
+            result.cancel()
+            self._feature_error = TimeoutError("HID Feature write timed out")
+            self._wake_readers()
+            raise self._feature_error from exc
+        if written != len(packet):
+            raise OSError(f"HID short/failed Feature write: {written}/{len(packet)}")
+
+    def _close_device(self) -> None:
+        if self._feature_thread is None:
+            self._dev.close()
+        else:
+            self._feature_queue.put(None)
+            if self._feature_error is None:
+                self._feature_thread.join(_FEATURE_TIMEOUT_S)
 
 
 def enumerate_screens() -> list[ScreenInterface]:
@@ -230,6 +335,11 @@ def open_transport(path: bytes | str | None = None) -> Transport:
         raise DeviceNotFound("the hidapi package is not installed")
     screen = _select_screen(_enumerate_screens(hid), path)
     if hid is not None:
+        if sys.platform == "win32" and os.fsencode(screen.path).lower().startswith(b"\\\\?\\hid#"):
+            from ._win32 import WindowsTransport, path_supports_dual_hid
+            native = os.fsdecode(screen.path)
+            if path_supports_dual_hid(native):
+                return WindowsTransport(native)
         return HidapiTransport(hid, screen.path)
     from ._win32 import WindowsTransport
     return WindowsTransport(os.fsdecode(screen.path))

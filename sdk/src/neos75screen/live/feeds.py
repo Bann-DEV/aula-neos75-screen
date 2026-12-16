@@ -25,6 +25,8 @@ from . import library
 
 FEED_VERSION = 1
 SYSTEM_TOPICS = frozenset({"traffic", "keymap"})
+# Continuous samples refresh on the normal maintenance cycle unless a page opts in.
+STREAMING_TOPICS = frozenset({"traffic", "typing"})
 PROVIDER_TOPICS = frozenset({"audio", "lyrics", "media_history", "typing", "calendar", "weather", "timer", "state"})
 BUILTIN_TOPICS = SYSTEM_TOPICS | PROVIDER_TOPICS
 RESERVED_TOPICS = frozenset({

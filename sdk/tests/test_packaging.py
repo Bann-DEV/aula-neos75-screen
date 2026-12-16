@@ -106,8 +106,6 @@ def test_the_preview_browser_closes_when_idle_and_comes_back(tmp_path, monkeypat
 
     monkeypatch.setattr(cdp, "launch", lambda args: Browser())
     monkeypatch.setattr(pv, "IDLE_S", 0.05)
-    monkeypatch.setattr(pv, "SETTLE_S", {"neos_clock": 0})
-    monkeypatch.setattr(pv.time, "sleep", lambda s: None)
     p = pv.Previewer(None)
     try:
         assert p.render("neos_clock", fresh=True) == png.getvalue()

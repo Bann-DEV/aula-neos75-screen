@@ -455,7 +455,8 @@ def test_a_screen_that_appears_again_is_opened_after_its_boot(home: Path, monkey
                             capabilities=SimpleNamespace(knob=False))
 
     def open_screen():
-        opened.append(time.monotonic())
+        # GetTickCount64 can report only 15 ms for an actual 20 ms retry on Windows.
+        opened.append(time.perf_counter())
         if len(opened) == 1:
             raise DeviceNotFound("unplugged")
         if len(opened) == 2:
@@ -740,7 +741,7 @@ def test_coverflow_local_history_offline() -> None:
             contextlib.closing(offline_tab(chrome, "neos_cover?style=coverflow")) as tab:
         def show(title, art):
             tab.evaluate("""async ([title, id]) => neos75Update({title, artwork_id: id,
-                artwork: SAMPLE_ARTWORK + '#' + id, frame: {active:true, dt_ms:60, inputs:[]}})""", [title, art])
+                artwork: SAMPLE_ARTWORK + '#' + id, frame: {active:true, dt_ms:0, inputs:[]}})""", [title, art])
             return tab.evaluate("() => Array.from(document.querySelectorAll('#wings img[src]'), i => i.src.split('#').pop())")
 
         assert show("A", "a") == []
@@ -749,7 +750,8 @@ def test_coverflow_local_history_offline() -> None:
         assert show("A", "hd") == ["b"]
         for name in "CDEF":
             show(name, name)
-        assert show("G", "G") == list("FEDC")
+        # DOM wings order is [L1, R1, L2, R2] = [F, C, E, D] so visual left-to-right [L2, L1, C, R1, R2] = [E, F, G, C, D].
+        assert show("G", "G") == ["F", "C", "E", "D"]
         cdp.update_widget(tab, {"has_media": False})
         assert tab.evaluate("() => document.querySelectorAll('#wings img').length") == 0
 
@@ -765,6 +767,25 @@ def test_coverflow_media_history_feed_offline() -> None:
             return tab.evaluate(
                 "() => Array.from(document.querySelectorAll('#wings img[src]'), i => i.src.split('#').pop())"
             )
+
+        def read_visual() -> list[str]:
+            # Visual left-to-right [L2, L1, C, R1, R2] from DOM wings [L1, R1, L2, R2] + center #artImg.
+            return tab.evaluate("""() => {
+                const tag = el => (el?.getAttribute('src') || '').split('#').pop() || '';
+                const w = Array.from(document.querySelectorAll('#wings img'), tag);
+                return [w[2], w[0], tag(document.getElementById('artImg')), w[1], w[3]];
+            }""")
+
+        def read_motion() -> tuple[int, int | None]:
+            return tuple(tab.evaluate("""() => {
+                const c = document.getElementById('art-frame');
+                const o = document.getElementById('art-out');
+                const inSlide = parseInt(getComputedStyle(c).getPropertyValue('--slide'), 10) || 0;
+                const outSlide = o.classList.contains('active')
+                    ? (parseInt(getComputedStyle(o).getPropertyValue('--slide'), 10) || 0)
+                    : null;
+                return [inSlide, outSlide];
+            }"""))
 
         # Populate media_history feed: current track E (with older artwork_id), an artwork-less entry, and 4 older tracks.
         tab.evaluate("""async () => {
@@ -796,17 +817,45 @@ def test_coverflow_media_history_feed_offline() -> None:
                 },
             });
         }""")
-        assert read_wings() == ["d", "c", "b", "a"]
+        # Seeded clockwise ring [L2, L1, C, R1, R2] = [C, D, E, A, B].
+        assert read_visual() == ["c", "d", "e-hd", "a", "b"]
+        assert read_wings() == ["d", "a", "c", "b"]
+        assert read_motion() == (0, None)
 
-        # Genuine track switch triggers the 280 ms flip animation and excludes the new center track.
+        # 1) Forward switch to a new track F rotates clockwise (right -> left):
+        #    Old cover E (#art-out) glides LEFT (0 -> -143px) AT THE SAME TIME new cover F glides in from RIGHT (+143px -> 0).
         tab.evaluate("""async () => neos75Update({
             has_media: true, playing: true,
-            app: 'Spotify', title: 'D', artist: 'Band', album: 'Album',
-            artwork_id: 'd', artwork: SAMPLE_ARTWORK + '#d',
-            frame: {active: true, dt_ms: 60, inputs: []},
+            app: 'Spotify', title: 'F', artist: 'Band', album: 'Album',
+            artwork_id: 'f', artwork: SAMPLE_ARTWORK + '#f',
+            frame: {active: true, dt_ms: 250, inputs: []},
         })""")
-        assert read_wings() == ["e-old", "c", "b", "a"]
-        assert tab.evaluate("() => getComputedStyle(document.getElementById('art-frame')).getPropertyValue('--slide').trim()") == "52px"
+        fwd = [read_motion()]
+        for _ in range(4):
+            tab.evaluate("async () => neos75Update({frame: {active: true, dt_ms: 64, inputs: []}})")
+            fwd.append(read_motion())
+        # Incoming slides monotonically positive -> 0 while outgoing slides simultaneously negative -> L1, then hides at landing.
+        assert fwd[0][0] > fwd[1][0] > fwd[2][0] > fwd[3][0] > 0
+        assert fwd[0][1] < 0 and fwd[3][1] < fwd[2][1] < fwd[1][1] < fwd[0][1]
+        assert fwd[4] == (0, None)
+        assert read_visual() == ["d", "e-old", "f", "b", "c"]
+
+        # 2) Backward switch back to L1 (E) auto-detects counter-clockwise direction (left -> right):
+        #    Old cover F glides RIGHT (0 -> +143px) while previous cover E glides in from LEFT (-143px -> 0).
+        tab.evaluate("""async () => neos75Update({
+            has_media: true, playing: true,
+            app: 'Spotify', title: 'E', artist: 'Band', album: 'Album',
+            artwork_id: 'e-hd', artwork: SAMPLE_ARTWORK + '#e-hd',
+            frame: {active: true, dt_ms: 250, inputs: []},
+        })""")
+        bwd = [read_motion()]
+        for _ in range(4):
+            tab.evaluate("async () => neos75Update({frame: {active: true, dt_ms: 64, inputs: []}})")
+            bwd.append(read_motion())
+        assert bwd[0][0] < bwd[1][0] < bwd[2][0] < bwd[3][0] < 0
+        assert bwd[0][1] > 0 and bwd[3][1] > bwd[2][1] > bwd[1][1] > bwd[0][1]
+        assert bwd[4] == (0, None)
+        assert read_visual() == ["c", "d", "e-hd", "f", "b"]
 
         # has_media: false -> true clears wing DOM while idle and immediately restores all 4 wings from feed on return.
         cdp.update_widget(tab, {"has_media": False})
@@ -817,13 +866,13 @@ def test_coverflow_media_history_feed_offline() -> None:
             artwork_id: 'e-hd', artwork: SAMPLE_ARTWORK + '#e-hd',
             frame: {active: true, dt_ms: 0, inputs: []},
         })""")
-        assert read_wings() == ["d", "c", "b", "a"]
+        assert read_visual() == ["c", "d", "e-hd", "a", "b"]
 
         # Switching styles coverflow -> platter -> coverflow preserves all 4 wing covers immediately (even with frame=null).
         tab.evaluate("o => neos75SetOptions(o)", {"style": "platter"})
         assert tab.evaluate("() => document.querySelectorAll('#wings img').length") == 0
         tab.evaluate("o => neos75SetOptions(o)", {"style": "coverflow"})
-        assert read_wings() == ["d", "c", "b", "a"]
+        assert read_visual() == ["c", "d", "e-hd", "a", "b"]
 
         # Clearing / disabling the feed clears side-wing images cleanly back to abstract jackets.
         cdp.update_widget(tab, {"feeds": {"media_history": {"v": 1, "rev": 2, "state": "empty", "value": None}}})
@@ -941,7 +990,7 @@ def test_cassette_rotation_stays_in_two_small_regions_offline() -> None:
 
 @browser
 def test_cover_spectrum_follows_live_style_offline(tmp_path: Path) -> None:
-    platter, stage = library.resolve(["neos_cover?style=platter", "neos_cover"])
+    platter, coverflow, stage = library.resolve(["neos_cover?style=platter", "neos_cover", "neos_cover?style=stage"])
     runner = runner_module.WidgetRunner([platter], out_dir=tmp_path)
     visible = """() => getComputedStyle(document.getElementById('mini-spec')).visibility === 'visible'"""
     with contextlib.closing(cdp.launch(["--allow-file-access-from-files"])) as chrome:
@@ -950,7 +999,7 @@ def test_cover_spectrum_follows_live_style_offline(tmp_path: Path) -> None:
             runner._read_page_attrs(tab, platter)
             assert not runner._audio and not tab.evaluate(visible)
             assert tab.evaluate("() => document.querySelectorAll('#mini-spec i').length") == 0
-            for widget in (stage, platter, stage):
+            for widget in (coverflow, stage, coverflow, platter, stage):
                 runner._apply_inplace_option_updates([widget], tabs)
                 cdp.update_widget(tab, {"playing": True, "has_media": True, "spec": [0.75] * 24})
                 assert runner._audio == ({stage} if widget == stage else set())
@@ -1384,7 +1433,12 @@ def test_preview_endpoint_renders_and_caches(home: Path) -> None:
         from PIL import Image
         import io
         assert Image.open(io.BytesIO(png)).size == (240, 180)
-        assert len(list((home / "previews").glob("*.png"))) == 1
+        # The API can return the thumbnail before the worker's done callback
+        # atomically publishes the full-size PNG.
+        cached = wait_for(lambda: list((home / "previews").glob("*.png")), timeout=5)
+        assert len(cached) == 1
+        with Image.open(cached[0]) as full:
+            assert full.size == (480, 360)
         with pytest.raises(ApiFailure) as err:
             api.preview("nope")
         assert err.value.status == 404

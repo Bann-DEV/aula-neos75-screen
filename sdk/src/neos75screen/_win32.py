@@ -1,6 +1,6 @@
-"""Windows ctypes HID transport, used when the `hidapi` package is unavailable.
+"""Windows ctypes HID transport for dual HID and as a fallback when hidapi is unavailable.
 
-Opens the device shared (read and write) with overlapped I/O. Interfaces are listed from the registry;
+Opens the device shared by default (read and write) with overlapped I/O. Interfaces are listed from the registry;
 each candidate is opened with zero access only to read its HID caps (usage page and usage).
 """
 from __future__ import annotations
@@ -27,6 +27,7 @@ _REPORT_LEN = c.REPORT_SIZE + 1  # report ID + 64 bytes
 _WRITE_TIMEOUT_MS = 2000
 _ERROR_OPERATION_ABORTED = 995
 _ERROR_IO_PENDING = 997
+_IOCTL_HID_SET_FEATURE = (0x0B << 16) | (100 << 2) | 1  # hidclass.h HID_IN_CTL_CODE(100)
 
 
 class _Overlapped(ctypes.Structure):
@@ -51,10 +52,14 @@ _k32.WaitForSingleObject.argtypes = [w.HANDLE, w.DWORD]
 _k32.CancelIoEx.argtypes = [w.HANDLE, w.LPVOID]
 _k32.WriteFile.argtypes = [w.HANDLE, w.LPCVOID, w.DWORD, w.LPVOID, ctypes.POINTER(_Overlapped)]
 _k32.ReadFile.argtypes = [w.HANDLE, w.LPVOID, w.DWORD, w.LPVOID, ctypes.POINTER(_Overlapped)]
+_k32.DeviceIoControl.argtypes = [w.HANDLE, w.DWORD, w.LPCVOID, w.DWORD, w.LPVOID, w.DWORD,
+                                 w.LPVOID, ctypes.POINTER(_Overlapped)]
 _k32.GetOverlappedResult.argtypes = [w.HANDLE, ctypes.POINTER(_Overlapped), ctypes.POINTER(w.DWORD), w.BOOL]
 
 _hid = ctypes.WinDLL("hid", use_last_error=True)
+_hid.HidD_GetPreparsedData.restype = ctypes.c_ubyte
 _hid.HidD_GetPreparsedData.argtypes = [w.HANDLE, ctypes.POINTER(ctypes.c_void_p)]
+_hid.HidD_FreePreparsedData.restype = ctypes.c_ubyte
 _hid.HidD_FreePreparsedData.argtypes = [ctypes.c_void_p]
 _hid.HidP_GetCaps.restype = ctypes.c_long
 _hid.HidP_GetCaps.argtypes = [ctypes.c_void_p, ctypes.POINTER(_HidpCaps)]
@@ -76,24 +81,44 @@ def _interface_paths() -> Iterator[str]:
                 yield "\\\\?\\" + name[4:]
 
 
-def _usage(path: str) -> tuple[int, int] | None:
-    """(usage page, usage) of an interface, read through a zero-access handle."""
+def _caps(handle: int) -> _HidpCaps | None:
+    data = ctypes.c_void_p()
+    if not _hid.HidD_GetPreparsedData(handle, ctypes.byref(data)):
+        return None
+    try:
+        caps = _HidpCaps()
+        return caps if _hid.HidP_GetCaps(data, ctypes.byref(caps)) == _HIDP_STATUS_SUCCESS else None
+    finally:
+        _hid.HidD_FreePreparsedData(data)
+
+
+def _path_caps(path: str) -> _HidpCaps | None:
+    """Query the OS descriptor using a temporary zero-access handle only."""
     handle = _k32.CreateFileW(path, 0, _FILE_SHARE_RW, None, _OPEN_EXISTING, 0, None)
     if handle in (None, _INVALID_HANDLE):
         return None
     try:
-        data = ctypes.c_void_p()
-        if not _hid.HidD_GetPreparsedData(handle, ctypes.byref(data)):
-            return None
-        try:
-            caps = _HidpCaps()
-            if _hid.HidP_GetCaps(data, ctypes.byref(caps)) != _HIDP_STATUS_SUCCESS:
-                return None
-            return caps.UsagePage, caps.Usage
-        finally:
-            _hid.HidD_FreePreparsedData(data)
+        return _caps(handle)
     finally:
         _k32.CloseHandle(handle)
+
+
+def _usage(path: str) -> tuple[int, int] | None:
+    caps = _path_caps(path)
+    return (caps.UsagePage, caps.Usage) if caps is not None else None
+
+
+def _dual_caps(caps: _HidpCaps | None) -> bool:
+    return (caps is not None and (caps.UsagePage, caps.Usage) == (c.USAGE_PAGE, c.USAGE)
+            and caps.InputReportByteLength == caps.OutputReportByteLength == _REPORT_LEN
+            and caps.FeatureReportByteLength == c.DUAL_FEATURE_BYTES + 1)
+
+
+def path_supports_dual_hid(path: str) -> bool:
+    try:
+        return _dual_caps(_path_caps(path))
+    except Exception:
+        return False
 
 
 def _finish_io(handle: int, ov: _Overlapped, timeout_ms: int) -> int | None:
@@ -123,15 +148,16 @@ def enumerate_screens() -> list[ScreenInterface]:
 
 
 class WindowsTransport(Transport):
-    def __init__(self, path: str) -> None:
+    def __init__(self, path: str, *, exclusive: bool = False) -> None:
         super().__init__()
-        handle = _k32.CreateFileW(path, _GENERIC_RW, _FILE_SHARE_RW, None, _OPEN_EXISTING,
+        handle = _k32.CreateFileW(path, _GENERIC_RW, 0 if exclusive else _FILE_SHARE_RW, None, _OPEN_EXISTING,
                                   _FILE_FLAG_OVERLAPPED, None)
         if handle in (None, _INVALID_HANDLE):
             raise DeviceNotFound(f"cannot open the screen interface (error {ctypes.get_last_error()})")
         self._handle = handle
         self._read_event = _k32.CreateEventW(None, True, False, None)
         self._write_event = _k32.CreateEventW(None, True, False, None)
+        self._feature_event = None
         self._read_buf = ctypes.create_string_buffer(_REPORT_LEN)
         self._reader = ReaderThread(self._read_raw, self._deliver, self._wake_readers)
         self._reader.start()
@@ -155,6 +181,31 @@ class WindowsTransport(Transport):
         if _finish_io(self._handle, ov, _WRITE_TIMEOUT_MS) != _REPORT_LEN:
             raise OSError("HID write failed")
 
+    def supports_dual_hid(self) -> bool:
+        with self._feature_lock:
+            try:
+                self._ready()
+                return _dual_caps(_caps(self._handle))
+            except Exception:
+                return False
+
+    def _write_feature(self, report: bytes) -> None:
+        if not self._feature_event:
+            self._feature_event = _k32.CreateEventW(None, True, False, None)
+            if not self._feature_event:
+                raise ctypes.WinError(ctypes.get_last_error())
+        ov = _Overlapped(hEvent=self._feature_event)
+        if not _k32.ResetEvent(self._feature_event):
+            raise ctypes.WinError(ctypes.get_last_error())
+        packet = bytes([c.REPORT_ID]) + report
+        _start_io(_k32.DeviceIoControl(self._handle, _IOCTL_HID_SET_FEATURE, packet, len(packet),
+                                       None, 0, None, ctypes.byref(ov)))
+        # This IOCTL has no output buffer. Zero output bytes is a successful completion.
+        if _finish_io(self._handle, ov, _WRITE_TIMEOUT_MS) is None:
+            raise TimeoutError("HID Feature write timed out")
+
     def _close_device(self) -> None:
+        if self._feature_event:
+            _k32.CloseHandle(self._feature_event)
         for handle in (self._read_event, self._write_event, self._handle):
             _k32.CloseHandle(handle)

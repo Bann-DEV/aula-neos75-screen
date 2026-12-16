@@ -664,7 +664,9 @@ def prepare_stock_media(path: str | os.PathLike, *, size: tuple[int, int] = c.ST
     if len(clip.frames) == 1:
         if require_animated:
             raise ValueError("该文件只有 1 帧（静态图），请使用静态壁纸或换一张多帧动图/视频")
-        budget = image_space - c.JPEG_STREAM_HEADER_SIZE if image_space else None
+        space_budget = image_space - c.JPEG_STREAM_HEADER_SIZE if image_space else None
+        # Both stock Sep 2026 and Nov 2026 static UB loaders reject JPEG payloads > 0x2A304 (172,804 B).
+        budget = min(space_budget, c.STOCK_GIF_MAX_FRAME_BYTES) if space_budget else c.STOCK_GIF_MAX_FRAME_BYTES
         jpeg = encode_jpeg(clip.frames[0], quality=quality, subsampling="4:2:0", max_bytes=budget, optimize=True)
         stream = p.build_jpeg_stream(jpeg, *size)
         return StockMediaPayload(

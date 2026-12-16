@@ -1,12 +1,12 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="neos75:title" content="任务与额度">
-<meta name="neos75:description" content="接收本地 AI 工具或脚本推送的任务进度与套餐用量，到期自动清屏。">
+<meta name="neos75:description" content="用页面库的「复制 AI 提示词」接入 AI 订阅额度、API 用量或任务进度。">
 <meta name="neos75:category" content="focus">
 <meta name="neos75:credits" content='[{"label":"灵感来源","text":"致谢社区用户 coolmanman"}]'>
 <meta name="neos75:options" content='[
   {"key":"view","type":"select","label":"视图","quick":true,"default":"hybrid","choices":[["hybrid","任务进度"],["quota","套餐用量"]]},
-  {"key":"channel","type":"text","label":"推送频道（留空为默认 agent）","default":""}
+  {"key":"channel","type":"text","label":"频道名称（留空使用默认频道）","default":""}
 ]'>
 <link rel="stylesheet" href="neos.css">
 <style>
@@ -40,11 +40,12 @@ svg { display: block; }
 .row small { display: none; }
 .full #task { display: none; }
 .full #quota { top: 66px; display: grid; align-content: center; gap: 26px; }
+.full #quota:has(.row:nth-child(4):not([hidden])) { gap: 10px; }
 .full span { font-size: 21px; color: white; }
 .full b { font-size: 31px; }
 .full small { display: block; margin: 0 22px 0 0; max-width: 175px; }
 </style></head>
-<body data-status="off" data-live-options data-knob-input data-feeds="agent:{channel}" data-max-fps="3">
+<body data-preview-fields="" data-status="off" data-live-options data-knob-input data-feeds="agent:{channel}" data-max-fps="3">
 <header id="source"></header><div id="empty" class="empty" hidden></div>
 <main id="main">
   <div id="task">
@@ -60,7 +61,7 @@ svg { display: block; }
 const $ = id => document.getElementById(id);
 const put = (id, text) => widgetDOM.text($(id), text);
 const sampleTask = {
-  source: "Codex", project: "Néos", state: "waiting", title: "确认新版安装包的测试范围", progress: 68,
+  source: "Codex", project: "示例", state: "waiting", title: "确认新版安装包的测试范围", progress: 68,
   windows: [
     {label: "5 小时", used: 62, reset: "1 小时 40 分后重置"},
     {label: "本周", used: 38, reset: "3 天后重置"},
@@ -92,7 +93,7 @@ function showEmpty(message) {
   $("main").hidden = !!message;
   put("empty", message);
 }
-const rows = Array.from({length: 3}, () => {
+const rows = Array.from({length: 4}, () => {
   const el = $("quota").appendChild(document.createElement("div"));
   el.className = "row";
   el.innerHTML = '<span class="line"></span><small class="line"></small><b></b><div><i></i></div>';
@@ -102,8 +103,8 @@ window.render = () => {
   const env = DATA.feeds?.agent;
   const live = !!(DATA.feeds || DATA.frame);
   const info = env?.state === "ready" ? env.value : (!live && Q.get("sample") !== "0" ? sampleTask : null);
-  const channel = (DATA.options.channel || "").trim();
-  const fallbackHeader = channel ? `agent:${channel.replace(/^agent:/i, "")}` : "任务与额度";
+  const channel = (DATA.options.channel || "").trim().toLowerCase();
+  const fallbackHeader = !channel || channel === "default" || channel === "agent" ? "任务与额度" : `agent:${channel.replace(/^agent:/, "")}`;
   put("source", info ? ([info.source, info.project].filter(Boolean).join("  /  ") || fallbackHeader) : fallbackHeader);
 
   if (env?.state === "unauthorized") {
@@ -112,9 +113,10 @@ window.render = () => {
   }
   const state = states[info?.state];
   const windows = Array.isArray(info?.windows) ? info.windows.filter(w => w && Number.isFinite(w.used)) : [];
-  const full = activeView() === "quota" || !state;
+  const quotaOnly = activeView() === "quota";
+  const full = quotaOnly || !state;
   if (!info || (!state && !windows.length)) {
-    showEmpty("等待任务更新");
+    showEmpty(quotaOnly ? "等待用量更新" : "等待任务更新");
     return;
   }
   if (full && !windows.length) {
@@ -135,7 +137,7 @@ window.render = () => {
   }
   rows.forEach((el, i) => {
     const item = windows[i];
-    el.hidden = !item || (!full && i === 2);
+    el.hidden = !item || (!full && i >= 2);
     if (el.hidden) return;
     const [label, reset, count, bar] = el.children;
     const pct = Math.max(0, Math.min(100, item.used));

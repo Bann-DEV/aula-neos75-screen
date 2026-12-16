@@ -48,6 +48,24 @@ const DATA = {
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const mmss = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+// Elapsed live page time. Previews, cache renders and option edits never advance an animation.
+function widgetFrameMs(maxMs = Infinity) {
+  const frame = DATA.frame;
+  if (!frame?.active || !Number.isFinite(frame.dt_ms) || !(maxMs > 0)) return 0;
+  return Math.max(0, Math.min(maxMs, frame.dt_ms));
+}
+// Wrap a pure, synchronous drawing calculation once. Pass all its inputs as arguments.
+// Only the latest result is kept. Replace object inputs instead of mutating them in place.
+function widgetMemo(compute) {
+  let last, value;
+  return (...args) => {
+    if (!last || args.length !== last.length || args.some((v, i) => !Object.is(v, last[i]))) {
+      value = compute(...args);
+      last = args;
+    }
+    return value;
+  };
+}
 // Setting textContent replaces the text node even if the string is identical.
 const widgetMarkup = new WeakMap();
 const widgetStyles = new WeakMap();

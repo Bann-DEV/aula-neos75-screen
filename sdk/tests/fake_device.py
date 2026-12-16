@@ -43,10 +43,38 @@ class Profile:
     image: tuple[int, int]
     area_origin: tuple[int, int]   # top-left of the realtime area on the panel
     knob: bool = False             # section 5 (proto_version 2)
+    v5: bool = False               # v5 extended capabilities (flags=0xFF + flags2)
 
 
-PROFILES = {"v1": Profile(1, (320, 320), (160, 20)), "v2": Profile(2, PANEL, (0, 0)),
-            "v2-knob": Profile(2, PANEL, (0, 0), knob=True)}
+PROFILES = {
+    "v1": Profile(1, (320, 320), (160, 20)),
+    "v2": Profile(2, PANEL, (0, 0)),
+    "v2-knob": Profile(2, PANEL, (0, 0), knob=True),
+    "v5": Profile(5, PANEL, (0, 0), knob=True, v5=True),
+    "v6": Profile(6, PANEL, (0, 0), knob=True, v5=True),
+}
+
+_V5_FLAGS2 = 0x3F
+_V5_REGION_BYTES = 172800
+_V5_CACHE_BYTES = 172800
+_V5_RING_SLOTS = 64
+_V5_BUTTON_CODES = {
+    (0, 6): (0, 2, 0x1B),
+    (0, 0): (3, 1, 0x0A),
+    (1, 6): (1, 2, 0x0B),
+    (2, 6): (2, 2, 0x09),
+    (3, 0): (3, 1, 0x0A),
+    (3, 6): (3, 2, 0x02),
+    (4, 0): (4, 1, 0x08),
+    (4, 6): (4, 2, 0x03),
+    (5, 0): (5, 1, 0x04),
+    (5, 6): (4, 2, 0x03),
+    (6, 0): (6, 1, 0x05),
+    (6, 6): (4, 2, 0x03),
+    (7, 0): (7, 1, 0x06),
+    (7, 6): (4, 2, 0x03),
+    (9, 0): (9, 1, 0x53),
+}
 
 
 def a5(cmd: int, data: bytes, index: int = 0) -> bytes:
@@ -74,15 +102,39 @@ class FakeScreen:
                  proto_version: int | None = None, decode_delay: float = 0.0, force_status: int | None = None,
                  send_events: bool = True, nack_block: int | None = None, unknown_subs: frozenset[int] = frozenset(),
                  host_timeout_ms: int = 10000, hide_on_frame: int | None = None,
-                 keyboard_status: bytes | None = None, host_pages: bool = False, knob_takeover: bool = False):
+                 keyboard_status: bytes | None = None, host_pages: bool = False, knob_takeover: bool = False,
+                 region: bool | None = None, page_cache: bool | None = None, page_tag: bool | None = None,
+                 stock_image: tuple[int, int] | None = None):
         self.profile = PROFILES[profile]
+        self.v5 = self.profile.v5
+        self.stock_image = stock_image if stock_image is not None else (PANEL if self.v5 else (320, 320))
         self.host_timeout_ms = host_timeout_ms
         self.keyboard_status = keyboard_status  # 26 raw bytes; HELLO flags bit 1 when set (knob profile)
-        self.host_pages = host_pages            # HELLO flags bit 2: sub 06 and page events
-        self.knob_takeover = knob_takeover      # HELLO flags bit 6: sub 07 (turns only reported)
+        self.host_pages = host_pages or self.v5  # HELLO flags bit 2: sub 06 and page events
+        self.region = self.v5 if region is None else region
+        self.page_cache = self.v5 if page_cache is None else page_cache
+        self.page_tag = self.v5 if page_tag is None else page_tag
+        self.knob_takeover = knob_takeover or self.v5  # HELLO flags bit 6: sub 07 (turns only reported)
+        self.flags2 = 0x43F if profile == "v6" else (_V5_FLAGS2 if self.v5 else 0)
+        self.max_region_bytes = _V5_REGION_BYTES if self.v5 else 81920
+        self.cache_pool_bytes = _V5_CACHE_BYTES if self.v5 else 90880
+        self.rx_ring_slots = _V5_RING_SLOTS if self.v5 else 32
         self.takeover = False
         self.pages, self.host_page = 1, 0
         self.page_events: list[tuple[int, int]] = []
+        self.button_events: list[tuple[int, int, int, int]] = []
+        self.canvas = False
+        self.cache_slots: dict[int, bytes] = {}
+        self.bl_override = False
+        self.bl_percent = 50
+        self.stock_bl_percent = 50
+        self.dma2d_ops = 0
+        self.flips = 0
+        self.front_addr = 0x80001058
+        self.back_addr = 0x800FE604
+        self.overflow_count = 0
+        self.ring_peak = 1
+        self.tx_peak = 1
         self.hide_on_frame = hide_on_frame  # turn the knob away when this realtime frame (1-based) starts
         self.patched = patched
         self.buffers = buffers
@@ -183,8 +235,41 @@ class FakeScreen:
         self.page_events.append((self.host_page, self.pages))
         self._inject(a5(0x3B, bytes([0x22, self.host_page, self.pages])))
 
+    def _restore_backlight(self) -> None:
+        if self.bl_override:
+            self.bl_override = False
+            self.bl_percent = self.stock_bl_percent
+
+    def _flip_fb(self) -> None:
+        self.front_addr, self.back_addr = self.back_addr, self.front_addr
+        self.flips += 1
+
+    def button(self, key_id: int, hold: bool = False) -> None:
+        """Simulate a v5 hardware button press or hold (emits A5 3B ... 23 while armed)."""
+        with self._io_lock:
+            if not self.armed or not self.v5:
+                return
+            state = 6 if hold else 0
+            if (key_id, state) == (1, 0):
+                self.knob(-1)
+                return
+            if (key_id, state) == (2, 0):
+                self.knob(1)
+                return
+            mapped = _V5_BUTTON_CODES.get((key_id, state))
+            if mapped is None:
+                return
+            btn, act, raw = mapped
+            taken = int(self.realtime or self.takeover)
+            self.button_events.append((btn, act, raw, taken))
+            self._inject(a5(0x3B, bytes([0x23, btn, act, raw, taken])))
+
     def _visibility(self, visible: bool, reason: int) -> None:
         self.realtime = visible
+        if not visible:
+            self._restore_backlight()
+            self.canvas = False
+            self.front_addr, self.back_addr = 0x80001058, 0x800FE604
         self.visibility_events.append((int(visible), reason))
         self._inject(a5(0x3B, bytes([0x20, int(visible), reason])))
 
@@ -197,6 +282,7 @@ class FakeScreen:
                 idle = time.monotonic() - self.last_activity
                 if self.armed and idle * 1000 > self.host_timeout_ms:
                     self.armed = self.takeover = False
+                    self._restore_backlight()
                     if self.realtime:
                         self._visibility(False, 0x03)
 
@@ -207,7 +293,7 @@ class FakeScreen:
         assert report[4 + length] == (sum(report[1:4 + length]) & 0xFF) ^ 0xFF, "bad A5 checksum"
         cmd, index, data = report[1], report[4], report[5:4 + length]
         if cmd == 0x41:
-            payload = {0x14: struct.pack("<HHHH", 0x5542, 0x0001, 320, 320) + bytes([2, 0, 1]),
+            payload = {0x14: struct.pack("<HHHH", 0x5542, 0x0001, *self.stock_image) + bytes([2, 0, 1]),
                        0x10: struct.pack("<I", IMAGE_SPACE), 0x11: struct.pack("<I", GIF_SPACE)}.get(index)
             return [a5(0x41, payload, index)] if payload else []
         if cmd == 0x39:
@@ -225,19 +311,41 @@ class FakeScreen:
             if data[0] == 0x06 and len(data) == 2 and self.host_pages:
                 if not 1 <= data[1] <= 8:
                     return [a5(0x3B, bytes([0x06, 0xEE]))]
+                if data[1] != self.pages:
+                    self.cache_slots.clear()
                 self.pages = data[1]
                 self.host_page = min(self.host_page, self.pages - 1)
-                return [a5(0x3B, bytes([0x06, 0, self.host_page, self.pages]))]
+                payload = bytes([0x06, 0, self.host_page, self.pages])
+                if self.page_cache:
+                    payload += struct.pack("<I", (self.cache_pool_bytes // self.pages) & ~3)
+                return [a5(0x3B, payload)]
             if data[0] == 0x07 and len(data) == 2 and self.knob_takeover:
                 if data[1] > 1 or not self.armed:
                     return [a5(0x3B, bytes([0x07, 0xEE, int(self.takeover)]))]
                 self.takeover = bool(data[1])
                 return [a5(0x3B, bytes([0x07, 0, int(self.takeover)]))]
+            if data[0] == 0x08 and len(data) == 2 and self.v5:
+                arg = data[1]
+                if not self.armed or (arg > 100 and arg != 0xFF):
+                    eff = self.bl_percent if self.bl_override else self.stock_bl_percent
+                    return [a5(0x3B, bytes([0x08, 0xEE, eff, int(self.bl_override)]))]
+                if arg == 0xFF:
+                    self._restore_backlight()
+                    return [a5(0x3B, bytes([0x08, 0, self.stock_bl_percent, 0]))]
+                self.bl_override = True
+                self.bl_percent = arg
+                return [a5(0x3B, bytes([0x08, 0, arg, 1]))]
             if data[0] == 0x30 and len(data) == 2 and self.knob_takeover:
                 if data[1] not in (0x01, 0xFF):
                     return [a5(0x3B, bytes([0x30, 0xEE]))]
                 threading.Timer(0.002, self.knob, (1 if data[1] == 0x01 else -1, True)).start()
                 return [a5(0x3B, bytes([0x30, 0]))]
+            if data[0] == 0x31 and len(data) == 3 and self.v5:
+                kid, kstate = data[1], data[2]
+                if kid > 9 or kstate not in (0, 6):
+                    return [a5(0x3B, bytes([0x31, 0xEE]))]
+                threading.Timer(0.002, self.button, (kid, kstate == 6)).start()
+                return [a5(0x3B, bytes([0x31, 0]))]
             reply = self._realtime(data[0])
             if self.profile.knob and data[0] in (0x02, 0x03):
                 self._inject(reply)
@@ -250,16 +358,31 @@ class FakeScreen:
         if sub in self.unknown_subs:
             return a5(0x3B, bytes([sub, 0xEE]))
         if sub == 0x01:
+            flags = (
+                (2 if self.keyboard_status is not None else 0)
+                | (4 if self.host_pages else 0)
+                | (0x08 if self.region else 0)
+                | (0x10 if self.page_cache else 0)
+                | (0x20 if self.page_tag else 0)
+                | (0x41 if self.knob_takeover else 0)
+                | (0x80 if self.v5 else 0)
+            )
             fields = struct.pack("<2sBHHHHHBIBB", b"NS", self.proto_version, self.profile.patch_version, *PANEL,
-                                 *self.hello_image, self.formats, self.max_frame_bytes, self.hello_buffers,
-                                 (2 if self.keyboard_status is not None else 0) | (4 if self.host_pages else 0)
-                                 | (0x41 if self.knob_takeover else 0))
+                                 *self.hello_image, self.formats, self.max_frame_bytes, self.hello_buffers, flags)
             if self.proto_version >= 2:
                 fields += struct.pack("<H", self.host_timeout_ms)
+            if self.v5:
+                fields += struct.pack("<IIIB", self.flags2, self.max_region_bytes,
+                                      self.cache_pool_bytes, self.rx_ring_slots)
         elif sub == 0x02:
-            self.realtime, self.armed, fields = True, True, b"\x00"
+            self.realtime, self.armed, self.canvas, fields = True, True, False, b"\x00"
+            if self.v5:
+                self.dma2d_ops += 1
+                self._flip_fb()
         elif sub == 0x03:
-            self.realtime, self.armed, self.takeover, fields = False, False, False, b"\x00"
+            self._restore_backlight()
+            self.realtime, self.armed, self.takeover, self.canvas, fields = False, False, False, False, b"\x00"
+            self.front_addr, self.back_addr = 0x80001058, 0x800FE604
         elif sub == 0x04:
             fields = struct.pack("<BIIBH", int(self.realtime), self.frames_ok, self.frames_err,
                                  self.last_error, self.last_decode_ms)
@@ -269,6 +392,11 @@ class FakeScreen:
                     fields += bytes([self.host_page, self.pages])
         elif sub == 0x05 and self.keyboard_status is not None:
             fields = self.keyboard_status
+        elif sub == 0x09 and self.v5:
+            eff = self.bl_percent if self.bl_override else self.stock_bl_percent
+            fields = struct.pack("<BBBBIIIIIBB", int(self.realtime), int(self.bl_override), eff,
+                                 self.stock_bl_percent, self.overflow_count, self.dma2d_ops, self.flips,
+                                 self.front_addr, self.front_addr, self.ring_peak, self.tx_peak)
         else:
             fields = b"\xEE"
         return a5(0x3B, bytes([sub]) + fields)
@@ -355,7 +483,8 @@ class FakeScreen:
             magic, width, height, count = struct.unpack_from(">2sHHH", stream)
             assert magic == b"\x55\x42", f"expected UB magic, got {magic!r}"
             assert 2 <= count <= 256, f"invalid stock animation frame count {count}"
-            assert width <= 320 and height <= 320 and width % 2 == 0 and height % 2 == 0, f"bad size {width}x{height}"
+            assert (width <= self.stock_image[0] and height <= self.stock_image[1]
+                    and width % 2 == 0 and height % 2 == 0), f"bad size {width}x{height}"
             delays_off = 8
             lens_off = delays_off + count
             payload_off = lens_off + 4 * count
@@ -391,9 +520,10 @@ class FakeScreen:
         status, img = self._check(bytes(rx.data), rx.stream_type)
         with self._lock:
             self.pending -= 1
-            if status == 0x01 and img is not None:
-                self.shown.append(img)
-                self._present(img.convert("RGB"))
+            if status == 0x01:
+                if img is not None:
+                    self.shown.append(img)
+                    self._present(img.convert("RGB"))
                 self.frames_ok += 1
             else:
                 self.frames_err += 1
@@ -405,12 +535,110 @@ class FakeScreen:
             return self.force_status, None
         if len(stream) > self.max_frame_bytes or len(stream) < 9:
             return 0x03, None
+        if stream_type == 0x5A and stream[:1] == b"U":
+            tag = stream[:2]
+            if tag == b"UC" and self.page_cache:
+                if len(stream) < 17:
+                    return 0x03, None
+                page, resv, jlen = stream[2], stream[3], struct.unpack_from(">I", stream, 4)[0]
+                slot_max = (self.cache_pool_bytes // self.pages) & ~3
+                if resv or page >= self.pages or jlen != len(stream) - 8 or jlen > slot_max:
+                    return 0x03, None
+                try:
+                    img = Image.open(io.BytesIO(stream[8:]))
+                    img.load()
+                except OSError:
+                    return 0x02, None
+                if img.size != PANEL or img.info.get("progressive"):
+                    return 0x02, None
+                self.cache_slots[page] = stream[8:]
+                return 0x01, None
+            if tag == b"UR" and self.region:
+                if len(stream) < 19:
+                    return 0x03, None
+                w, h, x, y, jlen = struct.unpack_from(">HHHHI", stream, 2)
+                if (not w or not h or w % 16 or h % 16 or x % 2 or y % 2
+                        or x + w > PANEL[0] or y + h > PANEL[1]
+                        or w * h * 2 > self.max_region_bytes or jlen != len(stream) - 14):
+                    return 0x03, None
+                if not self.canvas:
+                    return 0x06, None
+                try:
+                    img = Image.open(io.BytesIO(stream[14:]))
+                    img.load()
+                except OSError:
+                    return 0x02, None
+                if img.size != (w, h) or img.info.get("progressive"):
+                    return 0x02, None
+                self.panel.paste(img.convert("RGB"), (x, y))
+                self.dma2d_ops += 1
+                return 0x01, None
+            if tag == b"UM" and self.v5:
+                if len(stream) < 20:
+                    return 0x03, None
+                count, flg = stream[2], stream[3]
+                if not 1 <= count <= 8 or flg:
+                    return 0x03, None
+                if not self.canvas:
+                    return 0x06, None
+                pos = 4
+                parsed: list[tuple[int, int, Image.Image]] = []
+                for _ in range(count):
+                    if pos + 12 > len(stream):
+                        return 0x03, None
+                    x, y, w, h, jlen = struct.unpack_from(">HHHHI", stream, pos)
+                    pos += 12
+                    padded = (jlen + 3) & ~3
+                    if (not w or not h or w % 16 or h % 16 or x % 2 or y % 2
+                            or x + w > PANEL[0] or y + h > PANEL[1]
+                            or w * h * 2 > self.max_region_bytes or not jlen or pos + padded > len(stream)):
+                        return 0x03, None
+                    if any(stream[pos + jlen:pos + padded]):
+                        return 0x03, None
+                    try:
+                        img = Image.open(io.BytesIO(stream[pos:pos + jlen]))
+                        img.load()
+                    except OSError:
+                        return 0x02, None
+                    if img.size != (w, h) or img.info.get("progressive"):
+                        return 0x02, None
+                    parsed.append((x, y, img.convert("RGB")))
+                    pos += padded
+                if pos != len(stream):
+                    return 0x03, None
+                for x, y, patch in parsed:
+                    self.panel.paste(patch, (x, y))
+                    self.dma2d_ops += 1
+                return 0x01, None
+            if tag == b"UF" and self.v5:
+                if len(stream) < 14:
+                    return 0x03, None
+                count = struct.unpack_from(">H", stream, 2)[0]
+                if not 1 <= count <= 128 or len(stream) != 4 + count * 10:
+                    return 0x03, None
+                if not self.canvas:
+                    return 0x06, None
+                fills: list[tuple[int, int, int, int, tuple[int, int, int]]] = []
+                for i in range(count):
+                    x, y, w, h, col = struct.unpack_from(">HHHHH", stream, 4 + i * 10)
+                    if not w or not h or x + w > PANEL[0] or y + h > PANEL[1]:
+                        return 0x03, None
+                    rgb = ((col >> 11) << 3, ((col >> 5) & 0x3F) << 2, (col & 0x1F) << 3)
+                    fills.append((x, y, w, h, rgb))
+                for x, y, w, h, rgb in fills:
+                    self.panel.paste(rgb, (x, y, x + w, y + h))
+                    self.dma2d_ops += 1
+                return 0x01, None
         magic, width, height, count, delay = struct.unpack_from(">2sHHHB", stream)
         if count != 1 or delay != 0 or width > self.image[0] or height > self.image[1] or width % 2 or height % 2:
             return 0x03, None
         if stream_type == 0x5B:
             if magic != b"\x57\x51" or len(stream) != 9 + width * height * 2:
                 return 0x03, None
+            self.canvas = (width, height) == PANEL
+            if self.v5:
+                self.dma2d_ops += 1
+                self._flip_fb()
             return 0x01, _rgb565_image(stream[9:], width, height)
         jpeg_len = struct.unpack_from(">I", stream, 9)[0]
         if magic != b"\x55\x42" or jpeg_len != len(stream) - 13:
@@ -422,6 +650,9 @@ class FakeScreen:
             return 0x02, None
         if img.size != (width, height) or img.info.get("progressive"):
             return 0x02, None
+        self.canvas = (width, height) == PANEL
+        if self.v5:
+            self._flip_fb()
         return 0x01, img
 
     def _present(self, img: Image.Image) -> None:

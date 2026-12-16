@@ -187,8 +187,10 @@ class MediaClock:
     EMPTY = {"title": "", "artist": "", "album": "", "playing": False, "pos": 0.0, "dur": 0.0,
              "app": "", "has_media": False, "artwork": "", "artwork_id": "", "artwork_color": ""}
 
-    def __init__(self, now=time.monotonic, ttl=None, *, covers: ArtworkLoader | None = None):
+    def __init__(self, now=time.monotonic, ttl=None, *, covers: ArtworkLoader | None = None,
+                 artwork_grace_s: float = 0.0):
         self._covers = covers
+        self._artwork_grace_s = max(0.0, float(artwork_grace_s))
         self._original: _artwork.NormalizedArtwork | None = None
         self._now = now
         self._ttl = ttl
@@ -196,15 +198,46 @@ class MediaClock:
         self._data = {}
         self._at = 0.0
         self._rate = 1.0
+        # Brief transition hold: when a player publishes new track metadata before its cover art
+        # (common in macOS Apple Music and streaming SMTC/MediaRemote), hold the previous track
+        # briefly so pages never flash the coverless fallback vinyl before the real artwork arrives.
+        self._pending: dict | None = None
+        self._pending_at = 0.0
+        self._pending_rate = 1.0
+        self._pending_deadline = 0.0
+        self._pending_held_art: _artwork.NormalizedArtwork | None = None
+
+    def _clear_pending(self) -> None:
+        self._pending = None
+        self._pending_at = 0.0
+        self._pending_rate = 1.0
+        self._pending_deadline = 0.0
+        self._pending_held_art = None
+
+    def _promote_pending(self) -> None:
+        assert self._pending is not None
+        self._data = self._pending
+        self._at = self._pending_at
+        self._rate = self._pending_rate
+        self._original = None
+        self._clear_pending()
 
     def _snapshot(self, now):
+        if self._pending is not None:
+            resolved = self._covers.best(None) if self._covers else None
+            if resolved is not None or now >= self._pending_deadline:
+                self._promote_pending()
         if not self._data or (self._ttl is not None and now - self._at >= self._ttl):
             self._data = {}
             self._original = None
             self._rate = 1.0
+            self._clear_pending()
             return self.EMPTY.copy()
         row = self._data.copy()
-        art = self._covers.best(self._original) if self._covers else self._original
+        if self._pending is not None:
+            art = self._pending_held_art or self._original
+        else:
+            art = self._covers.best(self._original) if self._covers else self._original
         row.update(artwork=art.data_url if art else "", artwork_id=art.artwork_id if art else "",
                    artwork_color=art.color if art else "")
         if row["playing"]:
@@ -245,28 +278,69 @@ class MediaClock:
         with self._lock:
             if row is None:
                 self._original = None
+                self._clear_pending()
                 if self._covers:
                     self._covers.select(None, None)
                 self._data = {}
                 self._rate = 1.0
                 return
             now = self._now()
+            if self._pending is not None and now >= self._pending_deadline:
+                self._promote_pending()
+            held_art = (
+                self._pending_held_art
+                if self._pending is not None
+                else (self._covers.best(self._original) if self._covers else self._original)
+            )
             previous = self._snapshot(now)
             data = {k: row.get(k, "") for k in ("title", "artist", "album", "app", "source")}
-            same = all(data[k] == previous.get(k) for k in ("app", "source", "title", "artist", "album"))
+            same_active = bool(self._data) and all(
+                data[k] == self._data.get(k) for k in ("app", "source", "title", "artist", "album")
+            )
+            same_pending = self._pending is not None and all(
+                data[k] == self._pending.get(k) for k in ("app", "source", "title", "artist", "album")
+            )
             dur = row.get("dur", 0) or 0.0
             pos = row.get("pos")
-            resolved_pos = (previous["pos"] if same else 0.0) if pos is None else max(0.0, float(pos))
+            if pos is None:
+                if same_pending and self._pending is not None:
+                    base_pos = self._pending["pos"] + (
+                        max(0.0, now - self._pending_at) * self._pending_rate if self._pending["playing"] else 0.0
+                    )
+                    resolved_pos = base_pos
+                elif same_active:
+                    resolved_pos = previous["pos"]
+                else:
+                    resolved_pos = 0.0
+            else:
+                resolved_pos = max(0.0, float(pos))
             if dur:
                 resolved_pos = min(resolved_pos, dur)
             raw_rate = row.get("rate")
             rate = (float(raw_rate)
                     if type(raw_rate) in (int, float) and 0 < raw_rate <= 16 and math.isfinite(raw_rate)
                     else 1.0)
-            self._original = self._resolve_artwork(row, same)
-            if self._covers:
-                self._covers.select(row, self._original)
             data.update(has_media=True, playing=bool(row.get("playing", False)), dur=dur, pos=resolved_pos)
+            art = self._resolve_artwork(row, same_active)
+            if self._covers:
+                self._covers.select(row, art)
+            resolved_art = self._covers.best(art) if self._covers else art
+            if (self._artwork_grace_s > 0.0 and resolved_art is None
+                    and not same_active and bool(self._data) and held_art is not None):
+                if same_pending:
+                    deadline = self._pending_deadline
+                elif self._pending is not None:
+                    deadline = min(self._pending_deadline + 0.5, now + self._artwork_grace_s)
+                else:
+                    deadline = now + self._artwork_grace_s
+                self._pending = data
+                self._pending_at = now
+                self._pending_rate = rate
+                self._pending_deadline = deadline
+                self._pending_held_art = held_art
+                return
+            self._clear_pending()
+            self._original = art
             self._data, self._at, self._rate = data, now, rate
 
 
@@ -302,11 +376,15 @@ class ExternalMedia(MediaClock):
 
 
 class MediaProvider:
+    # Unified grace period for late-arriving cover art after a track switch (Apple Music, MediaRemote, SMTC).
+    ARTWORK_GRACE_S = 1.5
+
     def __init__(self, interval=1.0, *, external=None, now=time.monotonic,
-                 artwork_sources: Iterable[ArtworkSource] = DEFAULT_ARTWORK_SOURCES):
+                 artwork_sources: Iterable[ArtworkSource] = DEFAULT_ARTWORK_SOURCES,
+                 artwork_grace_s: float = ARTWORK_GRACE_S):
         self.external = external if external is not None else ExternalMedia(now)
         self._covers = ArtworkLoader(artwork_sources)
-        self._native = MediaClock(now, covers=self._covers)
+        self._native = MediaClock(now, covers=self._covers, artwork_grace_s=artwork_grace_s)
         self._state = "idle"
         self._interval = interval
         self._stop = threading.Event()

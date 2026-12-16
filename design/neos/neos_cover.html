@@ -24,9 +24,11 @@ body { background: #101218; }
 .platter .vinyl { inset: 4px; }
 body:not(.has-art) .platter .vinyl::before { content: ""; position: absolute; inset: 51px; border-radius: 50%;
   background: radial-gradient(circle, #343945, #15181e 62%, #41444a 63%, #0d0e12 66%, #0b0c0d 69%, #494b50 70%); }
-/* The artwork spans 68% of the 244px black disc. Keep it centred as it turns. */
-.turntable #artImg { position: absolute; inset: 0; margin: auto; width: 166px; height: 166px;
-  border-radius: 50%; transform: rotate(var(--spin, 0deg)); box-shadow: 0 0 0 4px #09090b; }
+/* Keep the circular mask and its shadow still. Only the label needs repainting. */
+#art-window { display: contents; border-radius: inherit; }
+.turntable.has-art #art-window { display: block; position: absolute; inset: 0; margin: auto;
+  width: 166px; height: 166px; overflow: hidden; border-radius: 50%; box-shadow: 0 0 0 4px #09090b; }
+.turntable.has-art #artImg { border-radius: 0; transform: rotate(var(--spin, 0deg)); will-change: transform; }
 body:not(.has-art) #artImg { display: none; }
 #arm { display: none; position: absolute; left: 367px; top: 59px; transform-origin: 16px 16px;
   filter: drop-shadow(2px 3px 2px #000b); }
@@ -49,11 +51,14 @@ time { position: absolute; top: 314px; font-size: 14px; line-height: 20px; color
 
 /* Side sleeves come from the media_history feed (or local history offline).
    Empty slots stay abstract jacket designs, never guesses at the queue. */
-#wings { display: none; }
+#wings, #art-out { display: none; }
 .flow.has-art #wings { display: block; }
-.flow.has-art #art-frame { left: 138px; top: 44px; width: 204px; height: 204px; border-radius: 5px;
-  transform: perspective(640px) translateX(var(--slide,0px)) rotateY(var(--tilt,0deg));
-  -webkit-box-reflect: below 4px linear-gradient(transparent 87%,#0004); }
+.flow.has-art #art-out.active { display: block; }
+.flow.has-art #art-frame, .flow.has-art #art-out { left: 138px; top: 44px; width: 204px; height: 204px; border-radius: 5px;
+  box-shadow: 0 10px 16px -3px #020308b8, 0 2px 5px #0004;
+  transform: translateX(var(--slide,0px)) perspective(600px) rotateY(var(--tilt,0deg)) scale(var(--scale,1));
+  filter: brightness(var(--dim, 1)); }
+.flow.has-art #art-frame { -webkit-box-reflect: below 3px linear-gradient(transparent 91%,#0004); }
 .wing { position: absolute; width: 170px; height: 170px; top: 61px; left: 12px; border-radius: 4px;
   box-shadow: 0 8px 20px #0009; overflow: hidden;
   transform: perspective(600px) rotateY(-52deg);
@@ -71,14 +76,17 @@ time { position: absolute; top: 314px; font-size: 14px; line-height: 20px; color
 .wing:nth-child(4) { left: 356px; transform: perspective(600px) rotateY(59deg) scale(.85);
   background: repeating-linear-gradient(120deg,#d4b784 0 17px,#573e46 18px 29px); }
 .wing:nth-child(-n+2) { z-index: 1; filter: brightness(.82) saturate(.82); }
-.flow #art-frame { z-index: 2; }
-</style></head><body class="music" data-status="off" data-fps="12" data-quality="84" data-feeds="media_history" data-live-options>
+.flow #art-frame { z-index: var(--z, 3); }
+.flow #art-out { z-index: var(--z, 2); }
+</style></head><body class="music" data-status="off" data-fps="30" data-quality="84" data-feeds="media_history" data-live-options
+  data-watch="../widgets/coastlines.jpg">
 <img id="backdrop" alt="">
 <div class="shade"></div>
 <div id="wings"></div>
+<div class="sleeve" id="art-out" aria-hidden="true"><img id="artOutImg" alt=""></div>
 <div class="sleeve" id="art-frame">
   <div class="platter"><div class="vinyl"></div></div>
-  <img id="artImg" alt="">
+  <div id="art-window"><img id="artImg" alt=""></div>
 </div>
 <svg id="arm" width="32" height="164" viewBox="0 0 32 164">
   <defs>
@@ -110,39 +118,120 @@ time { position: absolute; top: 314px; font-size: 14px; line-height: 20px; color
 const miniSpec = document.getElementById("mini-spec");
 let miniBars;
 const wings = document.getElementById("wings");
-let lastTrackKey = "", offlinePrev = null, offlineRecent = [], flip = 0;
+const artOut = document.getElementById("art-out");
+const artOutImg = document.getElementById("artOutImg");
+const FLIP_MS = 360;
+const STEP_CAP_MS = 64;
+const FLIP_KICK_MS = 64;
+const WING_DX = 143;          // exact center-to-inner-wing distance (240 - 97 = 383 - 240)
+const WING_TILT = 52;         // matches .wing:nth-child(1..2) rotateY(±52deg)
+const WING_SCALE = 170 / 204; // matches .wing 170px / #art-frame 204px
+const REDUCED_MOTION = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+const RING_ORDER = ["l1", "l2", "r2", "r1"];
+
+let lastTrackKey = "", offlinePrev = null, offlineRecent = [];
+let ring = {l1: null, l2: null, r1: null, r2: null};
+let shownEntry = null, flipClock = 0, flipDir = 1, outArt = "", flightWings = null;
+
 function normTrackKey(src) {
   return [src?.app, src?.title, src?.artist, src?.album]
     .map(v => String(v ?? "").trim().toLowerCase())
     .join("|");
 }
-function feedWings(currentKey) {
+function sameEntry(a, b) {
+  if (!a || !b) return false;
+  if (a.key && a.key !== "|||" && b.key && b.key !== "|||" && a.key === b.key) return true;
+  if (a.id && b.id && a.id === b.id) return true;
+  return Boolean(!a.id && !b.id && a.src && b.src && a.src === b.src);
+}
+function currentEntry() {
+  const src = String(DATA.artwork || "").trim();
+  if (!DATA.has_media || !src) return null;
+  return {key: normTrackKey(DATA), id: String(DATA.artwork_id || ""), src};
+}
+function feedEntries(cur) {
   const items = widgetFeed("media_history")?.items;
   if (!Array.isArray(items) || !items.length) return [];
-  const currentArtId = String(DATA.artwork_id || "");
-  const currentArt = String(DATA.artwork || "");
   const out = [];
-  const seenKeys = new Set();
-  const seenIds = new Set();
   for (const item of items) {
     if (!item || typeof item !== "object") continue;
     const src = typeof item.artwork === "string" ? item.artwork.trim() : "";
     if (!src) continue;
-    const itemKey = typeof item.key === "string" && item.key.trim()
+    const key = typeof item.key === "string" && item.key.trim()
       ? item.key.trim().toLowerCase()
       : normTrackKey(item);
-    const itemId = String(item.artwork_id || "");
-    if (currentKey !== "|||" && itemKey === currentKey) continue;
-    if (currentArtId && itemId && itemId === currentArtId) continue;
-    if (!currentArtId && currentArt && src === currentArt) continue;
-    if (itemKey !== "|||" && seenKeys.has(itemKey)) continue;
-    if (itemId && seenIds.has(itemId)) continue;
-    if (itemKey !== "|||") seenKeys.add(itemKey);
-    if (itemId) seenIds.add(itemId);
-    out.push(src);
-    if (out.length >= 4) break;
+    const entry = {key, id: String(item.artwork_id || ""), src};
+    if (cur && sameEntry(entry, cur)) continue;
+    if (out.some(e => sameEntry(e, entry))) continue;
+    out.push(entry);
+    if (out.length >= 8) break;
   }
   return out;
+}
+function clearRing() {
+  ring = {l1: null, l2: null, r1: null, r2: null};
+}
+function ringEmpty() {
+  return !ring.l1 && !ring.l2 && !ring.r1 && !ring.r2;
+}
+function seedRing(entries) {
+  // Top-down clockwise carousel [L2, L1, C, R1, R2] = [prev2, prev1, C, prev4, prev3].
+  ring = {
+    l1: entries[0] || null,
+    l2: entries[1] || null,
+    r2: entries[2] || null,
+    r1: entries[3] || null,
+  };
+}
+function ringSrcs(r = ring) {
+  // DOM order for #wings .wing:nth-child(1..4) is [L1, R1, L2, R2].
+  return [r.l1?.src || "", r.r1?.src || "", r.l2?.src || "", r.r2?.src || ""];
+}
+function syncRing(cur, entries, allowBackfill) {
+  const used = cur ? [cur] : [];
+  for (const slot of RING_ORDER) {
+    const item = ring[slot];
+    if (!item || used.some(u => sameEntry(u, item))) {
+      ring[slot] = null;
+      continue;
+    }
+    const fresh = entries.find(e => sameEntry(e, item));
+    if (fresh) ring[slot] = fresh;
+    used.push(ring[slot]);
+  }
+  if (!allowBackfill) return;
+  for (const slot of RING_ORDER) {
+    if (ring[slot]) continue;
+    const fill = entries.find(e => !used.some(u => sameEntry(u, e)));
+    if (!fill) break;
+    ring[slot] = fill;
+    used.push(fill);
+  }
+}
+function rotateRing(dir, prev, cur, entries) {
+  if (dir < 0) {
+    // Counter-clockwise (previous track): [L2, L1, C, R1, R2] -> [R2, L2, L1, C, R1].
+    ring = {l2: ring.r2, l1: ring.l2, r1: prev, r2: ring.r1};
+  } else {
+    // Clockwise (next track): [L2, L1, C, R1, R2] -> [L1, C, NEW, R2, L2].
+    ring = {l2: ring.l1, l1: prev, r1: ring.r2, r2: ring.l2};
+  }
+  syncRing(cur, entries, true);
+}
+function setSleeve(el, slide, tilt, scale, dim, z) {
+  widgetDOM.style(el, "--slide", Math.round(slide) + "px");
+  widgetDOM.style(el, "--tilt", Math.round(tilt) + "deg");
+  widgetDOM.style(el, "--scale", scale.toFixed(3));
+  widgetDOM.style(el, "--dim", dim.toFixed(3));
+  widgetDOM.style(el, "--z", String(z));
+}
+function resetFlowMotion(center) {
+  flipClock = 0;
+  outArt = "";
+  flightWings = null;
+  artOut.classList.remove("active");
+  widgetDOM.image(artOutImg, "");
+  setSleeve(center, 0, 0, 1, 1, 3);
 }
 function currentStyle() {
   const s = DATA.options.style;
@@ -155,13 +244,13 @@ function showFlow(art) {
   if (!flow || !DATA.has_media) {
     if (wings.childElementCount) wings.replaceChildren();
     lastTrackKey = "";
+    shownEntry = null;
+    clearRing();
     if (!DATA.has_media) {
       offlinePrev = null;
       offlineRecent = [];
     }
-    flip = 0;
-    widgetDOM.style(center, "--slide", "0px");
-    widgetDOM.style(center, "--tilt", "0deg");
+    resetFlowMotion(center);
     return;
   }
   if (!wings.childElementCount) {
@@ -172,38 +261,123 @@ function showFlow(art) {
     }
   }
   const frame = DATA.frame;
-  const trackKey = normTrackKey(DATA);
+  const step = widgetFrameMs(STEP_CAP_MS);
+  const cur = art ? currentEntry() : null;
+  const trackKey = cur ? cur.key : normTrackKey(DATA);
   const trackIdentity = trackKey !== "|||" ? trackKey : String(DATA.artwork_id || "");
   const liveProtocol = Boolean(DATA.feeds && typeof DATA.feeds === "object");
-  if (liveProtocol) {
-    if (art && frame?.active && DATA.artwork_id) {
-      if (lastTrackKey && lastTrackKey !== trackIdentity) {
-        flip = frame.dt_ms > 0 ? 280 : 0;
+  const liveFeed = liveProtocol ? widgetFeed("media_history") : null;
+  const feedHasItems = Boolean(Array.isArray(liveFeed?.items) && liveFeed.items.length);
+  const entries = liveProtocol
+    ? feedEntries(cur)
+    : offlineRecent.filter(item => !cur || !sameEntry(item, cur));
+
+  let switched = false;
+  let switchDir = 1;
+  let prevEntry = null;
+  let prevRing = null;
+
+  if (cur && frame?.active && DATA.artwork_id) {
+    if (lastTrackKey && lastTrackKey !== trackIdentity) {
+      switched = true;
+      switchDir = sameEntry(cur, ring.l1) ? -1 : 1;
+      prevEntry = shownEntry;
+      prevRing = {...ring};
+      if (!liveProtocol && offlinePrev && offlinePrev.key !== trackKey) {
+        offlineRecent.unshift(offlinePrev);
+        offlineRecent = offlineRecent.filter(item => !sameEntry(item, cur)).slice(0, 8);
+      }
+      if (liveProtocol && !feedHasItems) {
+        clearRing();
+      } else if (step && prevEntry) {
+        rotateRing(switchDir, prevEntry, cur, liveProtocol ? entries : offlineRecent);
+      } else {
+        seedRing(liveProtocol ? entries : offlineRecent.filter(item => !sameEntry(item, cur)));
       }
       lastTrackKey = trackIdentity;
+    } else {
+      lastTrackKey = trackIdentity;
+      if (liveProtocol) {
+        if (!feedHasItems) clearRing();
+        else if (ringEmpty()) seedRing(entries);
+        else syncRing(cur, entries, true);
+      } else if (ringEmpty() && entries.length) {
+        seedRing(entries);
+      } else {
+        syncRing(cur, entries, true);
+      }
     }
-    const srcs = feedWings(trackKey);
+    if (!liveProtocol) {
+      offlinePrev = cur;
+      offlineRecent = offlineRecent.filter(item => !sameEntry(item, cur)).slice(0, 8);
+    }
+    shownEntry = cur;
+  } else if (liveProtocol) {
+    if (!feedHasItems) clearRing();
+    else if (ringEmpty()) seedRing(entries);
+    else syncRing(cur, entries, true);
+  } else if (ringEmpty() && entries.length) {
+    seedRing(entries);
+  }
+
+  if (!cur || !step || REDUCED_MOTION) {
+    resetFlowMotion(center);
+    const srcs = ringSrcs();
+    Array.from(wings.children, (el, i) => widgetDOM.image(el.firstChild, srcs[i]));
+    return;
+  }
+
+  if (switched && prevEntry?.src) {
+    flipDir = switchDir;
+    outArt = prevEntry.src;
+    flipClock = Math.max(1, FLIP_MS - FLIP_KICK_MS);
+    // During flight, update outer and launch-side wings immediately on Frame 0 so landing only
+    // swaps the docking wing (L1 or R1) under #art-out — keeping the landing frame regional and fast.
+    const nextRing = ring;
+    flightWings = flipDir > 0
+      ? [prevRing.l1?.src || "", nextRing.r1?.src || "", nextRing.l2?.src || "", nextRing.r2?.src || ""]
+      : [nextRing.l1?.src || "", prevRing.r1?.src || "", nextRing.l2?.src || "", nextRing.r2?.src || ""];
+  } else if (flipClock > 0) {
+    flipClock = Math.max(0, flipClock - step);
+    if (flipClock <= 44) flipClock = 0;
+  }
+
+  if (flipClock > 0 && outArt) {
+    // Classic Cover Flow: outgoing sleeve docks C -> L1/R1 while incoming emerges R1/L1 -> C simultaneously.
+    const p = flipClock / FLIP_MS;
+    const u = 1 - p * p;              // smooth ease-out 0 -> 1
+    const a = u;                      // outgoing progress 0 -> 1
+    const b = 1 - u;                  // incoming remaining 1 -> 0
+    const inFront = u >= 0.45;
+    artOut.classList.add("active");
+    widgetDOM.image(artOutImg, outArt);
+    setSleeve(
+      artOut,
+      -flipDir * WING_DX * a,
+      -flipDir * WING_TILT * Math.min(1, a * 1.25),
+      1 - (1 - WING_SCALE) * Math.min(1, a * 1.15),
+      1 - 0.18 * a,
+      inFront ? 2 : 3,
+    );
+    setSleeve(
+      center,
+      flipDir * WING_DX * b,
+      flipDir * WING_TILT * Math.min(1, b * 1.25),
+      1 - (1 - WING_SCALE) * Math.min(1, b * 1.15),
+      1 - 0.18 * b,
+      inFront ? 3 : 2,
+    );
+    const srcs = flightWings || ringSrcs();
     Array.from(wings.children, (el, i) => widgetDOM.image(el.firstChild, srcs[i]));
   } else {
-    if (art && frame?.active && DATA.artwork_id && offlinePrev?.id !== DATA.artwork_id) {
-      // The same track can receive a sharper cover a few frames later.
-      if (offlinePrev && offlinePrev.trackKey !== trackKey) {
-        offlineRecent.unshift(offlinePrev);
-        flip = frame.dt_ms > 0 ? 280 : 0;
-      }
-      offlinePrev = {trackKey, id: DATA.artwork_id, src: DATA.artwork};
-      offlineRecent = offlineRecent.filter(item => item.id !== offlinePrev.id && item.trackKey !== trackKey).slice(0, 4);
-    }
-    Array.from(wings.children, (el, i) => widgetDOM.image(el.firstChild, offlineRecent[i]?.src));
+    resetFlowMotion(center);
+    const srcs = ringSrcs();
+    Array.from(wings.children, (el, i) => widgetDOM.image(el.firstChild, srcs[i]));
   }
-  if (!art || !frame?.active || !frame.dt_ms) flip = 0;
-  const amount = (flip / 280) ** 3;
-  widgetDOM.style(center, "--slide", Math.round(52 * amount) + "px");
-  widgetDOM.style(center, "--tilt", Math.round(40 * amount) + "deg");
-  if (flip) flip = Math.max(0, flip - frame.dt_ms);
 }
 window.render = () => {
-  const platter = currentStyle() === "platter";
+  const style = currentStyle();
+  const platter = style === "platter";
   const art = music.cover(artImg);
   const playing = DATA.has_media && DATA.playing;
   document.body.classList.toggle("turntable", platter);
@@ -216,7 +390,7 @@ window.render = () => {
   music.line(title, DATA.has_media ? DATA.title : "Nothing playing", 19);
   music.line(artist, DATA.artist, 14);
   music.progress();
-  if (platter) {
+  if (style !== "stage") {
     document.body.removeAttribute("data-audio");
     return;
   }

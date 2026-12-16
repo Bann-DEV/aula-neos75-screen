@@ -58,8 +58,8 @@
           <svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2.2"/><rect x="9.5" y="9.5" width="5" height="5" rx="0.8"/><path d="M9 2.5V6M15 2.5V6M9 18v3.5M15 18v3.5M2.5 9H6M2.5 15H6M18 9h3.5M18 15h3.5"/></svg>
         </span>
         <div class="fw-global-copy">
-          <strong class="fw-global-title" id="fw-banner-title">屏幕固件第 4 版可用</strong>
-          <span class="fw-global-desc" id="fw-banner-desc">修复动态花屏并提升切页流畅度，约 1 分钟原地升级。</span>
+          <strong class="fw-global-title" id="fw-banner-title">屏幕固件有更新</strong>
+          <span class="fw-global-desc" id="fw-banner-desc">双通道 HID 可加快实时画面传输，升级时保留原厂备份。</span>
         </div>
       </div>
       <div class="fw-global-actions">
@@ -138,13 +138,25 @@
               <button class="pill round" data-knob="1" title="顺时针转动屏幕旋钮" aria-label="下一页"><svg viewBox="0 0 24 24"><path d="m10 6 6 6-6 6"/></svg></button>
             </div>
           </div>
+          <div class="screen-brightness hidden" id="screen-brightness" role="group" aria-label="实时屏幕亮度">
+            <label class="bl-label" for="screen-bl-slider" title="实时调节屏幕背光（仅内存生效，不写闪存）">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.5M12 19.5V22M4.93 4.93l1.77 1.77M17.3 17.3l1.77 1.77M2 12h2.5M19.5 12H22M4.93 19.07l1.77-1.77M17.3 6.7l1.77-1.77"/></svg>
+              <span>亮度</span>
+            </label>
+            <input type="range" class="bl-slider" id="screen-bl-slider" min="0" max="100" step="1" value="80" aria-valuetext="80%">
+            <span class="bl-val" id="screen-bl-val">80%</span>
+            <button type="button" class="pill ghost bl-btn" id="screen-bl-off" title="将屏幕背光调至 0%（息屏）或恢复亮屏">息屏</button>
+            <button type="button" class="pill ghost bl-btn hidden" id="screen-bl-reset" title="恢复键盘原厂亮度">原厂</button>
+          </div>
           <div class="screen-actions hidden" id="screen-actions" role="group" aria-label="当前页面控制"></div>
           <form class="screen-options hidden" id="screen-options" autocomplete="off" aria-label="当前页面选项"></form>
-          <details class="screen-details">
+          <details class="screen-details" id="screen-details">
             <summary>运行详情</summary>
             <dl class="facts">
               <dt>屏幕</dt><dd id="f-device">—</dd>
               <dt>帧率</dt><dd id="f-fps">—</dd>
+              <dt class="v5-diag-row hidden">传输</dt><dd class="v5-diag-row hidden" id="f-transport">—</dd>
+              <dt class="v5-diag-row hidden">硬件</dt><dd class="v5-diag-row hidden" id="f-hwdiag">—</dd>
               <dt>键盘</dt><dd id="f-keyboard">—</dd>
             </dl>
             <button class="pill" id="btn-restart">重启显示</button>
@@ -167,7 +179,7 @@
             <div class="library-bar">
               <h3 id="library-title">页面库</h3>
               <input class="field search" type="search" id="library-search" aria-label="搜索页面" placeholder="搜索页面">
-              <button type="button" class="pill ghost" id="btn-agent-prompt" title="复制包含本机路径与接口的提示词，交给 AI 智能体编写页面">复制 AI 提示词</button>
+              <button type="button" class="pill ghost" id="btn-agent-prompt" title="粘贴给本机 AI 工具，告诉它要显示什么或调整哪些设置">复制 AI 提示词</button>
               <button type="button" class="pill" id="btn-import-html">导入 HTML</button>
             </div>
             <div class="filters" id="filters" role="group" aria-label="页面分类">
@@ -601,7 +613,7 @@
     <h1 id="p5-title">持久保存到键盘 Page 5</h1>
     <button type="button" class="pill ghost round" id="p5-x" aria-label="关闭">×</button>
   </div>
-  <p class="dim p5-desc">写入键盘外置闪存（320×320），断连电脑或 2.4G / 蓝牙无线模式下也能在原厂 Page 5 流畅循环播放。支持 GIF / WebP / APNG / MP4 / WebM / MOV / 静图（动图与视频自动封装为 2–256 帧；写入会覆盖原厂 Page 5 现有图片或动图）。</p>
+  <p class="dim p5-desc" id="p5-desc">写入键盘外置闪存（480×360 全屏），断连电脑或 2.4G / 蓝牙无线模式下也能在原厂 Page 5 流畅循环播放。支持 GIF / WebP / APNG / MP4 / WebM / MOV / 静图（自动按当前固件分辨率封装为静图或 2–256 帧动图；写入会覆盖原厂 Page 5）。</p>
   <div class="p5-form">
     <div class="opt">
       <label class="lbl" for="p5-path">媒体文件（动图 / 视频 / 图片）</label>
@@ -611,7 +623,7 @@
       </div>
     </div>
     <div class="p5-crop-wrap hidden" id="p5-crop-wrap">
-      <div class="bezel small p5-bezel"><div class="p5-mirror"><div class="crop-stage" id="p5-crop-stage"></div></div></div>
+      <div class="bezel small p5-bezel wide" id="p5-bezel"><div class="p5-mirror" id="p5-mirror"><div class="crop-stage" id="p5-crop-stage"></div></div></div>
       <div class="crop-bar p5-crop-bar" id="p5-crop-bar">
         <div class="crop-row">
           <span class="crop-lbl">裁剪</span>
@@ -619,14 +631,14 @@
           <span class="crop-val" id="p5-crop-val">1.00×</span>
           <button type="button" class="pill ghost crop-reset" id="p5-crop-reset">重置</button>
         </div>
-        <div class="crop-hint dim" id="p5-crop-hint">320×320 裁剪框：拖动调整位置，滚轮缩放</div>
+        <div class="crop-hint dim" id="p5-crop-hint">480×360：拖动调整位置，滚轮缩放，双击重置</div>
       </div>
     </div>
     <div class="p5-grid">
       <div class="opt">
         <label class="lbl" for="p5-fit">缩放模式</label>
         <select class="field" id="p5-fit">
-          <option value="cover">填满裁切（320×320）</option>
+          <option value="cover" id="p5-fit-cover">填满裁切（480×360）</option>
           <option value="contain">完整显示（黑边留白）</option>
         </select>
       </div>

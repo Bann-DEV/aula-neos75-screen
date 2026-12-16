@@ -35,6 +35,9 @@ for (const platform of ["darwin", "win32"]) {
       probe.child.emit("exit", 0);
       const result = await pending;
       assert.ok(result.supported && result.supports_backup_free_restore && result.dfu_present);
+      assert.equal(result.latest_patch_version, 6);
+      assert.equal(result.latest_flags, 255);
+      assert.equal(result.latest_flags2, 0x43f);
       assert.equal(result.driver_mode, windows ? "winusb" : "native");
       assert.equal(result.zadig_needed, windows);
       assert.equal(Boolean(probe.env.NEOS75_ZADIG), windows);

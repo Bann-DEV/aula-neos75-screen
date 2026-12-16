@@ -555,6 +555,34 @@ def cmd_screen_action(args: argparse.Namespace) -> None:
     _out(args, res, f"已触发当前页面动作：{res.get('action')}" if res.get("dispatched") else f"当前页面未响应动作：{target}")
 
 
+def cmd_screen_backlight(args: argparse.Namespace) -> None:
+    raw = str(args.level).strip().lower()
+    if raw in ("auto", "restore", "reset", "stock"):
+        payload: dict[str, object] = {"percent": None}
+    else:
+        try:
+            pct = int(raw)
+        except ValueError as exc:
+            raise CliError("level must be 0..100 or auto|restore", EXIT_USAGE) from exc
+        if not 0 <= pct <= 100:
+            raise CliError("level must be 0..100 or auto|restore", EXIT_USAGE)
+        payload = {"percent": pct}
+    res = _client().put("/api/screen/backlight", payload)
+    mode = "实时覆盖（仅 RAM，无刷写）" if res.get("override") else "已恢复原厂亮度"
+    _out(args, res, f"屏幕背光：{res.get('percent')}% · {mode}")
+
+
+def cmd_screen_diag(args: argparse.Namespace) -> None:
+    d = _client().get("/api/screen/diag")
+    bl_mode = "实时覆盖" if d.get("backlight_override") else "原厂"
+    lines = [
+        f"直驱双缓冲  {'开启' if d.get('direct_fb') else '关闭'}  LCD={d.get('lcd_l0_addr')}  front={d.get('front_addr')}  flips={d.get('flips')}",
+        f"DMA2D 计数  {d.get('dma2d_ops')}  队列溢出={d.get('overflow_count')}  RX峰值={d.get('ring_peak')}/64  TX峰值={d.get('tx_peak')}/32",
+        f"背光状态    当前 {d.get('backlight_percent')}%（{bl_mode}）  原厂基准 {d.get('stock_backlight_percent')}%",
+    ]
+    _out(args, d, "\n".join(lines))
+
+
 def _parse_state_body(args: argparse.Namespace) -> dict[str, object]:
     data: dict[str, object] = {}
     has_wrapper = has_payload = False
@@ -1168,10 +1196,13 @@ def _parser() -> argparse.ArgumentParser:
     cap_act.add_argument("action", help="action name (e.g. toggle, reset, inc, increment)")
     cap_act.add_argument("--params", help="optional JSON object or @file.json")
 
-    scr_sub = add_group("screen", "screen_cmd", "trigger actions on the active foreground screen page")
+    scr_sub = add_group("screen", "screen_cmd", "control the active screen (actions, v5 live backlight, hardware diag)")
     scr_act = add_sub(scr_sub, "action", cmd_screen_action, "dispatch an action ID or trigger to the active page")
     scr_act.add_argument("target", help="action ID (e.g. toggle, next) or trigger (e.g. screen:primary)")
     scr_act.add_argument("--params", help="optional JSON object or @file.json")
+    scr_bl = add_sub(scr_sub, "backlight", cmd_screen_backlight, "set RAM-only PWM backlight (0..100) or restore stock (auto)")
+    scr_bl.add_argument("level", help="0..100 (PWM percent, zero flash writes) or auto|restore")
+    add_sub(scr_sub, "diag", cmd_screen_diag, "read-only v5 hardware diagnostics (direct FB, DMA2D, flips, ring peaks)")
 
     wst_sub = add_group("state", "state_cmd", "inspect or update persisted page state (state:<ns>)")
     add_sub(wst_sub, "get", cmd_state_get, "read a persisted state namespace").add_argument("namespace", help="namespace slug (e.g. water)")

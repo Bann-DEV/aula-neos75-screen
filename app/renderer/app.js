@@ -31,6 +31,8 @@ const S = { info: null, base: "", token: "", status: null, widgets: [], pages: [
             frameVersion: -1, mirrorSrc: "", logs: [], appSettings: null, updateInfo: null, updateProgress: null, fwProbe: null,
             fwJob: null, fwCustomBackupDir: null, fwBannerDismissedVer: 0, fwBannerKey: "", page5Busy: false, view: null,
             diagKey: "", screenOpt: null, screenActKey: "", screenActTipKey: "", screenActItems: [], screenKbProbed: false, lastDeviceState: "",
+            blLastNonZero: 80, blDragging: false, blTimer: null, blHasQueued: false, blQueued: null, blInflight: false,
+            hwDiag: null, hwDiagTimer: null, hwDiagInflight: false,
             faqQuery: "", faqCat: "all", faqOpenIds: new Set(["zg06"]), faqHighlightId: null,
             /** @type {SystemMediaStatus | null} */
             systemMedia: null,
@@ -42,8 +44,22 @@ const VIDEO_PATH_RE = /\.(mp4|webm|mov|m4v|mkv|avi|ogv)$/i;
 const MEDIA_PATH_RE = /\.(gif|webp|apng|png|mp4|webm|mov|m4v|mkv|avi|ogv|jpg|jpeg|bmp|svg|tif|tiff)$/i;
 const HTML_PATH_RE = /\.html?$/i;
 
-function isMediaWidget(w) {
-  return !!(w && Array.isArray(w.options) && w.options.some(o => o.key === "src" && o.type === "file"));
+// Only pages declaring the standard src/fit/zoom/cx/cy crop editor can preview
+// the raw file locally and offer that source for Page 5. A file option alone
+// says nothing about how the page composes its HTML.
+function mediaEditor(w) {
+  if (!w) return "";
+  if (w.media_editor === undefined) { // catalogs predating the declaration
+    if (w.name === "neos_photo") return "image";
+    if (w.name === "neos_media") return "media";
+  }
+  return w.media_editor === "image" || w.media_editor === "media" ? w.media_editor : "";
+}
+
+function isMediaWidget(w) { return !!mediaEditor(w); }
+
+function pickEditorSource(editor) {
+  return editor === "media" && window.neos.pickMedia ? window.neos.pickMedia() : window.neos.pickImage();
 }
 
 function fileBasename(rawPath) {
@@ -467,6 +483,7 @@ function renderStatus() {
   $("#nav-screen-text").textContent = shownLabel || (stockScreen ? "原厂固件" : (RUNNER[r.state] || [r.state])[0]);
   $("#nav-screen-dot").className = `nav-dot${r.state === "running" ? " on" : (r.state === "error" || (diag && diag.severity === "err")) ? " err" : ""}`;
   $("#nav-mirror").style.opacity = r.state === "running" && r.frames ? (r.visible === false ? ".35" : "1") : "0";
+  if ($("#page5-dialog")?.open) syncPage5Layout();
   renderTitleStatus();
 
   // the mirror
@@ -491,12 +508,196 @@ function renderStatus() {
     S.screenKbProbed = false;
     if (S.view === "screen") ensureScreenBindingData();
   }
+  renderScreenBrightness();
+  renderScreenDetails();
   renderScreenActions();
   renderScreenOptions();
   renderScreenDiag(diag);
   renderFirmwareUpgradeChrome();
   if (S.view === "faq") renderFaqLiveBanner(diag);
   if (S.view === "firmware") renderFirmwareView();
+}
+
+/**
+ * Sync visual fill progress and accessible valuetext for the native live brightness slider.
+ * @param {HTMLInputElement} slider
+ * @param {number} percent
+ * @param {{ override?: boolean }} [opts]
+ */
+function syncBrightnessSlider(slider, percent, opts = {}) {
+  const v = Math.max(0, Math.min(100, Math.round(Number(percent) || 0)));
+  const override = !!opts.override;
+  slider.value = String(v);
+  slider.style.setProperty("--attr-min", slider.min || "0");
+  slider.style.setProperty("--attr-max", slider.max || "100");
+  slider.style.setProperty("--control-value", String(v));
+  const text = v === 0 ? "0%（已息屏）" : (override ? `${v}%` : `${v}%（原厂）`);
+  slider.setAttribute("aria-valuetext", text);
+  const valEl = $("#screen-bl-val");
+  if (valEl) valEl.textContent = `${v}%`;
+  const offBtn = $("#screen-bl-off");
+  if (offBtn) {
+    offBtn.textContent = v === 0 ? "亮屏" : "息屏";
+    offBtn.classList.toggle("active", v === 0);
+  }
+  const resetBtn = $("#screen-bl-reset");
+  if (resetBtn) resetBtn.classList.toggle("hidden", !override);
+}
+
+function renderScreenBrightness() {
+  const bar = $("#screen-brightness");
+  const slider = /** @type {HTMLInputElement | null} */ ($("#screen-bl-slider"));
+  if (!bar || !slider) return;
+  const s = S.status;
+  const r = s && s.runner;
+  const d = s && s.device;
+  const caps = (d && d.capabilities) || {};
+  const supported = !!(r && r.state === "running" && caps.live_backlight);
+  bar.classList.toggle("hidden", !supported);
+  if (!supported) {
+    S.blDragging = false;
+    return;
+  }
+  const onStock = r.visible === false;
+  bar.classList.toggle("stock-paused", onStock);
+  bar.title = onStock ? "切回自定义页（Page 7–14）后可实时调光" : "";
+  const offBtn = /** @type {HTMLButtonElement | null} */ ($("#screen-bl-off"));
+  const resetBtn = /** @type {HTMLButtonElement | null} */ ($("#screen-bl-reset"));
+  slider.disabled = onStock;
+  if (offBtn) offBtn.disabled = onStock;
+  if (resetBtn) resetBtn.disabled = onStock;
+  const bl = d.backlight || {};
+  const pct = typeof bl.percent === "number" ? bl.percent : (typeof bl.stock_percent === "number" ? bl.stock_percent : 80);
+  const override = !!bl.override;
+  if (pct > 0) S.blLastNonZero = pct;
+  if (!S.blDragging) syncBrightnessSlider(slider, pct, { override });
+}
+
+async function flushBacklight(percent) {
+  if (S.blInflight) {
+    S.blHasQueued = true;
+    S.blQueued = percent;
+    return;
+  }
+  S.blInflight = true;
+  try {
+    const body = percent === null ? { restore: true } : { percent };
+    const res = await api("PUT", "/api/screen/backlight", body);
+    if (S.status && S.status.device && res && typeof res.percent === "number") {
+      S.status.device.backlight = {
+        percent: res.percent,
+        override: !!res.override,
+        stock_percent: res.stock_percent ?? S.status.device.backlight?.stock_percent ?? (res.override ? undefined : res.percent),
+      };
+      if (res.percent > 0) S.blLastNonZero = res.percent;
+      if (!S.blDragging) renderScreenBrightness();
+    }
+  } catch (e) {
+    if (!S.blDragging) toast(`调节亮度失败：${errMessage(e)}`, true);
+  } finally {
+    S.blInflight = false;
+    if (S.blHasQueued) {
+      const next = S.blQueued;
+      S.blHasQueued = false;
+      S.blQueued = null;
+      void flushBacklight(next);
+    }
+  }
+}
+
+function scheduleBacklight(percent) {
+  if (S.blTimer) {
+    S.blHasQueued = true;
+    S.blQueued = percent;
+    return;
+  }
+  void flushBacklight(percent);
+  S.blTimer = setTimeout(() => {
+    S.blTimer = null;
+    if (S.blHasQueued && !S.blInflight) {
+      const next = S.blQueued;
+      S.blHasQueued = false;
+      S.blQueued = null;
+      void flushBacklight(next);
+    }
+  }, 55);
+}
+
+function renderScreenDetails() {
+  const s = S.status;
+  const r = s && s.runner;
+  const d = s && s.device;
+  const caps = (d && d.capabilities) || {};
+  const showDiagnostics = !!(r && r.state === "running" && caps.hw_diag);
+  for (const node of $$(".v5-diag-row")) node.classList.toggle("hidden", !showDiagnostics);
+  if (!showDiagnostics) {
+    S.hwDiag = null;
+    syncScreenDiagPolling();
+    return;
+  }
+  const transEl = $("#f-transport");
+  if (transEl) {
+    const tags = [];
+    const version = caps.patch_version ? `V${caps.patch_version} ` : "";
+    if (caps.direct_fb) tags.push(`${version}直驱双缓冲`);
+    else if (caps.patch_version) tags.push(`第 ${caps.patch_version} 版`);
+    if (caps.dual_hid && d.dual_hid) tags.push(d.dual_hid.active ? "双通道 HID" : "单通道 HID");
+    if (caps.batch_region) tags.push("批量局部");
+    if (caps.solid_fill) tags.push("硬件填充");
+    transEl.textContent = tags.join(" · ");
+  }
+  const hwEl = $("#f-hwdiag");
+  if (hwEl) {
+    const dg = S.hwDiag;
+    if (dg) {
+      const slots = caps.rx_ring_slots || 64;
+      hwEl.textContent = `翻转 ${dg.flips ?? 0} · DMA2D ${dg.dma2d_ops ?? 0} · 队列峰值 ${dg.ring_peak ?? 0}/${slots} · 丢包 ${dg.overflow_count ?? 0}`;
+      hwEl.classList.toggle("sim-text", (dg.overflow_count || 0) > 0);
+    } else {
+      hwEl.textContent = "读取中…";
+      hwEl.classList.remove("sim-text");
+    }
+  }
+  syncScreenDiagPolling();
+}
+
+async function fetchScreenDiag() {
+  if (S.hwDiagInflight) return;
+  const det = /** @type {HTMLDetailsElement | null} */ ($("#screen-details"));
+  const s = S.status;
+  if (!det || !det.open || S.view !== "screen" || !s || s.runner.state !== "running" || !s.device?.capabilities?.hw_diag) return;
+  S.hwDiagInflight = true;
+  try {
+    const dg = await api("GET", "/api/screen/diag");
+    S.hwDiag = dg;
+    if (S.status && S.status.device && typeof dg.backlight_percent === "number") {
+      S.status.device.backlight = {
+        percent: dg.backlight_percent,
+        override: !!dg.backlight_override,
+        stock_percent: dg.stock_backlight_percent,
+      };
+      renderScreenBrightness();
+    }
+    renderScreenDetails();
+  } catch {
+    // Non-fatal: diag polling retries while <details> stays open.
+  } finally {
+    S.hwDiagInflight = false;
+  }
+}
+
+function syncScreenDiagPolling() {
+  const det = /** @type {HTMLDetailsElement | null} */ ($("#screen-details"));
+  const s = S.status;
+  const shouldPoll = !!(det && det.open && S.view === "screen" && s && s.runner.state === "running" && s.device?.capabilities?.hw_diag);
+  if (!shouldPoll) {
+    if (S.hwDiagTimer) { clearInterval(S.hwDiagTimer); S.hwDiagTimer = null; }
+    return;
+  }
+  if (!S.hwDiagTimer) {
+    void fetchScreenDiag();
+    S.hwDiagTimer = setInterval(() => { void fetchScreenDiag(); }, 2000);
+  }
 }
 
 function jumpToFirmwareUpgrade() {
@@ -536,7 +737,8 @@ function renderFirmwareUpgradeChrome() {
         : (fwUp.reason === "base" ? "官方新基线可用" : "屏幕固件有更新");
       tbBtn.title = fwUp.reason === "base"
         ? "检测到新版官方屏幕基线固件，点击前往无缝升级"
-        : `当前第 ${fwUp.currentVersion} 版，点击前往升级至第 ${fwUp.latestVersion} 版`;
+        : fwUp.reason === "flags" ? "更新当前版本的屏幕固件"
+          : `当前第 ${fwUp.currentVersion} 版，点击前往升级至第 ${fwUp.latestVersion} 版`;
     } else if (stockScreen) {
       tbTxt.textContent = "启用实时屏幕";
       tbBtn.title = "当前为原厂固件，点击前往启用实时屏幕";
@@ -563,17 +765,17 @@ function renderFirmwareUpgradeChrome() {
   if (banner) {
     banner.classList.toggle("hidden", !showBanner);
     if (showBanner && fwUp) {
-      const key = `${fwUp.currentVersion}|${fwUp.latestVersion}|${fwUp.reason}|${fwUp.targetBuild || ""}`;
+      const key = `${fwUp.currentVersion}|${fwUp.latestVersion}|${fwUp.reason}|${fwUp.currentFlags2}|${fwUp.targetBuild || ""}`;
       if (key !== S.fwBannerKey) {
         S.fwBannerKey = key;
         const title = $("#fw-banner-title"), desc = $("#fw-banner-desc"), cta = $("#fw-banner-cta");
-        if (title) title.textContent = fwUp.reason === "base" ? "官方新基线固件可用" : `屏幕固件第 ${fwUp.latestVersion} 版可用`;
-        if (desc) desc.textContent = fwUp.reason === "version"
-          ? "修复动态花屏并提升切页流畅度，约 1 分钟原地升级。"
-          : (fwUp.reason === "base"
-            ? "将自动同步最新官方屏幕基线并保留全部实时功能，约 1 分钟平滑完成。"
-            : "检测到新版本屏幕固件更新，约 1 分钟即可平滑完成。");
-        if (cta) cta.textContent = "前往升级";
+        if (title) title.textContent = firmwareUpgradeTitle(fwUp);
+        if (desc) desc.textContent = fwUp.reason === "base"
+          ? "同步最新官方屏幕基线，保留实时屏幕功能。"
+          : fwUp.reason === "flags" && ((fwUp.currentFlags2 ?? 0) & 0x400)
+            ? "当前固件与正式版功能不一致，可更新到内置版本。"
+            : "双通道 HID 可加快实时画面传输，升级时保留原厂备份。";
+        if (cta) cta.textContent = fwUp.reason === "flags" ? "前往更新" : "前往升级";
       }
     } else if (!fwUp) {
       S.fwBannerKey = "";
@@ -710,7 +912,7 @@ function renderCycle() {
     const meta = el("div", "meta");
     const sub = el("div", "slot-sub", p.label);
     const name = el("div", "name");
-    if ((p.name === "neos_media" || p.name === "neos_photo") && p.options && p.options.src) {
+    if (isMediaWidget(widget(p.name)) && p.options?.src) {
       renderFilename(name, p.options.src);
     } else {
       name.textContent = p.known ? p.title : `${p.name}（找不到）`;
@@ -814,7 +1016,7 @@ function setOptionValue(options, opt, value) {
   else options[opt.key] = next;
 }
 
-function buildOptionRows({ options, values, idPrefix, inline = false, onChange }) {
+function buildOptionRows({ options, values, idPrefix, editor = "", inline = false, onChange }) {
   const list = Array.isArray(options) ? options : [];
   /** @type {Map<string, { opt: any, sync: (val: any, cfg?: { skipFocused?: boolean }) => void }>} */
   const controls = new Map();
@@ -938,7 +1140,8 @@ function buildOptionRows({ options, values, idPrefix, inline = false, onChange }
       const images = !accepts.length || accepts.some(x => ["jpg", "png", "gif", "webp"].includes(x));
       pick.onclick = async () => {
         let p = null;
-        if (hasVideo && window.neos.pickMedia) p = await window.neos.pickMedia();
+        if (editor && opt.key === "src") p = await pickEditorSource(editor);
+        else if (hasVideo && window.neos.pickMedia) p = await window.neos.pickMedia();
         else if (images) p = await window.neos.pickImage();
         else p = await window.neos.pickFile(accepts);
         if (p) {
@@ -1047,7 +1250,8 @@ function renderScreenOptions() {
     }
     return;
   }
-  const key = JSON.stringify([idx, page.name, options]);
+  const editor = mediaEditor(w);
+  const key = JSON.stringify([idx, page.name, options, editor]);
   host.classList.remove("hidden");
   if (S.screenOpt && S.screenOpt.key === key) {
     if (!S.screenOpt.sending && !S.screenOpt.dirty && !S.screenOpt.timer) {
@@ -1070,6 +1274,7 @@ function renderScreenOptions() {
   };
   const { rows, controls } = buildOptionRows({
     options,
+    editor,
     values: draft.options,
     idPrefix: "screen-opt-",
     inline: true,
@@ -1298,10 +1503,10 @@ function dropTarget(node, index) {
 }
 
 async function pickFileAndOpenDrawer(w, insertPosition = null) {
-  const name = w ? w.name : "neos_media";
-  const picked = name === "neos_photo"
-    ? await window.neos.pickImage()
-    : (window.neos.pickMedia ? await window.neos.pickMedia() : await window.neos.pickImage());
+  const name = w.name;
+  const editor = mediaEditor(w);
+  if (!editor) return openDrawer({ mode: "add", name, insertPosition });
+  const picked = await pickEditorSource(editor);
   if (!picked) return;
   openDrawer({ mode: "add", name, initialOptions: { src: picked }, insertPosition });
 }
@@ -1354,7 +1559,8 @@ function setLibraryFilter(filter) {
 function buildLibraryCard(w, used, full) {
   const card = el("div", "card");
   card.dataset.name = w.name;
-  const mediaCard = isMediaWidget(w);
+  const editor = mediaEditor(w);
+  const mediaCard = !!editor;
   card.draggable = true;
   const preview = el("button", "card-preview");
   preview.type = "button";
@@ -1373,7 +1579,7 @@ function buildLibraryCard(w, used, full) {
   add.setAttribute("aria-label", mediaCard ? "选择媒体文件" : `添加 ${w.title}`);
   add.disabled = !mediaCard && full;
   add.title = mediaCard
-    ? "选择本地图片、动图或视频，添加到旋钮或存入离线 Page 5"
+    ? `选择本地${editor === "image" ? "图片" : "图片、动图或视频"}，添加到旋钮或存入离线 Page 5`
     : (full ? "旋钮循环已满（8 个）" : "添加到旋钮循环末尾");
   add.onclick = e => {
     e.stopPropagation();
@@ -1551,7 +1757,7 @@ function openDrawer(spec) {
     label = labelOf(pos);
   }
   const w = widget(name) || { name, title: name, description: "", options: [], path: "", fps: 1, group: "extra" };
-  const isMedia = name === "neos_media" || name === "neos_photo";
+  const isMedia = isMediaWidget(w);
   S.drawer = { ...spec, name, options: { ...options }, label, widget: w };
   $("#d-label").textContent = spec.mode === "edit" ? label : `将成为 ${label}`;
   $("#d-title").textContent = w.title;
@@ -1688,7 +1894,8 @@ function createCropController(cfg) {
     if (!cover) {
       cfg.hintEl.textContent = "完整显示不裁切，拖动缩放滑块可切换裁切";
     } else if (cfg.mode === "page5") {
-      cfg.hintEl.textContent = "320×320 裁剪框：拖动调整位置，滚轮缩放，双击重置";
+      const sz = page5Size();
+      cfg.hintEl.textContent = `${sz.width}×${sz.height}：拖动调整位置，滚轮缩放，双击重置`;
     } else {
       cfg.hintEl.textContent = "拖动画面调整位置，滚轮缩放，双击重置";
     }
@@ -1899,6 +2106,44 @@ let drawerCrop = null;
 let page5Crop = null;
 const p5CropState = { zoom: 1, cx: 0.5, cy: 0.5, src: "" };
 
+/**
+ * Determine the connected screen's stock Page 5 target resolution.
+ * Prefers the live `A5 41 14` hardware query (`device.page5`), falling back to build string
+ * (Sep 6 2026 = 320×320 square; Nov 11 2026+ = 480×360 full screen).
+ * @returns {{ width: number, height: number, detected: boolean }}
+ */
+function page5Size() {
+  const dev = S.status && S.status.device;
+  const p5 = dev && dev.page5;
+  if (p5 && Number(p5.width) > 0 && Number(p5.height) > 0) {
+    return { width: Math.round(Number(p5.width)), height: Math.round(Number(p5.height)), detected: true };
+  }
+  const build = String((dev && dev.build) || "");
+  if (/Sep\s+6\s+2026/i.test(build)) return { width: 320, height: 320, detected: true };
+  if (/Nov\s+11\s+2026/i.test(build)) return { width: 480, height: 360, detected: true };
+  return { width: 480, height: 360, detected: false };
+}
+
+function syncPage5Layout() {
+  const { width, height } = page5Size();
+  const full = width === 480 && height === 360;
+  const label = full ? `${width}×${height} 全屏` : `${width}×${height}`;
+  const bezel = $("#p5-bezel");
+  const mirror = $("#p5-mirror");
+  if (bezel) bezel.classList.toggle("wide", width > height);
+  if (mirror) mirror.style.aspectRatio = `${width} / ${height}`;
+  const desc = $("#p5-desc");
+  if (desc) {
+    desc.textContent = `写入键盘外置闪存（${label}），断连电脑或 2.4G / 蓝牙无线模式下也能在原厂 Page 5 流畅循环播放。支持 GIF / WebP / APNG / MP4 / WebM / MOV / 静图（自动封装为静图或 2–256 帧动图；写入会覆盖原厂 Page 5）。`;
+  }
+  const coverOpt = $("#p5-fit-cover");
+  if (coverOpt) coverOpt.textContent = `填满裁切（${width}×${height}）`;
+  const hint = $("#p5-crop-hint");
+  if (hint && ($("#p5-fit")?.value || "cover") !== "contain") {
+    hint.textContent = `${width}×${height}：拖动调整位置，滚轮缩放，双击重置`;
+  }
+}
+
 function ensureDrawerCrop() {
   if (drawerCrop) return drawerCrop;
   drawerCrop = createCropController({
@@ -2032,6 +2277,7 @@ function renderOptions() {
   syncDrawerVariants();
   const { rows } = buildOptionRows({
     options: d.widget.options,
+    editor: mediaEditor(d.widget),
     values: d.options,
     idPrefix: "option-",
     inline: false,
@@ -2065,10 +2311,10 @@ function updateDrawerPreview(now = false) {
   if (!d) return;
   const entry = currentEntry();
   $("#d-entry").textContent = entry;
-  const isMedia = d.name === "neos_media" || d.name === "neos_photo";
+  const editor = mediaEditor(d.widget);
   const src = String(d.options.src || "").trim();
   const stageEl = $("#d-crop-stage"), barEl = $("#d-crop-bar");
-  if (isMedia && src && localMediaUrl(src)) {
+  if (editor && localMediaUrl(src) && (editor === "media" || !VIDEO_PATH_RE.test(src))) {
     clearTimeout(drawerPreviewTimer);
     const ok = ensureDrawerCrop().sync({
       src,
@@ -2096,10 +2342,14 @@ function updateDrawerPreview(now = false) {
 
 async function drawerPrimary() {
   const d = S.drawer;
-  if (isMediaWidget(d.widget) && !(d.options.src || "").trim()) {
-    toast("请先选择图片、动图或视频文件", true);
-    const pickBtn = $("#d-options .file-row button");
-    if (pickBtn) pickBtn.click();
+  const editor = mediaEditor(d.widget);
+  if (editor && !String(d.options.src || "").trim()) {
+    const picked = await pickEditorSource(editor);
+    if (picked && S.drawer === d) {
+      d.options.src = picked;
+      renderOptions();
+      updateDrawerPreview(true);
+    }
     return;
   }
   const entry = currentEntry();
@@ -2188,6 +2438,7 @@ function openPage5Dialog(preset = {}) {
   const st = $("#p5-status");
   st.textContent = "";
   st.className = "p5-status dim hidden";
+  syncPage5Layout();
   syncPage5VideoRow();
   setPage5Busy(false);
   syncPage5Crop(false);
@@ -3425,6 +3676,12 @@ async function refreshFirmwareStatus() {
   renderStatus();
 }
 
+function firmwareUpgradeTitle(upgrade) {
+  if (upgrade.reason === "base") return "官方新基线固件可用";
+  if (upgrade.reason === "flags") return "屏幕固件有更新";
+  return `屏幕固件第 ${upgrade.latestVersion} 版可用`;
+}
+
 function renderFirmwareView() {
   const probe = S.fwProbe;
   const st = S.status || {};
@@ -3447,14 +3704,11 @@ function renderFirmwareView() {
   const fwUp = typeof getFirmwareUpgradeInfo === "function"
     ? getFirmwareUpgradeInfo(st, probe, S.info)
     : null;
-  const latestPatchVer = Number((probe && probe.latest_patch_version) || (S.info && S.info.latestFirmwarePatchVersion) || 4);
-  const latestFlags = Number((probe && probe.latest_flags) || (S.info && S.info.latestFirmwareFlags) || 127);
-  const hasFlags = typeof caps.flags === "number";
-  const hasPatchVer = typeof caps.patch_version === "number" && caps.patch_version > 0;
+  const latestPatchVer = firmwareTarget(probe, S.info).latestVersion;
+  const hasPatchVer = Number.isInteger(caps.patch_version) && caps.patch_version > 0;
   const curPatchVer = hasPatchVer ? caps.patch_version : 0;
-  const isPatchedLatest = !sim && !fwUp && dev.state === "connected" && dev.realtime === true
-    && hasPatchVer && curPatchVer >= latestPatchVer
-    && (!hasFlags || (caps.flags & latestFlags) === latestFlags);
+  const patched = !sim && dev.state === "connected" && dev.realtime === true && hasPatchVer;
+  const isPatchedLatest = patched && !fwUp && curPatchVer === latestPatchVer;
   const isPatchUpgradeable = !!fwUp;
   const isStock = !sim && isStockScreenStatus(st);
   const inDfu = !sim && !!(probe && probe.dfu_present);
@@ -3505,24 +3759,31 @@ function renderFirmwareView() {
     emblemSvg = FW_EMBLEM_SVG.upgrade;
     ctaText = `安装第 ${latestPatchVer} 版`;
     showCta = true;
+  } else if (patched && curPatchVer > latestPatchVer) {
+    titleText = "已安装较新版本";
+    descText = `当前固件版本高于应用内置的第 ${latestPatchVer} 版，无需降级。`;
+    pillText = `第 ${curPatchVer} 版`;
+    pillCls = "ok";
+    emblemCls = "ok";
+    emblemSvg = FW_EMBLEM_SVG.ok;
   } else if (isPatchedLatest) {
     titleText = "已是最新版本";
-    descText = "实时屏幕固件运行正常，无需操作。";
+    descText = caps.dual_hid ? "固件已支持双通道 HID，无需再次刷写。" : "实时屏幕固件已更新，无需操作。";
     pillText = `第 ${curPatchVer} 版`;
     pillCls = "ok";
     emblemCls = "ok";
     emblemSvg = FW_EMBLEM_SVG.ok;
   } else if (isPatchUpgradeable) {
-    const isBaseUpgrade = fwUp && fwUp.reason === "base";
-    titleText = isBaseUpgrade ? "官方新基线固件可用" : `屏幕固件第 ${latestPatchVer} 版可用`;
+    const isBaseUpgrade = fwUp.reason === "base";
+    titleText = firmwareUpgradeTitle(fwUp);
     descText = isBaseUpgrade
       ? "将自动同步最新官方基线并安装实时补丁，原厂备份完整保留，更新期间请勿拔线。"
       : `约 1 分钟原地完成升级，自动保留原厂备份，更新期间请勿拔线。`;
-    pillText = isBaseUpgrade ? `第 ${curPatchVer} 版 · 可升级基线` : `当前第 ${curPatchVer || 3} 版`;
+    pillText = isBaseUpgrade ? `第 ${curPatchVer} 版 · 可升级基线` : `当前第 ${curPatchVer} 版`;
     pillCls = "accent";
     emblemCls = "accent";
     emblemSvg = FW_EMBLEM_SVG.upgrade;
-    ctaText = "立即升级";
+    ctaText = fwUp.reason === "flags" ? "立即更新" : "立即升级";
     showCta = true;
     notes = isBaseUpgrade
       ? [
@@ -3530,9 +3791,8 @@ function renderFirmwareView() {
         "自动保留你原有的原厂固件备份，随时可无损恢复",
       ]
       : [
-        "优化动态画面传输稳定性，消除画面抖动与花屏并在解码异常时自动恢复",
-        "加快页面缓存写入速度，旋钮切页响应更流畅",
-        "自动保留原厂固件备份，随时可无损恢复出厂状态",
+        "实时画面默认使用双通道 HID，加快图片和动画传输",
+        "电脑不支持双通道时，仍可用原有通道显示",
       ];
   } else if (isStock) {
     titleText = "启用实时屏幕";
@@ -3546,6 +3806,7 @@ function renderFirmwareView() {
     notesHeading = "启用后即可使用";
     notes = [
       "在旋钮循环中新增 Page 7–14，支持实时音乐播放器、磁带、仪表盘与图片视频",
+      "支持双通道 HID，加快实时画面传输",
       "自动完整备份原厂固件，随时可一键无损恢复出厂",
     ];
   } else if (dev.state === "connected") {
@@ -3583,7 +3844,7 @@ function renderFirmwareView() {
 
   btnPatch.textContent = ctaText || "立即升级";
   btnPatch.classList.toggle("hidden", !showCta || running);
-  btnPatch.disabled = !supported || sim || running;
+  btnPatch.disabled = !showCta || !supported || sim || running;
 
   btnCancel.classList.toggle("hidden", !running || !!(job && job.prompt));
   btnCancel.disabled = !!(job && job.writing && !job.prompt);
@@ -3601,7 +3862,7 @@ function renderFirmwareView() {
   if (btnRestore) btnRestore.disabled = !supported || sim || running || (!canBackupFreeRestore && validBackups.length === 0);
   if (reinstallRow && btnReinstall) {
     reinstallRow.classList.toggle("hidden", !isPatchedLatest);
-    btnReinstall.disabled = !supported || sim || running;
+    btnReinstall.disabled = !isPatchedLatest || !supported || sim || running;
   }
 
   const showRestorePicker = supported && !sim && (validBackups.length > 0 || !!S.fwCustomBackupDir || canBackupFreeRestore);
@@ -3822,11 +4083,18 @@ function renderFirmwareView() {
     envFacts.replaceChildren();
     const addE = (k, v) => envFacts.append(el("dt", null, k), el("dd", null, v));
     if (dev.build) addE("当前构建", dev.build);
-    if (hasPatchVer) addE("实时补丁", `第 ${curPatchVer} 版 · 协议 ${caps.proto_version ?? 2}`);
+    if (hasPatchVer) {
+      const feats = [];
+      if (caps.dual_hid) feats.push("双通道 HID");
+      if (caps.direct_fb) feats.push("直驱双缓冲");
+      if (caps.live_backlight) feats.push("实时调光");
+      if (caps.button_events) feats.push("按键直通");
+      addE("实时补丁", `第 ${curPatchVer} 版 · 协议 ${caps.proto_version ?? 2}${feats.length ? ` · ${feats.join(" / ")}` : ""}`);
+    }
     addE("更新引擎", probe && probe.prebuilt_ready
       ? "内置离线引擎（免下载编译工具链）"
       : (probe && probe.toolchain_ready ? "本地 Arm GNU 工具链已就绪" : "按需准备工具链"));
-    addE("USB 驱动", probe && probe.platform === "darwin"
+    addE("刷写驱动", probe && probe.platform === "darwin"
       ? "macOS 原生免驱"
       : (probe && probe.zadig_bundled ? "内置离线 Zadig 2.9" : "需安装 WinUSB（Zadig）"));
     addE("备份目录", (probe && probe.default_backup_dir) || "~/Tools/aula_neos75_backup");
@@ -4100,7 +4368,8 @@ function showView(name) {
   if (name !== "screen") closeDrawer();
   if (KB_VIEWS[name]) showKbView(name);
   else stopRecording();
-  if (name === "screen") { ensureScreenBindingData(); renderScreenActions(); }
+  if (name === "screen") { ensureScreenBindingData(); renderScreenActions(); renderScreenBrightness(); syncScreenDiagPolling(); }
+  else { syncScreenDiagPolling(); }
   if (name === "firmware") refreshFirmwareStatus().catch(e => toast(e.message, true));
   if (name === "settings") openSettings().catch(e => toast(e.message, true));
   if (name === "faq") renderFaqView();
@@ -4161,6 +4430,39 @@ function connectEvents() {
         f.timer = setTimeout(() => (f.style.opacity = 0), 900);
         break;
       }
+      case "button": {
+        const f = $("#knob-flash");
+        if (f) {
+          const actLabel = e.action === "hold" ? "长按" : "短按";
+          f.textContent = `按键 · ${actLabel}`;
+          f.style.opacity = 1;
+          clearTimeout(f.timer);
+          f.timer = setTimeout(() => (f.style.opacity = 0), 900);
+        }
+        break;
+      }
+      case "backlight":
+        if (s && s.device && typeof e.percent === "number") {
+          s.device.backlight = {
+            percent: e.percent,
+            override: !!e.override,
+            stock_percent: e.stock_percent ?? s.device.backlight?.stock_percent ?? (e.override ? undefined : e.percent),
+          };
+          if (e.percent > 0) S.blLastNonZero = e.percent;
+          renderScreenBrightness();
+        }
+        break;
+      case "screen_action": {
+        if (e.action) {
+          const hit = S.screenActItems.find(it => it.action && it.action.id === e.action);
+          if (hit && hit.btn) {
+            hit.btn.classList.add("action-pulse");
+            clearTimeout(hit.btn._pulseTimer);
+            hit.btn._pulseTimer = setTimeout(() => hit.btn.classList.remove("action-pulse"), 450);
+          }
+        }
+        break;
+      }
       case "knob_action":
         kbFlashGesture(e);
         break;
@@ -4187,8 +4489,12 @@ function connectEvents() {
 async function loadWidgets() {
   S.widgets = await api("GET", "/api/widgets");
   renderLibrary();
-  renderScreenActions();
-  renderScreenOptions();
+  // Status can arrive first. Reuse existing thumbnails but refresh names and editors from the catalog.
+  if (S.pages.length) renderCycle();
+  else {
+    renderScreenActions();
+    renderScreenOptions();
+  }
 }
 
 // --- wiring ----------------------------------------------------------------------------------------------
@@ -4198,6 +4504,51 @@ function wire() {
     act(() => api("POST", `/api/runner/${active ? "stop" : "start"}`), active ? "已停止，设备已释放" : null).then(reloadStatus);
   };
   $("#btn-restart").onclick = () => act(() => api("POST", "/api/runner/restart")).then(reloadStatus);
+  const blSlider = /** @type {HTMLInputElement | null} */ ($("#screen-bl-slider"));
+  if (blSlider) {
+    const finishDrag = () => {
+      if (!S.blDragging) return;
+      S.blDragging = false;
+      const v = Math.max(0, Math.min(100, Math.round(Number(blSlider.value) || 0)));
+      if (v > 0) S.blLastNonZero = v;
+      if (S.blTimer) { clearTimeout(S.blTimer); S.blTimer = null; }
+      S.blHasQueued = false;
+      S.blQueued = null;
+      void flushBacklight(v);
+    };
+    blSlider.addEventListener("pointerdown", () => { S.blDragging = true; });
+    blSlider.addEventListener("input", () => {
+      S.blDragging = true;
+      const v = Math.max(0, Math.min(100, Math.round(Number(blSlider.value) || 0)));
+      if (v > 0) S.blLastNonZero = v;
+      syncBrightnessSlider(blSlider, v, { override: true });
+      scheduleBacklight(v);
+    });
+    blSlider.addEventListener("change", finishDrag);
+    blSlider.addEventListener("pointerup", finishDrag);
+  }
+  const blOff = $("#screen-bl-off");
+  if (blOff) {
+    blOff.onclick = () => {
+      const cur = Number(blSlider ? blSlider.value : 80);
+      const next = cur === 0 ? Math.max(10, S.blLastNonZero || 80) : 0;
+      if (blSlider) syncBrightnessSlider(blSlider, next, { override: true });
+      void flushBacklight(next);
+    };
+  }
+  const blReset = $("#screen-bl-reset");
+  if (blReset) {
+    blReset.onclick = () => {
+      if (S.blTimer) { clearTimeout(S.blTimer); S.blTimer = null; }
+      S.blHasQueued = false;
+      S.blQueued = null;
+      void flushBacklight(null);
+    };
+  }
+  const screenDetails = /** @type {HTMLDetailsElement | null} */ ($("#screen-details"));
+  if (screenDetails) {
+    screenDetails.addEventListener("toggle", () => { syncScreenDiagPolling(); });
+  }
   $("#btn-agent-prompt").onclick = () => act(() => window.neos.copyAgentPrompt(), "已复制提示词，粘贴给智能体即可");
   for (const b of $$("[data-knob]")) b.onclick = () => act(() => api("POST", "/api/knob", { direction: Number(b.dataset.knob) }));
   $("#btn-browse").onclick = () => {
@@ -4217,7 +4568,8 @@ function wire() {
   $("#d-primary").onclick = drawerPrimary;
   $("#d-save-page5").onclick = () => {
     const d = S.drawer;
-    const opts = (d && d.options) || {};
+    if (!d || !isMediaWidget(d.widget)) return;
+    const opts = d.options;
     openPage5Dialog({
       path: opts.src || "",
       fit: opts.fit,
@@ -4466,6 +4818,7 @@ window.__shots = {
   knob: direction => api("POST", "/api/knob", { direction }),
   openOptions: () => { showView("screen"); const i = S.pages.findIndex(p => p.name === "neos_photo"); openDrawer({ mode: "edit", index: i < 0 ? 0 : i }); },
   openLibraryItem: name => { showView("screen"); openDrawer({ mode: "add", name }); },
+  openPage5: preset => { showView("screen"); openPage5Dialog(preset || {}); },
   view: name => showView(name),
   keyboardReady: async (timeout = 30000) => {
     const end = Date.now() + timeout;
@@ -4489,7 +4842,14 @@ window.__shots = {
   openSettings: () => showView("settings"),
   selectSettings: group => selectSettings(group),
   setTheme: theme => applyTheme(theme, { persist: false }),
-  closeAll: () => { closeDrawer(); KB.target = KB.tdTarget = KB.macroPick = null; KB.layer = 0; KB.bindingQuery = ""; },
+  closeAll: () => {
+    closeDrawer();
+    const dlg = /** @type {HTMLDialogElement | null} */ ($("#page5-dialog"));
+    if (dlg && dlg.open) dlg.close("cancel");
+    KB.target = KB.tdTarget = KB.macroPick = null;
+    KB.layer = 0;
+    KB.bindingQuery = "";
+  },
   scrollLibrary: () => { showView("screen"); $("#library-section").scrollIntoView(); },
 };
 

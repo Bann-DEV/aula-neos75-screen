@@ -105,11 +105,26 @@ class ElectronBridgeBrowser:
         self._pages: set[ElectronBridgePage] = set()
         self._lock = threading.Lock()
         self._closed = False
+        # Keep one idle socket for the two requests per live frame. Page events use
+        # an independent stream and concurrent callers never share an in-flight request.
+        self._idle_lock = threading.Lock()
+        self._idle: http.client.HTTPConnection | None = None
+        self._idle_until = 0.0
 
     def _open(self, method: str, path: str, body: dict | None,
-              timeout: float) -> tuple[http.client.HTTPConnection, http.client.HTTPResponse]:
-        conn = http.client.HTTPConnection("127.0.0.1", self._port, timeout=timeout)
+              timeout: float, *, reuse: bool = False) -> tuple[http.client.HTTPConnection, http.client.HTTPResponse]:
+        conn = None
+        if reuse:
+            with self._idle_lock:
+                conn, self._idle = self._idle, None
+                if conn is not None and time.monotonic() >= self._idle_until:
+                    conn.close()
+                    conn = None
+        if conn is None:
+            conn = http.client.HTTPConnection("127.0.0.1", self._port, timeout=timeout)
         try:
+            if conn.sock is not None:
+                conn.sock.settimeout(timeout)
             conn.request(method, path, json.dumps(body) if body is not None else None, self._headers)
             res = conn.getresponse()
             if res.status != 200:
@@ -122,13 +137,25 @@ class ElectronBridgeBrowser:
 
     def request(self, method: str, path: str, body: dict | None = None, timeout: float = 30,
                 *, binary: bool = False) -> Any:
+        reuse = path.endswith(("/evaluate", "/screenshot?format=bgra"))
+        conn = None
         try:
-            conn, res = self._open(method, path, body, timeout)
-            with contextlib.closing(conn), res:
+            conn, res = self._open(method, path, body, timeout, reuse=reuse)
+            with res:
                 data = res.read()
-                return data if binary else json.loads(data)
+                result = data if binary else json.loads(data)
+            if reuse and not res.will_close and conn.sock is not None:
+                with self._idle_lock:
+                    if not self._closed and self._idle is None:
+                        self._idle, conn = conn, None
+                        self._idle_until = time.monotonic() + 1.0
+            return result
         except (OSError, http.client.HTTPException, ValueError) as exc:
+            # A failed evaluation may already have consumed page input. Never replay it.
             raise cdp.CDPError(f"render bridge {path}: {exc}") from exc
+        finally:
+            if conn is not None:
+                conn.close()
 
     def new_page(self, width: int = 480, height: int = 360, scale: float = 1, **_: object) -> ElectronBridgePage:
         with self._lock:
@@ -143,6 +170,10 @@ class ElectronBridgeBrowser:
         with self._lock:
             self._closed = True
             pages = list(self._pages)
+        with self._idle_lock:
+            if self._idle is not None:
+                self._idle.close()
+                self._idle = None
         for page in pages:
             page.close()
 
@@ -232,6 +263,36 @@ class ElectronBridgePage:
 
 
 Browser = cdp.Browser | ElectronBridgeBrowser
+
+
+def open_widget(page: cdp.Page | ElectronBridgePage, url: str, *, timeout: float = 5) -> None:
+    """Wait once for optional asynchronous setup, never on each live frame."""
+    page.goto(url, timeout=timeout, allow_pending=True)
+    page.evaluate("""async () => {
+        const ready = window.neos75Ready;
+        if (!ready || typeof ready.then !== 'function') return;
+        let timer;
+        try {
+            await Promise.race([ready, new Promise(r => { timer = setTimeout(r, 3000); })]);
+        } catch (error) {
+            console.warn('neos75Ready:', error);
+        } finally { clearTimeout(timer); }
+    }""")
+
+
+def wait_for_paint(page: cdp.Page | ElectronBridgePage, timeout: float = 0.6) -> None:
+    """Settle a still capture after data injection. Broken images and throttled tabs cannot block it."""
+    page.evaluate("""async ms => {
+        const paint = async () => {
+            const images = Array.from(document.images).filter(img => img.currentSrc || img.src);
+            await Promise.allSettled(images.map(img => img.decode()));
+            await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        };
+        let timer;
+        try {
+            await Promise.race([paint(), new Promise(r => { timer = setTimeout(r, ms); })]);
+        } finally { clearTimeout(timer); }
+    }""", round(timeout * 1000))
 
 
 def launch(args: Sequence[str] = (), *, executable: str | os.PathLike | None = None, timeout: float = 30,

@@ -447,10 +447,12 @@ def test_toolchain_resolution(tmp_path, monkeypatch, platform, extension):
 def synthetic_prebuilt(directory):
     for target in make_patch.TARGETS:
         size = target.known_patch_images[0][0] - (target.code_addr - make_patch.BASE)
-        code = bytes.fromhex('00bf') * (size // 2)
-        names = ['rt_init', *(h[3] for h in target.hooks), *(c[3] for c in target.calls)]
+        code = (bytes.fromhex('00bf') * ((size + 1) // 2))[:size]
+        names = ['rt_init', 'rt_ep0_setup', 'rt_ep0_out', *(h[3] for h in target.hooks),
+                 *(c[3] for c in target.calls)]
         symbols = {name: target.code_addr + 2 * i for i, name in enumerate(names)}
         manifest = dict(format=1, variant='release', target=target.name, build_string=target.build_string,
+                        proto_version=2, patch_version=make_patch.PATCH_VERSION,
                         input_sha256=target.sha256, approved_release_sha256=target.approved_release_sha256,
                         code_addr=hex(target.code_addr), code_bytes=len(code), code_sha256=make_patch.digest(code),
                         symbols={name: hex(addr) for name, addr in symbols.items()},
@@ -502,6 +504,8 @@ def test_prebuilt_cli_strict_all_targets(tmp_path, monkeypatch, fault):
     build_app.main()
     assert helper.is_file()
     assert make_patch.prebuilt_ready(res / 'flasher/prebuilt')
+    assert (res / 'flasher/firmware/dual_hid.h').is_file()
+    assert (res / 'flasher/firmware/hid_feature.h').is_file()
     assert (res / 'flasher/tools/dfu_ops.py').is_file()
     assert not list(res.rglob('*zadig*'))
 
@@ -692,7 +696,8 @@ def test_standalone_verifies_service(tmp_path, monkeypatch, capsys, mode, runner
         assert calls == ['/api/health', '/api/status']
 
 
-@pytest.mark.parametrize('damage', ['short', 'noop', 'changed-symbol', 'missing-symbol', 'odd', 'out-of-range'])
+@pytest.mark.parametrize('damage', ['short', 'noop', 'changed-symbol', 'missing-symbol', 'odd', 'out-of-range',
+                                    'previous-version', 'missing-ep0', 'wrong-ep0'])
 def test_build_rejects_invalid_prebuilt(tmp_path, damage):
     synthetic_prebuilt(tmp_path)
     folder = tmp_path / make_patch.TARGETS[0].name
@@ -706,6 +711,13 @@ def test_build_rejects_invalid_prebuilt(tmp_path, damage):
         manifest['patches'][0]['new'] = manifest['patches'][0]['original']
     elif damage == 'missing-symbol':
         del manifest['symbols']['rt_init']
+    elif damage == 'previous-version':
+        manifest['patch_version'] = 5
+    elif damage == 'missing-ep0':
+        del manifest['symbols']['rt_ep0_out']
+    elif damage == 'wrong-ep0':
+        slot = next(h for h in manifest['patches'] if h['name'] == 'ep0_setup')
+        slot['new'] = slot['original']
     else:
         offset = {'changed-symbol': 4, 'odd': 1, 'out-of-range': manifest['code_bytes']}[damage]
         manifest['symbols']['rt_init'] = hex(make_patch.TARGETS[0].code_addr + offset)

@@ -189,6 +189,32 @@ class Service:
             if params is not None and not isinstance(params, dict):
                 raise ApiError(400, "'params' must be dict")
             return _call_cap(lambda: e.trigger_screen_action(target, params=params))
+        if (method, path) == ("PUT", "/api/screen/backlight"):
+            from ..errors import Neos75Error
+            if not isinstance(body, dict):
+                raise ApiError(400, "请求体必须是 JSON 对象")
+            if body.get("restore") is True:
+                percent = None
+            elif "percent" in body:
+                percent = body["percent"]
+            else:
+                raise ApiError(400, "'percent' (0..100 or null) or 'restore': true is required")
+            try:
+                return e.set_screen_backlight(percent)
+            except ValueError as exc:
+                raise ApiError(400, str(exc)) from exc
+            except (PermissionError, RuntimeError) as exc:
+                raise ApiError(409, str(exc)) from exc
+            except (Neos75Error, OSError) as exc:
+                raise ApiError(502, f"实时背光调节失败：{exc}") from exc
+        if (method, path) == ("GET", "/api/screen/diag"):
+            from ..errors import Neos75Error
+            try:
+                return e.screen_diag()
+            except (PermissionError, RuntimeError) as exc:
+                raise ApiError(409, str(exc)) from exc
+            except (Neos75Error, OSError) as exc:
+                raise ApiError(502, f"读取屏幕硬件诊断失败：{exc}") from exc
         if path.startswith("/api/widget/feeds/"):
             raw_channel = unquote(path[len("/api/widget/feeds/"):])
             if not raw_channel or "/" in raw_channel:
@@ -491,7 +517,8 @@ def _handler(service: Service) -> type[BaseHTTPRequestHandler]:
                     return
                 token = self.headers.get("X-Neos75-Token", "")
                 if (not token
-                        and url.path not in ("/api/system/power", "/api/media/now-playing", "/api/screen/action")
+                        and url.path not in ("/api/system/power", "/api/media/now-playing",
+                                             "/api/screen/action", "/api/screen/backlight")
                         and not url.path.startswith("/api/widget/feeds")
                         and not url.path.startswith("/api/widget/state")
                         and not url.path.startswith("/api/capabilities")):

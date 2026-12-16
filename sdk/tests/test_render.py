@@ -8,6 +8,7 @@ import shutil
 import socket
 import subprocess
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler
 from types import SimpleNamespace
@@ -170,6 +171,113 @@ def test_http_page_contract(monkeypatch):
     for thread in threads:
         thread.join(1)
         assert not thread.is_alive()
+
+
+_OK = b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ntrue"
+
+
+@pytest.fixture
+def live_page(monkeypatch):
+    """Use real http.client framing with in-memory sockets and a controllable idle deadline."""
+    sockets = []
+    clock = SimpleNamespace(now=10.0)
+    monkeypatch.setattr(render, "time", SimpleNamespace(monotonic=lambda: clock.now))
+
+    def connect(conn):
+        sock = Mock()
+        # The four-byte body is both valid JSON and one BGRA pixel.
+        sock.makefile.side_effect = lambda *_: io.BytesIO(_OK)
+        conn.sock = sock
+        sockets.append(sock)
+
+    monkeypatch.setattr(http.client.HTTPConnection, "connect", connect)
+    with closing(render.ElectronBridgeBrowser({"url": URL, "token": "private"})) as browser:
+        yield render.ElectronBridgePage(browser, "42", 1, 1), sockets, clock
+
+
+def test_live_socket_reuse_refreshes_timeout_and_expires(live_page):
+    page, sockets, clock = live_page
+    assert page.evaluate("() => true", timeout=4) is True
+    first, = sockets
+    clock.now += 0.75
+    assert page.screenshot_image().size == (1, 1)
+    first.settimeout.assert_called_with(30)
+    assert sockets == [first]
+    # Neither PNG nor generic CDP borrows or replaces the live socket.
+    page.screenshot()
+    page.send("Page.enable")
+    assert len(sockets) == 3 and all(sock.close.called for sock in sockets[1:])
+    clock.now += 0.75
+    assert page.evaluate("() => true", timeout=1.25) is True
+    first.settimeout.assert_called_with(1.25)
+    assert first.makefile.call_count == 3 and not first.close.called
+    clock.now += 1.01
+    page.screenshot_image()
+    first.close.assert_called_once()
+    assert len(sockets) == 4 and not sockets[-1].close.called
+    page.browser.close()
+    sockets[-1].close.assert_called_once()
+
+
+def test_live_socket_honors_connection_close(live_page):
+    page, sockets, _ = live_page
+    page.screenshot_image()
+    first, = sockets
+    first.makefile.side_effect = lambda *_: io.BytesIO(
+        b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 4\r\n\r\ntrue")
+    assert page.evaluate("() => true") is True
+    first.close.assert_called_once()
+    page.screenshot_image()
+    assert len(sockets) == 2
+
+
+@pytest.mark.parametrize("failure", [
+    TimeoutError("timed out"), b"", _OK[:-1],
+    b"HTTP/1.1 500 Error\r\nContent-Length: 3\r\n\r\nbad",
+], ids=["timeout", "disconnected", "partial-response", "http-error"])
+def test_live_socket_drops_failed_evaluation_without_replay(live_page, failure):
+    page, sockets, _ = live_page
+    page.screenshot_image()
+    first, = sockets
+    first.makefile.side_effect = failure if isinstance(failure, Exception) else lambda *_: io.BytesIO(failure)
+    with pytest.raises(cdp.CDPError):
+        page.evaluate("input => window.neos75Update(input)", {"frame": {"inputs": [1]}})
+    assert len(sockets) == 1 and first.makefile.call_count == 2
+    first.close.assert_called_once()
+    assert page.evaluate("() => true") is True
+    assert len(sockets) == 2
+
+
+@pytest.mark.parametrize("close_during_request", [False, True])
+def test_live_socket_never_shared_in_flight_or_returned_after_close(live_page, close_during_request):
+    page, sockets, _ = live_page
+    page.screenshot_image()
+    first, = sockets
+    started, release = threading.Event(), threading.Event()
+
+    def blocked_response(*_):
+        started.set()
+        assert release.wait(5)
+        return io.BytesIO(_OK)
+
+    first.makefile.side_effect = blocked_response
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(page.evaluate, "() => true")
+        try:
+            assert started.wait(3)
+            page.screenshot_image()
+            assert len(sockets) == 2 and not sockets[1].close.called
+            if close_during_request:
+                page.browser.close()
+                sockets[1].close.assert_called_once()
+            assert not first.close.called
+        finally:
+            release.set()
+        assert pending.result(timeout=3) is True
+    first.close.assert_called_once()
+    if not close_during_request:
+        page.screenshot_image()
+        assert len(sockets) == 2 and sockets[1].makefile.call_count == 2
 
 
 def test_cdp_evaluate_forwards_timeout():

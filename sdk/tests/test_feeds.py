@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import subprocess
 import sys
 import threading
 import time
@@ -557,6 +558,21 @@ def test_http_feeds_auth_size_limit_privacy_and_cli(tmp_path: Path, monkeypatch:
         assert rc == 0
         all_cleared = json.loads(capsys.readouterr().out)
         assert all_cleared["state"] == "empty"
+
+        # The skill can forward a real status-line shape without sending unrelated private fields.
+        script = library.ROOT / ".claude/skills/neos75-screen/scripts/agent_usage.py"
+        status = {"session_id": "PRIVATE", "rate_limits": {
+            "five_hour": {"used_percentage": 0}, "seven_day": {"used_percentage": 31.5},
+        }}
+        proc = subprocess.run([sys.executable, "-B", script, "claude", "--channel", "agent"],
+                              input=json.dumps(status).encode(), capture_output=True, check=True, timeout=15)
+        meta = json.loads(proc.stdout)
+        assert meta["channel"] == "agent" and meta["has_quota"] and meta["has_task"]
+        value = engine.feeds.get("agent")["value"]
+        assert value["windows"] == [{"label": "5 小时", "used": 0, "reset": ""},
+                                    {"label": "7 天", "used": 31.5, "reset": ""}]
+        assert "PRIVATE" not in (proc.stdout + proc.stderr).decode()
+        assert value["title"] == "PRIVATE_TASK_TITLE_DO_NOT_LEAK"
     finally:
         svc.shutdown()
         thread.join(15)
@@ -651,6 +667,24 @@ def test_data_js_feed_merge_and_new_pages_offline() -> None:
                 "feeds": {"agent": {"v": 1, "rev": 3, "state": "empty", "value": None}},
             })
             assert tab.evaluate("() => [empty.hidden, empty.textContent]") == [False, "等待任务更新"]
+
+        with contextlib.closing(open_page(chrome, "neos_agent?view=quota")) as tab:
+            assert "示例" in tab.evaluate("() => source.textContent")
+            cdp.update_widget(tab, {"feeds": {"agent": {"state": "empty"}}})
+            assert tab.evaluate("() => empty.textContent") == "等待用量更新"
+            windows = [{"label": f"周期 {i}", "used": pct, "reset": "12/20 23:59 重置"}
+                       for i, pct in enumerate([0, 32.4, 90, 100])]
+            cdp.update_widget(tab, {"feeds": {"agent": {"state": "ready", "value": {
+                "source": "Studio", "state": "running", "title": "不应显示任务", "windows": windows,
+            }}}})
+            assert tab.evaluate("() => source.textContent") == "Studio"
+            assert tab.evaluate("() => [...quota.querySelectorAll('.row:not([hidden]) b')].map(e=>e.textContent)") == [
+                "0%", "32.4%", "90%", "100%",
+            ]
+            assert tab.evaluate("""() => task.offsetHeight === 0 && [...quota.children].every(el => {
+                const r = el.getBoundingClientRect();
+                return r.top > 48 && r.bottom <= 360 && r.right <= 480;
+            })""")
             # Unauthorized state.
             cdp.update_widget(tab, {
                 "frame": {"active": True, "dt_ms": 50, "inputs": []},

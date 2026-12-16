@@ -264,7 +264,7 @@ def check(entry: str, out: Path | None = None, label: str = "Page 7", dirs=(),  
             page.send("Network.enable")
             page.send("DOM.enable")
             page.send("CSS.enable")
-            page.goto(widget.url, timeout=20, allow_pending=True)
+            render.open_widget(page, widget.url, timeout=20)
             try:
                 page.wait_for_function("document.fonts && document.fonts.status === 'loaded'", timeout=5)
             except Exception:  # noqa: BLE001
@@ -279,7 +279,7 @@ def check(entry: str, out: Path | None = None, label: str = "Page 7", dirs=(),  
                 problems.append(f"neos75Update threw: {exc}")
             update_ms = round((time.monotonic() - t0) * 1000, 1)
             if SETTLE_S > 0:
-                time.sleep(SETTLE_S)
+                render.wait_for_paint(page, SETTLE_S)
             size = page.evaluate("() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight]")
             if size[0] > 480 or size[1] > 360:
                 warnings.append(f"content is {size[0]}x{size[1]}: anything outside 480x360 is cut off")

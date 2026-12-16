@@ -240,6 +240,7 @@ interface FirmwareProbe {
   supports_cloud_fallback?: boolean;
   latest_patch_version?: number;
   latest_flags?: number;
+  latest_flags2?: number;
   upgrade_target?: FirmwareUpgradeTargetInfo | null;
   fake?: boolean;
   platform?: string;
@@ -305,6 +306,7 @@ interface AppInfo {
   updateProgress: UpdateProgress;
   latestFirmwarePatchVersion?: number;
   latestFirmwareFlags?: number;
+  latestFirmwareFlags2?: number;
 }
 
 interface NeosBridge {

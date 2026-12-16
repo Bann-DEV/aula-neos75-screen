@@ -35,6 +35,8 @@ The screen is opened only while the runner runs; `stop` releases it for other to
 | `PATCH /api/widget/state/{ns}` | 需 `X-Neos75-Token` 请求头；局部对象 JSON（上限 16 KiB，嵌套 ≤ 6 层） | 浅合并更新 `state:{ns}.data`（并可选更新 `rules`），原子落盘并刷新订阅页 |
 | `DELETE /api/widget/state/{ns}` | 需 `X-Neos75-Token` 请求头 | 删除并清空 `state:{ns}` 的持久状态与规则，通知订阅页 |
 | `POST /api/screen/action` | 需 `X-Neos75-Token` 请求头；`{"action": str}` 或 `{"trigger": str}`（可选 `params`） | 向当前可见前台页面派发动作 ID 或屏幕控制槽位触发器（`screen:primary`～`screen:right`）：若页面声明 `data-control`（如 `timer`、`state:my_app`），直接路由到对应后台能力 `invoke()`；否则推入前台页面下一帧的 `DATA.frame.actions` |
+| `PUT /api/screen/backlight` | 需 `X-Neos75-Token` 请求头；`{"percent": 0..100 \| null}` 或 `{"restore": true}` | V5 固件 RAM 级实时 PWM 背光（0% 息屏至 100% 满亮，`null` / `restore: true` 恢复原厂亮度），全程零 Flash 擦写，切回原厂页、退出实时或超时自动还原；返回 `{ok, percent, override}` |
+| `GET /api/screen/diag` | | V5 固件只读硬件诊断快照：`{direct_fb, backlight_override, backlight_percent, stock_backlight_percent, overflow_count, dma2d_ops, flips, lcd_l0_addr, front_addr, ring_peak, tx_peak}` |
 | `GET /api/widget/feeds` | 需 `X-Neos75-Token` 请求头 | 列出系统、内置能力与外部推送频道元数据（`{v, topics: {name: {channel, kind, v, rev, state, has_task?, has_quota?, updated_at, expires_at?}}}`），不含私密正文 |
 | `PUT /api/widget/feeds/{channel}` | 需 `X-Neos75-Token` 请求头；允许 `agent[:名称]`、`custom:<名称>`、`status[:名称]`，正文上限 16 KiB，嵌套上限 6 层 | 写入外部数据频道（活跃外部频道总上限 32）：① `agent[:名称]` 推送任务（`source`, `project`, `state`: `running\|waiting\|done\|error\|idle`, `title`, `progress`, `ttl`/`task_ttl`）与/或套餐用量（`windows`: `[{label, used, reset?}]`, `quota_ttl`），`replace: true` 整频道替换；② `custom:<名称>` 通用 JSON 推送，接受 `{"data": <JSON值>, "ttl"?: 5..86400, "state"?: "ready"\|"stale"}` 或直接传入 JSON 对象（可选 `ttl`，省略时常驻内存直至清除或重启）；③ `status[:名称]` 状态灯牌临时覆盖（`{"mode": "onair"\|"meeting"\|"focus"\|"away", "sub"?: str≤80, "ttl"?: 5..86400}`，默认 TTL 3600 秒）。系统保留主题返回 403，频控超限返回 429，超上限返回 409 |
 | `DELETE /api/widget/feeds/{channel}` | 需 `X-Neos75-Token` 请求头；`agent*` 可选 `?part=task\|quota` | 立即清除外部频道（或仅清除 `agent` 的任务 / 用量），递增 `rev` 并同步刷新订阅页与屏幕缓存 |
@@ -111,6 +113,11 @@ Labels: index 0 is "Page 7" (the stock pages are 1-6).
 页面可用 `data-fps` 和 `data-max-fps` 分别指定初值和上限，两者相同即可固定目标帧率。
 仅当 `adaptive` 为真且页面设置的上限低于软件上限时，响应才包含 `max_fps`。
 
+`media_editor` 为 `image`、`media` 或空字符串，表示是否使用桌面标准裁剪器。
+`native_media` 为 `raster` 或空字符串，表示是否允许标准位图模板直接播放本地素材。
+两项分别读取页面的静态声明。仅提供文件选项的页面仍通过 HTML 预览，以保留叠加内容。
+详见[通用渲染能力](../../../../design/neos/README.md#通用渲染能力)。
+
 前台页面仅在 `DATA.frame?.active` 为真时按 `dt_ms` 推进动画，首帧和恢复首帧的间隔为 0。
 切出页面时，服务保留键盘最后确认的完整画面作为翻页预览，包含已完成的局部更新。
 服务优先发送新页首帧，再上传离页快照。停留在原厂页期间会推迟上传。
@@ -147,7 +154,11 @@ macOS 服务凭据位于 `~/Library/Application Support/neos75screen/service.jso
 {
   "service":  {"pid": 1, "port": 47575, "fake": false, "uptime": 12, "clients": 1},
   "device":   {"state": "idle|connecting|connected|absent|error", "error": null, "error_code": null, "fake": false,
-               "model": "ZG06_2.31_V2.0", "capabilities": {"proto_version": 2, "host_pages": true, ...}},
+               "model": "ZG06_2.31_V2.0", "build": "V1.0.3 Nov 11 2026 00:21:02",
+               "page5": {"width": 480, "height": 360, "image_space": 520192, "gif_space": 13836288},
+               "backlight": {"percent": 80, "override": false, "stock_percent": 80},
+                 "dual_hid": {"active": true, "frames": 12, "error": null},
+                 "capabilities": {"proto_version": 2, "host_pages": true, "dual_hid": true, ...}},
   "keyboard": {"reported": true, "live": true, "battery": 76, "charging": false, "link": 4, "connection": "2.4g"},
   "runner":   {"state": "stopped|starting|running|waiting|stopping|error", "error": null, "error_code": null, "fps": 1.0,
                "frames": 31, "regions": 0, "paged": true, "page_index": 1, "page": "neos_system",
@@ -160,6 +171,11 @@ macOS 服务凭据位于 `~/Library/Application Support/neos75screen/service.jso
 `runner.fps`: screen updates per second (full or region frames) over the last 3 s. `visible` false: the
 knob is on a stock page (nothing is sent then).
 
+`device.capabilities.dual_hid` 表示固件支持双通道图像。
+连接期间可通过 `device.dual_hid.active` 查看 SDK 当前是否可用双通道。
+`frames` 是当前连接中双通道成功完成的图像传输数，包含页缓存写入。
+使用普通 BA 的小帧不增加该计数。切回普通 BA 时，`error` 会记录触发自动回退的原因。
+
 ## Events (`GET /api/events`)
 
 `data: {json}` lines; the first event is `{"type": "status", ...status}`. Then:
@@ -169,6 +185,8 @@ knob is on a stock page (nothing is sent then).
 | `page` | `index`, `count`, `label`: the knob moved to another of our pages |
 | `visibility` | `visible`, `reason`: our slot shown / the knob left for a stock page |
 | `knob` | `direction` (1, -1, 0 = press), `knob`, `taken` (the firmware took the turn over: no page moved) |
+| `button` | `button`, `action` (`press`/`hold`), `action_code`, `raw_code`, `taken`：V5 固件硬件按键 / 长按事件（`0x23`） |
+| `backlight` | `percent`, `override`：V5 实时 PWM 背光变更或恢复原厂亮度 |
 | `knob_action` | `knob`, `gesture` (cw, ccw, press, hold_cw, hold_ccw), `action`: a mapped knob action ran |
 | `screen_action` | `action`, `trigger`, `control`: 前台交互页通过屏幕控制键、旋钮手势或 `POST /api/screen/action` 触发了动作 |
 | `knobs` | `config`: the knob actions changed; VIA enable/restore also includes `via_enhanced` |

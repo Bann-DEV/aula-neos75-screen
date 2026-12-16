@@ -95,7 +95,7 @@ sdk\.venv\Scripts\python tools\build_app.py
 
 - 下载和 `sdk/.venv` 同版本的官方 Python 嵌入版，把 SDK 和小组件依赖（psutil、媒体信息；音频频谱直接用标准库 WASAPI + 纯 Python FFT，不再打包 numpy/OpenBLAS）
   装进去，放在 `resources/python`；
-- 复制页面、素材与智能体技能到 `resources/design`、`resources/skill`（含 `SKILL.md`、`reference.md` 与 `API.md`）；
+- 复制页面、素材与智能体技能到 `resources/design`、`resources/skill`，包括入口文档、参考资料和接入脚本。
 - （Windows）预编译出厂版与云端版的纯开源实时补丁运行时到 `resources/flasher/prebuilt`（共约 12 KB，不含任何原厂固件代码），并内置 SHA-256 校验过的官方签名离线 Zadig 2.9 及预配置 `zadig.ini`，让首次刷机无需额外下载工具链或驱动工具；
 - 用 electron-builder 打成 NSIS 安装包。
 
@@ -126,7 +126,9 @@ sdk\.venv\Scripts\python tools\build_app.py
 
 在「屏幕页面」的页面库点击「复制 AI 提示词」。提示词使用当前运行软件的**真实路径**（安装版指向安装目录内的
 `resources/skill/SKILL.md`、`reference.md`、`API.md` 与自带 Python，自定义页面目录指向数据目录中的
-`design/custom`；开发版指向仓库内的 `.claude/skills/neos75-screen/SKILL.md` 与 `sdk/.venv`），复制到剪贴板粘贴给智能体即可。
+`design/custom`，开发版指向仓库内的 `.claude/skills/neos75-screen/SKILL.md` 与 `sdk/.venv`）。把它粘贴给能访问本机文件和命令行的智能体，再说明需求。
+
+例如「把我的 AI 订阅用量显示在键盘上」。智能体会按 Skill 中的 [任务与额度接入指南](../.claude/skills/neos75-screen/references/agent-usage.md) 查找用量来源并配置内置页。接入时保持应用运行，页面库预览中的数字只作示例。
 
 ```bash
 sdk/.venv/Scripts/neos75ctl status --json

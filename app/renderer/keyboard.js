@@ -1441,11 +1441,13 @@ function renderDevice() {
     const c = d.capabilities;
     const patchNode = el("span", null, c.patch_version ? `第 ${c.patch_version} 版 · 协议 ${c.proto_version}` : d.realtime === false ? "原厂固件（未解锁实时显示）" : "—");
     if (fwUpgrade) {
-      patchNode.append(el("span", "fw-inline-chip", fwUpgrade.reason === "base" ? "新基线可用" : `第 ${fwUpgrade.latestVersion} 版可用`));
+      const label = fwUpgrade.reason === "base" ? "新基线可用" : fwUpgrade.reason === "flags" ? "有更新"
+        : `第 ${fwUpgrade.latestVersion} 版可用`;
+      patchNode.append(el("span", "fw-inline-chip", label));
     }
     sf.append(el("dt", null, "实时固件"), el("dd", null, ""));
     sf.lastElementChild.append(patchNode);
-    const names = { knob: "旋钮事件", host_pages: "多页", telemetry: "键盘状态", region: "局部刷新", knob_takeover: "旋钮接管", test_knob: "电脑转旋钮" };
+    const names = { dual_hid: "双通道 HID", knob: "旋钮事件", host_pages: "多页", telemetry: "键盘状态", region: "局部刷新", knob_takeover: "旋钮接管", test_knob: "电脑转旋钮" };
     add2("实时功能", Object.entries(names).filter(([k]) => c[k]).map(([, v]) => v).join("、") || "—");
   }
   scCard.append(sf);
@@ -1454,7 +1456,7 @@ function renderDevice() {
   const fwBtn = el(
     "button",
     fwUpgrade ? "pill fw-cta" : "pill",
-    fwUpgrade ? `升级至第 ${fwUpgrade.latestVersion} 版` : "屏幕固件"
+    fwUpgrade?.reason === "version" ? `升级至第 ${fwUpgrade.latestVersion} 版` : fwUpgrade ? "更新屏幕固件" : "屏幕固件"
   );
   fwBtn.type = "button";
   fwBtn.onclick = () => (typeof jumpToFirmwareUpgrade === "function" ? jumpToFirmwareUpgrade() : showView("firmware"));

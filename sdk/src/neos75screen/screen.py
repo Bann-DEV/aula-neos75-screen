@@ -8,20 +8,22 @@ import threading
 import time
 import warnings
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from types import TracebackType
 from typing import Union
 
 from . import constants as c
+from . import dual
 from . import protocol as p
 from .errors import FlashWriteWarning, FrameRejected, Neos75Error, ProtocolError, StockFirmware, Timeout
-from .events import Event, EventHub, Keepalive, KnobCallback, PageCallback, VisibilityCallback
+from .events import ButtonCallback, Event, EventHub, Keepalive, KnobCallback, PageCallback, VisibilityCallback
 from .feed import FrameFeed
 from .imaging import (Fit, ImageSource, Subsampling, encode_jpeg, ensure_min_dc_huffman, inspect_jpeg,
                       prepare_image, strip_app_segments, to_rgb565)
-from .protocol import DeviceInfo, FrameDone, Hello, KnobEvent, PageEvent, Status, VisibilityEvent
+from .protocol import (BacklightStatus, ButtonEvent, DeviceInfo, FrameDone, Hello, HwDiag,
+                       KnobEvent, PageEvent, Status, VisibilityEvent)
 from .transport import Transport, open_transport
 
 Frame = Union[ImageSource, bytes]  # an image to encode, or ready JPEG bytes
@@ -112,6 +114,10 @@ class Screen:
         # Host page the next frames show (page-tag firmware): the device drops them once the knob has left
         # that page. None: untagged. Set by whoever renders per page (the widget runner).
         self.frame_page: int | None = None
+        self.use_dual_hid = True
+        self.dual_hid_frames = 0
+        self.dual_hid_error: str | None = None
+        self._dual_supported = False
         # ACKs a region-frame upload may have outstanding (1: wait for every start/block ACK). Waiting only
         # paces the host (the device handles packets in order); it is what protects the device's 32-report
         # input ring while the device redraws. A full frame redraws the whole screen after its frame-done
@@ -227,7 +233,7 @@ class Screen:
 
     def _route(self, report: bytes) -> None:
         """Keep frame-done events that arrive while waiting for something else; drop other reports."""
-        if p.is_frame_done(report):
+        if p.is_frame_done(report) and not dual.tagged(report):
             self._events.append(p.parse_frame_done(report))
 
     def _drain(self) -> None:
@@ -270,7 +276,13 @@ class Screen:
             warnings.warn(f"screen speaks realtime protocol v{hello.proto_version}; this SDK supports "
                           f"{supported}, so realtime is disabled", stacklevel=2)
         self._hello = hello
+        self._dual_supported = hello.dual_hid and self._t.supports_dual_hid()
         return hello
+
+    @property
+    def dual_hid_active(self) -> bool:
+        """Both firmware and OS support dual transfers and no fallback has occurred."""
+        return self.use_dual_hid and self._dual_supported and self.dual_hid_error is None
 
     @property
     def capabilities(self) -> Hello:
@@ -304,6 +316,48 @@ class Screen:
         """Call `callback(PageEvent)` when the screen knob moves to another host page (`set_pages`). Same
         rules as `on_knob`."""
         self._hub.on_page(callback)
+
+    def on_button(self, callback: ButtonCallback) -> None:
+        """Call `callback(ButtonEvent)` when v5 firmware reports a hardware button press or hold (`0x23`).
+        Same rules as `on_knob`."""
+        self._hub.on_button(callback)
+
+    def set_backlight(self, percent: int | None) -> BacklightStatus:
+        """Set RAM-only live PWM backlight (`0..100`) or restore the stock brightness (`None` -> `0xFF`).
+        Needs v5 firmware (`capabilities.live_backlight`) and an armed realtime session; never writes flash
+        and automatically restores stock brightness when leaving realtime mode or timing out."""
+        hello = self._require_realtime()
+        if not hello.live_backlight:
+            raise ProtocolError("this firmware does not support RAM-only live backlight")
+        if percent is None:
+            arg = c.BACKLIGHT_RESTORE
+        else:
+            if not isinstance(percent, int) or isinstance(percent, bool) or not 0 <= percent <= 100:
+                raise ValueError("percent must be an integer 0..100 or None")
+            arg = percent
+        reply = self._request(p.build_realtime(c.RT_BACKLIGHT, bytes([arg])),
+                              lambda r: p.is_realtime_report(r, c.RT_BACKLIGHT), "3B 08")
+        if p.realtime_not_understood(reply):
+            raise ProtocolError("device refused live backlight (requires armed session)")
+        return p.parse_backlight(reply)
+
+    def diag(self) -> HwDiag:
+        """Read-only v5 hardware diagnostics (`A5 3B 09`): direct FB state, backlight, ring/TX peaks, DMA2D ops, flips."""
+        if not self._require_realtime().hw_diag:
+            raise ProtocolError("this firmware does not support hardware diagnostics")
+        return p.parse_diag(self._realtime_request(c.RT_DIAG))
+
+    def inject_button(self, key_id: int, hold: bool = False) -> None:
+        """Inject a button press or hold (`A5 3B 31`) through the v5 firmware key queue for automated testing."""
+        if not isinstance(key_id, int) or isinstance(key_id, bool) or not 0 <= key_id <= c.MAX_BUTTON_KEY_ID:
+            raise ValueError(f"key_id must be 0..{c.MAX_BUTTON_KEY_ID}")
+        if not self._require_realtime().button_events:
+            raise ProtocolError("this firmware does not support button injection")
+        state = 6 if hold else 0
+        reply = self._request(p.build_realtime(c.RT_INJECT_BUTTON, bytes([key_id, state])),
+                              lambda r: p.is_realtime_report(r, c.RT_INJECT_BUTTON), "3B 31")
+        if p.realtime_not_understood(reply):
+            raise ProtocolError("device refused the injected button event")
 
     def set_pages(self, count: int) -> int:
         """Make the realtime slot `count` pages (1..8) in the screen knob's cycle: a turn moves between
@@ -520,12 +574,46 @@ class Screen:
 
     def _send_stream(self, stream_type: int, stream: bytes, persistent: bool = False,
                      on_progress: Callable[[int, int], None] | None = None,
-                     ack_timeout: float | None = None) -> None:
-        region = stream[:2] == c.REGION_STREAM_MAGIC
-        window = self.ack_window if region and not self._after_full else 1
-        self._after_full = not region
-        self._send_stream_windowed(stream_type, stream, persistent, window,
-                                   on_progress=on_progress, ack_timeout=ack_timeout)
+                     ack_timeout: float | None = None, *, frame_errors: list[Exception] | None = None) -> None:
+        fast = stream[:2] in (c.REGION_STREAM_MAGIC, c.BATCH_STREAM_MAGIC, c.FILL_STREAM_MAGIC)
+        direct = (not persistent) and self._hello is not None and self._hello.direct_fb
+        window = self.ack_window if (direct or (fast and not self._after_full)) else 1
+        self._after_full = not fast
+        dual_error = None
+        if (not persistent and self.dual_hid_active and stream_type in c.REALTIME_STREAM_TYPES
+                and 512 <= len(stream) <= c.V5_REGION_BYTES and stream[:2] != c.FILL_STREAM_MAGIC):
+            with self._io:
+                page = self.frame_page if self.capabilities.page_tag and stream[:2] != c.CACHE_STREAM_MAGIC else None
+                if page is not None and not 0 <= page < c.MAX_HOST_PAGES:
+                    raise ValueError("invalid host page")
+                frame = dual.build_frame(stream_type, stream, 0 if page is None else page + 1)
+                self._drain()
+                try:
+                    done = dual.transfer(self._t, frame, self._timeouts.reply, self._timeouts.frame_done)
+                except (OSError, ProtocolError) as exc:
+                    if self._t.lost is not None:
+                        raise
+                    if frame_errors is None:
+                        dual_error = exc
+                    else:
+                        frame_errors.append(exc)
+                    stage = getattr(exc, "dual_hid_stage", "session")
+                    self.dual_hid_error = f"{stage}: {str(exc) or type(exc).__name__}"
+                    _log.warning("Dual HID failed, retrying the frame over BA: %s", self.dual_hid_error)
+                else:
+                    self._last_activity = time.monotonic()
+                    if done.shown:
+                        self.dual_hid_frames += 1
+                    self._events.append(done)
+                    return
+        try:
+            self._send_stream_windowed(stream_type, stream, persistent, window,
+                                       on_progress=on_progress, ack_timeout=ack_timeout)
+        except Exception as exc:
+            # BA runs after the dual session has closed, outside its exception handler.
+            if dual_error is not None:
+                raise exc from dual_error
+            raise
 
     def _send_stream_windowed(self, stream_type: int, stream: bytes, persistent: bool, window: int,
                               on_progress: Callable[[int, int], None] | None = None,
@@ -592,7 +680,7 @@ class Screen:
     def _wait_ack(self, first: bool = False, timeout: float | None = None) -> bool:
         """True on ACK; False if the device ended the upload early (the frame-done is queued for _collect)."""
         def ends_upload(r: bytes) -> bool:
-            return p.is_frame_done(r) and self._ends_upload(p.parse_frame_done(r))
+            return p.is_frame_done(r) and not dual.tagged(r) and self._ends_upload(p.parse_frame_done(r))
         ack_s = self._timeouts.ack if timeout is None else timeout
         reply = self._wait(lambda r: p.parse_ack(r) is not None or ends_upload(r), ack_s)
         if reply is None:
@@ -622,7 +710,7 @@ class Screen:
         if self._events:
             done: FrameDone | None = self._events.popleft()
         else:
-            reply = self._wait(p.is_frame_done, self._timeouts.frame_done)
+            reply = self._wait(lambda r: p.is_frame_done(r) and not dual.tagged(r), self._timeouts.frame_done)
             done = p.parse_frame_done(reply) if reply is not None else None
         if done is None:
             return FrameResult(None, device_status=self.status())
@@ -651,9 +739,16 @@ class Screen:
         # STATUS) waiting for its reply would otherwise have that reply read, and dropped, by this frame's
         # _collect (hardware 2026-11-08: "no reply to 3B 05" while the widget sender streamed).
         with self._io:
-            return self._show_stream_locked(stream_type, stream)
+            # The BA replay may time out and restart. Keep the dual cause for this frame only.
+            frame_errors: list[Exception] = []
+            try:
+                return self._show_stream_locked(stream_type, stream, frame_errors)
+            except Exception as exc:
+                if frame_errors:
+                    raise exc from frame_errors[0]
+                raise
 
-    def _show_stream_locked(self, stream_type: int, stream: bytes) -> FrameResult:
+    def _show_stream_locked(self, stream_type: int, stream: bytes, frame_errors: list[Exception]) -> FrameResult:
         self._ensure_entered()
         for attempt in range(_KNOB_RETRIES + 1):
             if self._hidden():
@@ -663,7 +758,7 @@ class Screen:
             epoch = self._hidden_epoch
             epochs = (self._hidden_epoch, self._shown_epoch)
             try:
-                self._send_stream(stream_type, stream)
+                self._send_stream(stream_type, stream, frame_errors=frame_errors)
             except Timeout:
                 # An input-queue overflow can discard a whole queued start or block (seen with fast knob
                 # turns). On proto 2 a new start replaces a stream the device is still receiving, so sending
@@ -702,25 +797,106 @@ class Screen:
         stripped."""
         return self._show_stream(c.STREAM_JPEG, self._jpeg_stream(jpeg))
 
-    def show_region(self, jpeg: bytes, x: int, y: int) -> FrameResult:
-        """Replace a rectangle of the shown full 480x360 frame with `jpeg` placed at (x, y): only the change
-        crosses the link, so small areas (meters, a clock's seconds) update many times a second. The JPEG's
-        width and height must be multiples of 16, x and y even, the area at most 86400 pixels and inside the
-        canvas. Needs `capabilities.region`; after entering, or once the slot was hidden, the device answers
-        FrameRejected(FRAME_NO_CANVAS) until a full frame is shown again."""
-        hello = self._require_realtime()
-        if not hello.region:
-            raise ProtocolError("this firmware has no region frames")
+    def _prepare_region(self, hello: Hello, jpeg: bytes, x: int, y: int) -> tuple[int, int, int, int, bytes]:
         jpeg = ensure_min_dc_huffman(strip_app_segments(jpeg))
         info = inspect_jpeg(jpeg)
         w, h = info.width, info.height
-        if w % c.REGION_ALIGN or h % c.REGION_ALIGN or x % 2 or y % 2 or x < 0 or y < 0                 or x + w > hello.canvas_w or y + h > hello.canvas_h or w * h > c.REGION_MAX_PIXELS:
+        max_px = hello.max_region_pixels or c.REGION_MAX_PIXELS
+        if (w % c.REGION_ALIGN or h % c.REGION_ALIGN or x % 2 or y % 2 or x < 0 or y < 0
+                or x + w > hello.canvas_w or y + h > hello.canvas_h or w * h > max_px):
             raise ValueError(f"region {w}x{h} at ({x},{y}): sizes must be multiples of {c.REGION_ALIGN}, "
-                             f"positions even, at most {c.REGION_MAX_PIXELS} pixels inside the canvas")
+                             f"positions even, at most {max_px} pixels inside the canvas")
+        return x, y, w, h, jpeg
+
+    def show_region(self, jpeg: bytes, x: int, y: int) -> FrameResult:
+        """Replace a rectangle of the shown full 480x360 frame with `jpeg` placed at (x, y): only the change
+        crosses the link, so small areas (meters, a clock's seconds) update many times a second. The JPEG's
+        width and height must be multiples of 16, x and y even, the area at most `capabilities.max_region_pixels`
+        (40960 on v4, 86400 on v5) and inside the canvas. Needs `capabilities.region`; after entering, or once
+        the slot was hidden, the device answers FrameRejected(FRAME_NO_CANVAS) until a full frame is shown again."""
+        hello = self._require_realtime()
+        if not hello.region:
+            raise ProtocolError("this firmware has no region frames")
+        x, y, w, h, jpeg = self._prepare_region(hello, jpeg, x, y)
         stream = p.build_region_stream(jpeg, x, y, w, h)
         if len(stream) > hello.max_frame_bytes:
             raise ValueError(f"frame of {len(stream)} bytes exceeds max_frame_bytes {hello.max_frame_bytes}")
         return self._show_stream(c.STREAM_JPEG, stream)
+
+    def show_regions(self, regions: Sequence[tuple[bytes, int, int]]) -> FrameResult:
+        """Replace multiple `(jpeg, x, y)` rectangles on the shown full 480x360 frame.
+
+        Uses a single `'UM'` batch stream on v5 firmware (`capabilities.batch_region`, up to 8 regions per
+        round trip, automatically splitting if total bytes exceed `max_frame_bytes`), and falls back cleanly
+        to sequential `show_region()` calls on older firmware.
+        """
+        if not regions:
+            raise ValueError("regions must be non-empty")
+        hello = self._require_realtime()
+        if not hello.region:
+            raise ProtocolError("this firmware has no region frames")
+        if len(regions) == 1:
+            return self.show_region(*regions[0])
+        prepared = [self._prepare_region(hello, jpeg, x, y) for jpeg, x, y in regions]
+        if not hello.batch_region:
+            last = FrameResult(None, hidden=True)
+            for x, y, w, h, jpeg in prepared:
+                stream = p.build_region_stream(jpeg, x, y, w, h)
+                if len(stream) > hello.max_frame_bytes:
+                    raise ValueError(f"frame of {len(stream)} bytes exceeds max_frame_bytes {hello.max_frame_bytes}")
+                last = self._show_stream(c.STREAM_JPEG, stream)
+                if not last.shown:
+                    return last
+            return last
+        # Pack into as few 'UM' batches as fit MAX_BATCH_REGIONS and max_frame_bytes.
+        batches: list[list[tuple[int, int, int, int, bytes]]] = []
+        cur: list[tuple[int, int, int, int, bytes]] = []
+        cur_bytes = 4
+        for item in prepared:
+            entry_bytes = 12 + ((len(item[4]) + 3) & ~3)
+            if 4 + entry_bytes > hello.max_frame_bytes:
+                raise ValueError(f"region batch item of {entry_bytes} bytes exceeds max_frame_bytes {hello.max_frame_bytes}")
+            if cur and (len(cur) >= c.MAX_BATCH_REGIONS or cur_bytes + entry_bytes > hello.max_frame_bytes):
+                batches.append(cur)
+                cur = []
+                cur_bytes = 4
+            cur.append(item)
+            cur_bytes += entry_bytes
+        if cur:
+            batches.append(cur)
+        last = FrameResult(None, hidden=True)
+        for batch in batches:
+            stream = (p.build_region_stream(batch[0][4], batch[0][0], batch[0][1], batch[0][2], batch[0][3])
+                      if len(batch) == 1 else p.build_batch_region_stream(batch))
+            last = self._show_stream(c.STREAM_JPEG, stream)
+            if not last.shown:
+                return last
+        return last
+
+    def fill_rects(self, rects: Sequence[tuple[int, int, int, int, int]]) -> FrameResult:
+        """Fill `(x, y, w, h, rgb565)` rectangles directly on the shown framebuffer via hardware DMA2D (`'UF'`).
+
+        Supports arbitrary 1px-aligned coordinates and dimensions (no 16px MCU alignment or JPEG decode),
+        automatically chunking at 128 rectangles per stream. Needs v5 firmware (`capabilities.solid_fill`)
+        and an active full-canvas frame (`FRAME_NO_CANVAS` otherwise).
+        """
+        if not rects:
+            raise ValueError("rects must be non-empty")
+        hello = self._require_realtime()
+        if not hello.solid_fill:
+            raise ProtocolError("this firmware does not support hardware solid fills")
+        checked: list[tuple[int, int, int, int, int]] = []
+        for x, y, w, h, color in rects:
+            if w <= 0 or h <= 0 or x < 0 or y < 0 or x + w > hello.canvas_w or y + h > hello.canvas_h:
+                raise ValueError(f"fill rect ({x},{y},{w}x{h}) out of {hello.canvas_w}x{hello.canvas_h} canvas")
+            checked.append((int(x), int(y), int(w), int(h), int(color) & 0xFFFF))
+        last = FrameResult(None, hidden=True)
+        for i in range(0, len(checked), c.MAX_FILL_RECTS):
+            chunk = checked[i:i + c.MAX_FILL_RECTS]
+            last = self._show_stream(c.STREAM_JPEG, p.build_solid_fill_stream(chunk))
+            if not last.shown:
+                return last
+        return last
 
     def cache_page(self, page: int, jpeg: bytes) -> FrameResult:
         """Store `jpeg` (480x360, at most `cache_slot_bytes`) as host page `page`'s picture. When the knob
@@ -911,7 +1087,8 @@ class Screen:
         if not info.supports_jpeg:
             raise ProtocolError("the device does not report JPEG support")
         img = prepare_image(image, (info.width, info.height), fit)
-        budget = info.image_space - c.JPEG_STREAM_HEADER_SIZE if info.image_space else None
+        space_budget = info.image_space - c.JPEG_STREAM_HEADER_SIZE if info.image_space else None
+        budget = min(space_budget, c.STOCK_GIF_MAX_FRAME_BYTES) if space_budget else c.STOCK_GIF_MAX_FRAME_BYTES
         jpeg = encode_jpeg(img, quality, subsampling, budget)
         self._send_stream(c.STREAM_WALLPAPER, p.build_jpeg_stream(jpeg, *img.size), persistent=True,
                           ack_timeout=c.PERSISTENT_ACK_TIMEOUT_S)

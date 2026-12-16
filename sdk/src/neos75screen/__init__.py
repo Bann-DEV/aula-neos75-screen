@@ -8,15 +8,17 @@ for _var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
 from .errors import (DeviceNotFound, FlashWriteWarning, ForbiddenPacket, FrameRejected, Neos75Error,
                      ProtocolError, StockFirmware, Timeout)
 from .events import Event
-from .protocol import DeviceInfo, FrameDone, Hello, KeyboardStatus, KnobEvent, PageEvent, Status, VisibilityEvent
+from .protocol import (BacklightStatus, ButtonEvent, DeviceInfo, FrameDone, Hello, HwDiag,
+                       KeyboardStatus, KnobEvent, PageEvent, Status, VisibilityEvent)
 from .screen import FrameResult, Screen, StreamStats, Timeouts, VersionInfo
 from .transport import MockTransport, ScreenInterface, Transport, enumerate_screens, open_transport
 
 __version__ = "0.1.0"
 
 __all__ = [
-    "DeviceInfo", "DeviceNotFound", "Event", "FlashWriteWarning", "ForbiddenPacket", "FrameDone",
-    "FrameRejected", "FrameResult", "Hello", "KeyboardStatus", "KnobEvent", "PageEvent", "MockTransport", "Neos75Error", "ProtocolError",
-    "Screen", "ScreenInterface", "Status", "StockFirmware", "StreamStats", "Timeout", "Timeouts", "Transport", "VersionInfo",
+    "BacklightStatus", "ButtonEvent", "DeviceInfo", "DeviceNotFound", "Event", "FlashWriteWarning",
+    "ForbiddenPacket", "FrameDone", "FrameRejected", "FrameResult", "Hello", "HwDiag", "KeyboardStatus",
+    "KnobEvent", "PageEvent", "MockTransport", "Neos75Error", "ProtocolError", "Screen", "ScreenInterface",
+    "Status", "StockFirmware", "StreamStats", "Timeout", "Timeouts", "Transport", "VersionInfo",
     "VisibilityEvent", "enumerate_screens", "open_transport",
 ]

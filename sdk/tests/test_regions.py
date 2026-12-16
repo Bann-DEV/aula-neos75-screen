@@ -107,6 +107,23 @@ def test_live_regions_keep_tiny_edits_but_reject_widespread_repaint_noise() -> N
     assert live_regions(shown, frame) == ([], shown)
 
 
+def test_live_regions_trim_only_empty_padding_and_preserve_even_origins() -> None:
+    base = canvas()
+    frame = base.copy()
+    ImageDraw.Draw(frame).ellipse((157, 59, 322, 224), fill="white")
+    assert live_regions(base, frame) == ([(152, 56, 176, 176)], frame)
+    # A one-channel edit in the left margin must prevent horizontal trimming.
+    frame.putpixel((151, 100), (10, 11, 12))
+    assert live_regions(base, frame) == ([(144, 56, 192, 176)], frame)
+    frame.putpixel((424, 359), (10, 11, 12))
+    rects, shown = live_regions(base, frame)
+    assert valid(rects) and shown is frame
+    result = base.copy()
+    for x, y, w, h in rects:
+        result.paste(frame.crop((x, y, x + w, y + h)), (x, y))
+    assert result == frame
+
+
 def test_slow_fade_accumulates_against_last_sent_background() -> None:
     shown = canvas()
     for step in range(1, 10):

@@ -1,6 +1,9 @@
 ---
 name: neos75-screen
-description: Control everything on the AULA Neos75 keyboard via neos75ctl and neos75d: inspect/manage the 480x360 screen pages (Page 7-14), design/create/edit/check/preview/hot-reload/delete custom HTML screen pages, remap both knobs on PC, and configure the keyboard itself over VIA/Vial (keys, firmware knobs, macros, tap dance advanced keys, RGB lighting, system/performance settings, backup & restore). Use for "键盘屏幕", "自定义屏幕页面", "做一个屏幕页面", "旋钮页面", "Neos75 屏幕", "旋钮动作", "改键", "键盘宏", "高级键", "键盘灯光", "键盘设置".
+description: >-
+  通过 neos75ctl 管理 AULA Neos75 键盘、480×360 屏幕和双旋钮。用于选择内置页、
+  显示 AI 订阅额度、API 用量、Codex 或 Claude Code 任务进度、制作或调试自定义 HTML 屏幕页，
+  以及改键、宏、高级键、键盘灯光、性能设置与备份恢复。
 ---
 
 # AULA Neos75 Full Control (Screen, Custom Pages, Knobs & Keyboard)
@@ -28,9 +31,17 @@ neos75ctl screenshot -o screen.jpg --json      # what the screen shows right now
 If the service is not running (exit `3`), offline commands (`pages`, `widgets`, `settings`, `knobs`, `new`,
 `check`, `preview --offline`, `custom`) still work by editing `%APPDATA%\neos75screen\` (or `~/Library/Application Support/neos75screen/` on macOS), which the service picks up on start. For live screen or VIA keyboard commands, ask the user to open the desktop app (`Neos75 屏幕`) or start `neos75d`; `neos75d --fake` is always safe for offline testing without hardware.
 
+### 先选内置页和数据源
+
+用户说「在小屏上显示……」时，先用 `widgets --search 关键词 --json` 查内置页和选项，用 `pages --json` 查现有配置。能用内置页就接入数据，用户明确要自定义设计或内置页无法表达时再进入第 2 节。
+
+- **AI 订阅、API 用量、还剩多少、5 小时 / 周额度、任务进度**。先读取 [任务与额度接入指南](references/agent-usage.md)，按指南复用内置 `neos_agent` 和 `agent` 频道。只看用量选 `view=quota`。无需新建 HTML 或给自定义页授权。
+- 天气、日历、歌词等内置数据源见第 6 节的 `capability` 命令。临时状态灯牌用 `neos_onair` 和 `status` 频道。
+- 新建或编辑自定义页面时再读 [页面开发参考](reference.md)。
+
 ---
 
-## 2. Custom Screen Pages (Core Feature)
+## 2. Custom Screen Pages
 
 The keyboard screen is a 480x360 Chromium viewport (rendered in headless Chrome/Edge over DevTools CDP). Any
 local `.html` page placed in `custom_dir` (or any folder added to `extra_dirs`) becomes a real page in the

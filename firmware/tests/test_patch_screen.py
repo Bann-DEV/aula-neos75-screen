@@ -39,6 +39,13 @@ def _factory_boot_and_app() -> tuple[bytes, bytes, bytes]:
     )
 
 
+def _populate_stock_slots(image: bytearray, target: patch.Target) -> None:
+    for _, addr, raw in patch._expected_patch_slots(target):
+        image[addr - patch.BASE:addr - patch.BASE + 4] = bytes.fromhex(raw)
+    for site, _ in patch.EP0_IRQ[target.name]:
+        image[site - patch.BASE - 4:site - patch.BASE] = bytes.fromhex('bde87040')
+
+
 @pytest.fixture(autouse=True)
 def offline_only(monkeypatch, tmp_path):
     def reject(*args, **kwargs):
@@ -443,7 +450,8 @@ def test_factory_hook_entry_execution_in_unicorn(tmp_path: Path):
     m.sent.clear()
     _call_addr(m, usb_hook, 0, 0x2000e000, 64)
     _call_addr(m, gui_hook, 0)
-    assert len(m.sent) == 1 and m.sent[0][5:10] == bytes([1, ord('N'), ord('S'), 2, patch.PATCH_VERSION]) and m.sent[0][25] == 127
+    assert len(m.sent) == 1 and m.sent[0][5:10] == bytes([1, ord('N'), ord('S'), 2, patch.PATCH_VERSION]) and m.sent[0][25] == 255
+    assert struct.unpack_from('<I', m.sent[0], 28)[0] == patch.RELEASE_FLAGS2 == 0x43F
     # 3. Verify init_table slot points directly to rt_init | 1.
     assert struct.unpack_from('<I', image, 0x48248 - patch.BASE)[0] == (m.symbols['rt_init'] | 1)
 
@@ -453,7 +461,8 @@ def test_cloud_target_independent_metadata_and_call_decoding():
     targets = {t.name: t for t in patch.TARGETS}
     assert set(targets) == {'factory_20260906_2318', 'cloud_20260906_2047', 'beta_20261111_0021'}
     cloud = targets['cloud_20260906_2047']
-    assert cloud.approved_release_sha256 == '603491195d19e307179f1196436b3b866d3653d2b0afffb4fca534f648612955'
+    assert cloud.approved_release_sha256 == '25a9770826a9b505417cc295d4d74eb8f10ea4652480d00d9624c7ed9aca516b'
+    assert (282572, 'c540774dd72b372b0c28ee446f70e9da9b2bab15483c720ba9269bf514a477eb') in cloud.known_patch_images
     cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB)
 
     assert struct.unpack('<I', bytes.fromhex(cloud.init_table[1]))[0] == (0x2df34 | 1)
@@ -498,7 +507,8 @@ def test_cloud_target_build_and_hook_entry_execution_if_present(tmp_path: Path):
     _call_addr(m, usb_hook, 0, 0x2000e000, 64)
     _call_addr(m, gui_hook, 0)
     hello = m.sent.pop()
-    assert hello[5:10] == bytes([1, ord('N'), ord('S'), 2, patch.PATCH_VERSION]) and hello[25] == 127
+    assert hello[5:10] == bytes([1, ord('N'), ord('S'), 2, patch.PATCH_VERSION]) and hello[25] == 255
+    assert struct.unpack_from('<I', hello, 28)[0] == patch.RELEASE_FLAGS2
     m.control(2)
     assert m.state().active == 1 and 0x2b068 in m.calls
     m.calls.clear()
@@ -512,11 +522,13 @@ def test_beta_20261111_independent_metadata_and_call_decoding():
     beta = patch.target_by_name('beta_20261111_0021')
     assert beta.code_addr == 0x68800
     assert beta.content_end == 0x687dc and beta.alt_content_end == 0x687cc
-    assert beta.approved_release_sha256 == '594f7971888d7d8ad94031e8190adb41fe1ce8d5390d02d6dc089ca55f0e16b8'
-    assert beta.alt_approved_release_sha256 == '01b7e7acf69ffaf88d2a4826d979735a78c609239dec42cfebae6c4f65aa244e'
+    assert beta.approved_release_sha256 == '8a88567a52c8924825e5d76178cf49c133af57b156361bbefe87de4b1984bc02'
+    assert beta.alt_approved_release_sha256 == '078214ca8b6266c3bf45f241f8348cfb2793d49ef2a0e21034174945b902f002'
+    assert (404764, 'a005471d1a8a464b2ed71db312f942196d9108969919d9b12282becd5467a79c') in beta.known_patch_images
+    assert (404764, '8f5b88f15e26d02c07403ff8063978baeef50ffc3fa3e41d9671dc0b9e4e9ad1') in beta.known_patch_images
     assert beta.addrs['OFF_ANIM3_SCR'] == 0xdc and beta.addrs['OFF_ANIM3_TMR'] == 0xfc
     assert beta.addrs['FN_A5_ROUTE'] == 0x10164
-    assert len(beta.hooks) == 7 and len(beta.calls) == 4
+    assert len(beta.hooks) == 8 and len(beta.calls) == 4
     cs = Cs(CS_ARCH_ARM, CS_MODE_THUMB)
 
     assert struct.unpack('<I', bytes.fromhex(beta.init_table[1]))[0] == (0x2e694 | 1)
@@ -534,7 +546,7 @@ def test_beta_20261111_independent_metadata_and_call_decoding():
         assert int(ins[0].op_str.lstrip('#'), 16) == exp_target
 
 
-def test_beta_20261111_unpatch_and_verified_patch_at_0x68800(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_beta_20261111_unpatch_and_verified_patch_at_0x68800(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys):
     """Verify per-target code_addr=0x68800 for unpatch_to_stock, _is_verified_patch_of, and cross-target backup upgrades."""
     bl, factory_bytes, cfg = _factory_boot_and_app()
     orig_beta = patch.target_by_name('beta_20261111_0021')
@@ -542,9 +554,7 @@ def test_beta_20261111_unpatch_and_verified_patch_at_0x68800(tmp_path: Path, mon
     # Synthetic beta stock image: full (with 16-byte DFU suffix at 0x687cc..0x687dc) AND dfu-util stripped!
     syn_stripped = bytearray(b'\xff' * patch.APP_SIZE)
     struct.pack_into('<II', syn_stripped, 0, 0x2000d200, 0x81bd)
-    for _, addr, original, *_ in (*orig_beta.hooks, *orig_beta.calls):
-        syn_stripped[addr - patch.BASE:addr - patch.BASE + 4] = bytes.fromhex(original)
-    syn_stripped[orig_beta.init_table[0] - patch.BASE:orig_beta.init_table[0] - patch.BASE + 4] = bytes.fromhex(orig_beta.init_table[1])
+    _populate_stock_slots(syn_stripped, orig_beta)
     syn_stripped_bytes = bytes(syn_stripped)
 
     syn_stock = bytearray(syn_stripped_bytes)
@@ -606,6 +616,22 @@ def test_beta_20261111_unpatch_and_verified_patch_at_0x68800(tmp_path: Path, mon
     res_t, res_stock, is_stock = patch_screen.resolve_stock_source(patched_full, bl, bak_dir)
     assert res_t.name == 'beta_20261111_0021' and res_stock == syn_stock_bytes and is_stock is False
 
+    # 4. An otherwise valid release built from the other DFU suffix is not interchangeable.
+    monkeypatch.setattr(patch_screen, 'REPO', tmp_path)
+    monkeypatch.setattr(patch, 'prebuilt_ready', lambda: False)
+    capsys.readouterr()
+    for stock, expected, wrong in ((syn_stock_bytes, patched_bytes, stripped_patched_bytes),
+                                   (syn_stripped_bytes, stripped_patched_bytes, patched_bytes)):
+        source = tmp_path / 'synthetic.bin'
+        source.write_bytes(stock)
+        assert patch_screen.main(['--dry-run', '--input', str(source)]) == 0
+        out = capsys.readouterr().out
+        plan = json.loads(out[out.index('{'):])
+        assert plan['approved_sha256'] == plan['patched_sha256'] == patch.digest(expected)
+        monkeypatch.setattr(patch, 'apply_prebuilt', lambda *_: (wrong, {}))
+        with pytest.raises(ValueError, match='SHA-256'):
+            patch_screen._build_release(stock, syn_beta, tmp_path, use_prebuilt=True, allow_unapproved=False)
+
 
 def test_seamless_cdn_base_upgrade_for_old_stock_and_patched_users(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Once OFFICIAL_UPGRADE_TARGET + cdn_url are enabled, Sep 6 users (stock or patched v4) seamlessly upgrade while keeping their Sep 6 backup."""
@@ -620,9 +646,7 @@ def test_seamless_cdn_base_upgrade_for_old_stock_and_patched_users(tmp_path: Pat
     # Synthetic beta raw + padded image served from mock official CDN.
     syn_raw = bytearray(b'\xaa' * (orig_beta.content_end - patch.BASE))
     struct.pack_into('<II', syn_raw, 0, 0x2000d200, 0x81bd)
-    for _, addr, original, *_ in (*orig_beta.hooks, *orig_beta.calls):
-        syn_raw[addr - patch.BASE:addr - patch.BASE + 4] = bytes.fromhex(original)
-    syn_raw[orig_beta.init_table[0] - patch.BASE:orig_beta.init_table[0] - patch.BASE + 4] = bytes.fromhex(orig_beta.init_table[1])
+    _populate_stock_slots(syn_raw, orig_beta)
     syn_raw_bytes = bytes(syn_raw)
     syn_padded = syn_raw_bytes.ljust(patch.APP_SIZE, b'\xff')
 
@@ -682,7 +706,7 @@ def test_seamless_cdn_base_upgrade_for_old_stock_and_patched_users(tmp_path: Pat
             factory_bytes, bytes(bad_bl), cfg, tmp_path / 'bak_bad_bl', allow_unknown_bootloader=True,
         )
 
-    # 4. Pre-DFU gate in main(): Sep 6 v4 proceeds into DFU upgrade WITHOUT --force; Nov 11 v4 skips as already_latest!
+    # 4. An active upgrade target overrides an otherwise current patch on an older stock base.
     monkeypatch.setattr(patch_screen, 'DEFAULT_BACKUP_DIR', tmp_path / 'bak_gate')
     monkeypatch.setattr(patch_screen, 'ensure_aula_hub_closed', lambda: None)
     monkeypatch.setattr(patch_screen, 'ensure_toolchain_ready', lambda: None)
@@ -693,20 +717,20 @@ def test_seamless_cdn_base_upgrade_for_old_stock_and_patched_users(tmp_path: Pat
     entered: list[str] = []
     monkeypatch.setattr(patch_screen, 'enter_dfu_via_hid', lambda expected_path=None: (entered.append('dfu'), (_ for _ in ()).throw(RuntimeError('reached_dfu'))))
 
-    # Sep 6 v4 -> must NOT skip as already_latest!
+    # Sep 6 V6 -> must NOT skip as already_latest!
     monkeypatch.setattr(patch_screen, 'probe_hid_screen', lambda: dict(
         model='Neos75', build=orig_factory.build_string, realtime=True,
-        flags=127, proto_version=2, patch_version=patch.PATCH_VERSION, path='p0',
+        flags=255, flags2=patch.RELEASE_FLAGS2, proto_version=2, patch_version=patch.PATCH_VERSION, path='p0',
     ))
     out_old = io.StringIO()
     monkeypatch.setattr(sys, 'stdout', out_old)
     assert patch_screen.main(['--gui-json']) == 1 and entered == ['dfu']
 
-    # Already on Nov 11 v4 -> skips cleanly as already_latest!
+    # Already on Nov 11 V6 -> skips cleanly as already_latest!
     entered.clear()
     monkeypatch.setattr(patch_screen, 'probe_hid_screen', lambda: dict(
         model='Neos75', build=cdn_beta.build_string, realtime=True,
-        flags=127, proto_version=2, patch_version=patch.PATCH_VERSION, path='p0',
+        flags=255, flags2=patch.RELEASE_FLAGS2, proto_version=2, patch_version=patch.PATCH_VERSION, path='p0',
     ))
     out_new = io.StringIO()
     monkeypatch.setattr(sys, 'stdout', out_new)
@@ -789,7 +813,7 @@ def test_resolve_external_ui_plan_skip_local_mismatch_and_cdn(tmp_path: Path, mo
     assert plan3 is not None and reason3 == 'local_bundle' and plan3.sha256 == pack_a.payload_sha256
 
 
-def test_patch_screen_cli_guards_and_dry_run(tmp_path, monkeypatch):
+def test_patch_screen_cli_guards_and_dry_run(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(patch_screen, 'REPO', tmp_path)  # Keep offline build outputs out of the repository.
     with pytest.raises(SystemExit) as exc_info:
         patch_screen.main(['--input', str(patch.BACKUP)])
@@ -797,6 +821,11 @@ def test_patch_screen_cli_guards_and_dry_run(tmp_path, monkeypatch):
 
     rc = patch_screen.main(['--dry-run', '--backup', str(patch.BACKUP.parent)])
     assert rc == 0
+    out = capsys.readouterr().out
+    plan = json.loads(out[out.index('{'):])
+    assert plan['patch_version'] == 6 and plan['flags'] == 255 and plan['flags2'] == 0x43F
+    assert plan['variant'] == 'release' and not plan['experimental']
+    assert plan['patched_sha256'] == plan['approved_sha256'] == patch.TARGETS[0].approved_release_sha256
     rc_restore = patch_screen.main(['--dry-run', '--restore', '--backup', str(patch.BACKUP.parent)])
     assert rc_restore == 0
 
@@ -835,10 +864,7 @@ def cloud_stock(monkeypatch):
         return patch.check_input(path.read_bytes())
     data = bytearray(b'\xff' * patch.APP_SIZE)
     struct.pack_into('<II', data, 0, 0x2000c548, 0x81bd)
-    for _, addr, original, *_ in (*target.hooks, *target.calls):
-        data[addr - patch.BASE:addr - patch.BASE + 4] = bytes.fromhex(original)
-    addr, original = target.init_table
-    data[addr - patch.BASE:addr - patch.BASE + 4] = bytes.fromhex(original)
+    _populate_stock_slots(data, target)
     target = replace(target, sha256=hashlib.sha256(data).hexdigest())
     monkeypatch.setattr(patch, 'TARGETS', (patch.TARGETS[0], target))
     return target, bytes(data)
@@ -952,7 +978,7 @@ def test_offline_restore_from_patch_dump_and_trimmed_release(tmp_path, capsys):
         assert patch_screen.main(['--dry-run', '--restore', '--restore-source', 'unpatch', '--input', str(path)]) == 0
         payload = json.loads(capsys.readouterr().out.split('\n', 1)[1])
         assert payload['device_state'] == 'patched'
-        assert payload['sha256'] == target.sha256 and payload['sectors'] == 69
+        assert payload['sha256'] == target.sha256 and payload['sectors'] == 70
     for mode in ('unpatch', 'backup', 'invalid'):
         with pytest.raises(SystemExit) as exc:
             patch_screen.main(['--dry-run', '--restore-source', mode])
@@ -996,7 +1022,7 @@ def run_firmware_job(tmp_path, monkeypatch):
             assert lock.exists() and now >= 20
             probes.append(now)
             return dict(model='Neos75', build=target.build_string, realtime='--restore' not in args,
-                        flags=127, proto_version=2, patch_version=patch.PATCH_VERSION)
+                        flags=255, flags2=patch.RELEASE_FLAGS2, proto_version=2, patch_version=patch.PATCH_VERSION)
 
         def resume(client, was_running):
             assert was_running and not lock.exists()
@@ -1137,6 +1163,28 @@ def test_gui_repatch_after_official_overwrite(run_firmware_job):
     image, = r.writes
     assert hashlib.sha256(image).hexdigest() == patch.TARGETS[0].approved_release_sha256
     assert patch.unpatch_to_stock(r.app) == (patch.TARGETS[0], r.stock, 'patched')
+
+
+@pytest.mark.parametrize('fail_once', [False, True])
+def test_gui_upgrade_before_ep0_without_backup(run_firmware_job, monkeypatch, fail_once):
+    """A registered pre-V6 layout must upgrade and retain a fully verified stock rollback image."""
+    target = patch.TARGETS[0]
+    assert (282572, 'f1f4698fe3d5a9ced36a230715a739e9a25a52eb40113471441e17506bb272b8') in target.known_patch_images
+    _, stock, _ = _factory_boot_and_app()
+    old = device_snapshot(target, stock, 'patched').rstrip(b'\xff')
+    known = (*target.known_patch_images, (len(old), patch.digest(old)))
+    monkeypatch.setattr(patch, 'TARGETS', (replace(target, known_patch_images=known), *patch.TARGETS[1:]))
+    result = run_firmware_job('patched', args=(), fail_once=fail_once)
+    assert result.prompts[0]['details']['source_kind'] == 'device_patch'
+    assert patch_screen.verify_backup_dir(result.backup, expected_serial='SN', require_manifest=True)[2] == stock
+    if fail_once:
+        assert result.rc == 1 and '已自动恢复原厂' in result.terminal['message']
+        assert result.app == stock and not result.probes
+    else:
+        assert result.rc == 0 and result.terminal['info']['patch_version'] == 6
+        assert result.terminal['info']['flags2'] == 0x43F and result.probes == [20]
+        assert patch.digest(result.writes[0]) == target.approved_release_sha256
+        assert patch.unpatch_to_stock(result.app)[1] == stock
 
 
 @pytest.mark.skipif(not shutil.which('node'), reason='requires Node for Electron IPC contract')
@@ -1438,6 +1486,8 @@ def test_gui_patch_uses_prebuilt_without_downloading_toolchain(run_firmware_job,
 
     r = run_firmware_job('stock', args=())
     assert r.rc == 0 and r.terminal['mode'] == 'patch' and r.probes == [20]
+    assert r.prompts[0]['details']['patch_version'] == 6 and r.prompts[0]['details']['flags2'] == 0x43F
+    assert r.terminal['info']['flags2'] == 0x43F and '无需发送图像' in r.terminal['summary']
     image, = r.writes
     assert hashlib.sha256(image).hexdigest() == patch.TARGETS[0].approved_release_sha256
     step_titles = [e['title'] for e in r.events if e['type'] == 'step']
@@ -1455,6 +1505,8 @@ def test_probe_json_reports_prebuilt_and_bundled_zadig(tmp_path: Path, capsys: p
 
     assert patch_screen.main(['--probe-json', '--backup', str(tmp_path / 'bak')]) == 0
     before = json.loads(capsys.readouterr().out)
+    assert before['latest_patch_version'] == 6 and before['latest_flags'] == 255 and before['latest_flags2'] == 0x43F
+    assert before['supported_targets'] and not any(t['hw_verified'] for t in before['supported_targets'])
     assert before['prebuilt_ready'] is False
     assert before['patch_engine'] == 'toolchain'
     assert before['zadig_bundled'] is False
@@ -1463,6 +1515,8 @@ def test_probe_json_reports_prebuilt_and_bundled_zadig(tmp_path: Path, capsys: p
     zadig.write_bytes(b'MZ-fake-zadig')
     assert patch_screen.main(['--probe-json', '--backup', str(tmp_path / 'bak')]) == 0
     after = json.loads(capsys.readouterr().out)
+    assert after['latest_patch_version'] == 6 and after['latest_flags2'] == 0x43F
+    assert not any(t['hw_verified'] for t in after['supported_targets'])
     assert after['prebuilt_ready'] is True
     assert after['patch_engine'] == 'prebuilt'
     assert after['zadig_bundled'] is (sys.platform == 'win32')
@@ -1526,8 +1580,14 @@ def test_open_dfu_bundled_zadig_prompt_and_pnp_retry(tmp_path: Path, monkeypatch
     assert any('打开内置驱动工具（Zadig）' in s for s in details['steps'])
 
 
-def test_patch_version_upgrade_gate_distinguishes_v3_and_v4(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """v3 (flags=127, patch_version=3) proceeds into upgrade without --force; v4 skips as already_latest."""
+@pytest.mark.parametrize('version, flags, flags2, skip', [
+    (4, 127, 0, False), (5, 255, 0x3F, False), (5, 255, 0x43F, False),
+    (6, 255, 0x43F, True), (6, 255, None, False), (6, 255, 0x3F, False),
+    (6, 127, 0x43F, False), (6, 255, 0xC3F, False),
+    (7, 255, 0xC3F, True), (7, 255, 0x47F, False), (7, 255, 0x43E, False),
+])
+def test_patch_version_upgrade_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version, flags, flags2, skip):
+    """V5 dual has the same capability bits as V6, but must still upgrade without --force."""
     monkeypatch.setenv('NEOS75_HOME', str(tmp_path / 'home'))
     monkeypatch.setattr(patch_screen, 'DEFAULT_BACKUP_DIR', tmp_path / 'bak')
     monkeypatch.setattr(patch_screen, 'ensure_aula_hub_closed', lambda: None)
@@ -1544,26 +1604,19 @@ def test_patch_version_upgrade_gate_distinguishes_v3_and_v4(tmp_path: Path, monk
 
     monkeypatch.setattr(patch_screen, 'enter_dfu_via_hid', fake_enter)
 
-    # Already on latest v4 -> clean already_latest without entering DFU.
-    monkeypatch.setattr(patch_screen, 'probe_hid_screen', lambda: dict(
-        model='Neos75', build='V1.0.3 Sep  6 2026 23:18:16', realtime=True,
-        flags=127, proto_version=2, patch_version=patch.PATCH_VERSION, path='p0',
-    ))
-    out_v4 = io.StringIO()
-    monkeypatch.setattr(sys, 'stdout', out_v4)
-    assert patch_screen.main(['--gui-json']) == 0
-    events_v4 = [json.loads(line) for line in out_v4.getvalue().splitlines()]
-    assert events_v4[-1]['mode'] == 'already_latest' and entered == []
-
-    # On older v3 (patch_version=3, flags=127) -> proceeds to DFU upgrade WITHOUT --force!
-    monkeypatch.setattr(patch_screen, 'probe_hid_screen', lambda: dict(
-        model='Neos75', build='V1.0.3 Sep  6 2026 23:18:16', realtime=True,
-        flags=127, proto_version=2, patch_version=3, path='p0',
-    ))
-    out_v3 = io.StringIO()
-    monkeypatch.setattr(sys, 'stdout', out_v3)
-    assert patch_screen.main(['--gui-json']) == 1
-    assert entered == ['dfu']
+    info = dict(model='Neos75', build=patch.TARGETS[0].build_string, realtime=True,
+                flags=flags, proto_version=2, patch_version=version, path='p0')
+    if flags2 is not None:
+        info['flags2'] = flags2
+    monkeypatch.setattr(patch_screen, 'probe_hid_screen', lambda: info)
+    output = io.StringIO()
+    monkeypatch.setattr(sys, 'stdout', output)
+    rc = patch_screen.main(['--gui-json'])
+    terminal = json.loads(output.getvalue().splitlines()[-1])
+    if skip:
+        assert rc == 0 and terminal['mode'] == 'already_latest' and entered == []
+    else:
+        assert rc == 1 and 'reached_dfu_upgrade' in terminal['message'] and entered == ['dfu']
 
 
 def test_backup_free_registered_patch_upgrade_and_corrupted_rejection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -1585,6 +1638,9 @@ def test_backup_free_registered_patch_upgrade_and_corrupted_rejection(tmp_path: 
         assert src_v3l.source_kind == 'device_patch' and src_v3l.build_stock_app == factory_bytes
 
     v3_img = bytearray(patched_img)
+    for site, _ in patch.EP0_IRQ[patch.TARGETS[0].name]:
+        off = site - patch.BASE
+        v3_img[off:off + 4] = factory_bytes[off:off + 4]
     v3_img[-4:] = b'V3RL'
     v3_bytes = bytes(v3_img)
     v3_full = v3_bytes + b'\xff' * (patch.APP_SIZE - len(v3_bytes))
@@ -1603,12 +1659,19 @@ def test_backup_free_registered_patch_upgrade_and_corrupted_rejection(tmp_path: 
     assert src.backup_saved_new is True and (fresh_bak / 'app_8000_7F000.bin').read_bytes() == factory_bytes
 
     # 2. Corrupted runtime bytes on a known target MUST be rejected and NEVER trigger Option C fallback.
-    corrupted_rt = bytearray(patched_full)
+    corrupted_rt = bytearray(v3_full)
     corrupted_rt[patch.CODE - patch.BASE + 20] ^= 0xFF
     with pytest.raises(ValueError, match='官方补丁镜像'):
         patch_screen.resolve_patch_source(
             bytes(corrupted_rt), bl, cfg, tmp_path / 'corrupt_rt_bak', dev_serial='SN1', allow_cloud_fallback=True,
         )
+    # A V6 image with changed code cannot acquire the extra EP0 slots via a developer override.
+    corrupted_v6 = bytearray(patched_full)
+    corrupted_v6[patch.CODE - patch.BASE + 20] ^= 0xFF
+    assert not patch_screen._is_verified_patch_of(bytes(corrupted_v6), factory_bytes, orig_target, allow_unregistered=True)
+    with pytest.raises(ValueError, match='已报告运行实时补丁'):
+        patch_screen.resolve_patch_source(bytes(corrupted_v6), bl, cfg, tmp_path / 'corrupt_v6',
+                                          hid_was_realtime=True, allow_cloud_fallback=True)
 
     # 3. Corrupted STOCK code region inside a patched image (carries runtime magic at CODE+) MUST NOT trigger Option C!
     corrupted_stock = bytearray(patched_full)
@@ -1629,27 +1692,27 @@ def test_backup_free_registered_patch_upgrade_and_corrupted_rejection(tmp_path: 
             v3_full, bl, cfg, bad_bak, dev_serial='SN1', allow_cloud_fallback=True, hid_was_realtime=True,
         )
 
-    # 5. Post-flash boot verification MUST reject v3 when expecting v4, and accept v4 and future v5+ flags.
+    # 5. Post-flash verification rejects even V5 dual when V6 was requested.
     monkeypatch.setattr(patch_screen, 'wait_for_reboot_silence', lambda _: None)
     monkeypatch.setattr(patch_screen, 'probe_hid_screen', lambda: dict(
-        model='Neos75', build='V1.0.3', realtime=True, flags=127, proto_version=2, patch_version=3,
+        model='Neos75', build='V1.0.3', realtime=True, flags=255, flags2=0x43F, proto_version=2, patch_version=5,
     ))
-    with pytest.raises(RuntimeError, match='patch_version >= 4'):
-        patch_screen.wait_and_verify_boot(0.0, True, fresh_bak, min_patch_version=4)
+    with pytest.raises(RuntimeError, match='patch_version >= 6'):
+        patch_screen.wait_and_verify_boot(0.0, True, fresh_bak)
     monkeypatch.setattr(patch_screen, 'probe_hid_screen', lambda: dict(
-        model='Neos75', build='V1.0.3', realtime=True, flags=255, proto_version=2, patch_version=5,
+        model='Neos75', build='V1.0.3', realtime=True, flags=255, flags2=0x43F, proto_version=2, patch_version=6,
     ))
-    assert patch_screen.wait_and_verify_boot(0.0, True, fresh_bak, min_patch_version=4)['patch_version'] == 5
+    assert patch_screen.wait_and_verify_boot(0.0, True, fresh_bak)['patch_version'] == 6
 
 
-def _make_synthetic_aula_stock(factory_bytes: bytes, build_banner: bytes, *, extend_past_4cfff: bool = False) -> bytes:
+def _make_synthetic_aula_stock(factory_bytes: bytes, build_banner: bytes, *, extend_past_release: bool = False) -> bytes:
     """Create a realistic unknown AULA stock App image with a valid USB DFU 1.1 suffix & inverted CRC-32."""
     import zlib
     orig_end = patch.TARGETS[0].content_end - patch.BASE
     body = bytearray(factory_bytes[:orig_end - 16].replace(b'V1.0.3 Sep  6 2026 23:18:16', build_banner))
-    if extend_past_4cfff:
-        # Grow past 0x4CFFF (offset 0x45000+) to test trailing-sector FF cleanup and full custom restore.
-        body.extend(b'\xaa' * (0x45120 - len(body)))
+    if extend_past_release:
+        # Grow past the last V6 sector to test trailing-sector FF cleanup and full custom restore.
+        body.extend(b'\xaa' * (0x46120 - len(body)))
     prefix = bytes.fromhex('ffff00104255000155464410')
     payload = bytes(body) + prefix
     crc = (~zlib.crc32(payload)) & 0xFFFFFFFF
@@ -1664,7 +1727,7 @@ def test_option_c_cdn_verify_tamper_and_full_custom_stock_lifecycle(tmp_path: Pa
     factory_target = patch.TARGETS[0]
 
     custom_build = 'V1.0.2 Aug 15 2026 10:00:00'
-    custom_bytes = _make_synthetic_aula_stock(factory_bytes, custom_build.encode('ascii'), extend_past_4cfff=True)
+    custom_bytes = _make_synthetic_aula_stock(factory_bytes, custom_build.encode('ascii'), extend_past_release=True)
     hid_ok = {'realtime': False, 'model': 'ZG06_2.31_V2.0', 'build': custom_build}
 
     # 1. Tampered CDN payload MUST be rejected strictly before any write.
@@ -1754,7 +1817,7 @@ def test_option_c_cdn_verify_tamper_and_full_custom_stock_lifecycle(tmp_path: Pa
     # Offline --dry-run --restore --restore-source backup accepts the verified custom_stock backup.
     assert patch_screen.run_dry(bak_dir / 'app_8000_7F000.bin', bak_dir, restore=True, restore_source='backup') == 0
 
-    # Trailing sector past 0x4CFFF gets padded with 0xFF so resulting flash matches a clean registered patch!
+    # Trailing sectors past the release get padded with 0xFF so flash matches a clean registered patch.
     patched_img, _ = patch.build(src.build_stock_app, 'release', tmp_path / 'opt_c_build')
     write_img = patch_screen._pad_patch_write_image(patched_img, custom_bytes)
     assert len(write_img) > len(patched_img) and len(write_img) % dfu_flash.SECTOR == 0
@@ -1902,7 +1965,7 @@ def test_restore_blocks_cross_version_downgrade_and_preserves_intact_custom_stoc
     patch_screen.ensure_verified_backup(old_bak, bl, factory_bytes, cfg, factory_target, device_serial='UB32')
 
     newer_build = 'V1.0.4 Dec 20 2026 12:00:00'
-    newer_stock = _make_synthetic_aula_stock(factory_bytes, newer_build.encode('ascii'), extend_past_4cfff=True)
+    newer_stock = _make_synthetic_aula_stock(factory_bytes, newer_build.encode('ascii'), extend_past_release=True)
 
     # 1. Auto and unpatch modes detect intact unknown stock immediately -> device_stock (zero write / already_stock).
     for mode in ('auto', 'unpatch'):

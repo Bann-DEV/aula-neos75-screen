@@ -43,11 +43,11 @@ class StockGUI(Machine):
         super().__init__(variant,cpu_model=UC_CPU_ARM_CORTEX_M7,build_dir=build_dir)
         self.native = True
         self.uc.mem_map(0xe000e000,0x2000)
-        self.uc.mem_map(0x4000c000,0x1000)
         self.uc.mem_map(0x70000000,0x800000)
         self.uc.mem_write(0xe000ed88,struct.pack('<I',0xf << 20))
         self.uc.reg_write(UC_ARM_REG_FPEXC,0x40000000)
         self.stubs = {0x32034:self.send,0x11dbc:lambda:0,0x2307c:lambda:0,
+                      0x1dadc:self.backlight_set,
                       0x8fd0:lambda:0,0x8fb0:lambda:0,0x8f68:self.erase,
                       0x90e8:self.program,0x30ee4:self.jpeg_wait,
                       0x2f63c:self.key_create,0x2f680:self.key_put,0x2f560:self.key_get}
@@ -92,9 +92,9 @@ class StockGUI(Machine):
             off=0x44+i*0x4c
             struct.pack_into('<III',header,off,0x10000,0,len(jpg))
             header[off+12:off+12+len(name)]=name
-        self.uc.mem_write(0x80010000,bytes(header))
-        self.uc.mem_write(0x2000bd0c,struct.pack('<I',0x80010000))
-        self.uc.mem_write(0x2000bd10,struct.pack('<I',0x80010000))
+        self.uc.mem_write(0x80070000,bytes(header))
+        self.uc.mem_write(0x2000bd0c,struct.pack('<I',0x80070000))
+        self.uc.mem_write(0x2000bd10,struct.pack('<I',0x80070000))
         self.uc.mem_write(0x200045f4,struct.pack('<I',0x70090000))
         self.uc.mem_write(0x200045f8,struct.pack('<I',0x700b0000))
         self.uc.mem_write(0x700a0000,jpg)
@@ -102,15 +102,15 @@ class StockGUI(Machine):
         persisted=io.BytesIO(); Image.new('RGB',(320,320),'red').save(persisted,'JPEG',quality=75)
         body=persisted.getvalue()
         self.uc.mem_write(0x70001000,b'UB'+struct.pack('<HHH',320,320,1)+b'\0'+struct.pack('>I',len(body))+body)
-        self.call('driver_init',0x80001000)
+        self.call('driver_init',0x80060000)
         # Clip the virtual panel, not the application's 480x360 object geometry;
         # software pixel blending is irrelevant to configuration provenance.
-        self.uc.mem_write(0x80001000,struct.pack('<HH',64,48))
-        self.call('buffer_init',0x80001100,0x80020000,0,64*48)
-        self.uc.mem_write(0x8000100c,struct.pack('<I',0x80001100))
+        self.uc.mem_write(0x80060000,struct.pack('<HH',64,48))
+        self.call('buffer_init',0x80060100,0x80061000,0,64*48)
+        self.uc.mem_write(0x8006000c,struct.pack('<I',0x80060100))
         # A virtual panel completes flush synchronously using stock flush_ready.
-        self.uc.mem_write(0x80001014,struct.pack('<I',0x20825))
-        self.display=self.call('display_register',0x80001000)
+        self.uc.mem_write(0x80060014,struct.pack('<I',0x20825))
+        self.display=self.call('display_register',0x80060000)
         self.symbols.update(app_gui_boot=0xecc0,timer_handler=0x2c648)
         self.uc.mem_write(0x20000004,struct.pack('<I',0x5a5a5a5a))
         self.call('app_gui_boot',0x2000349c)
@@ -180,14 +180,33 @@ class StockGUI(Machine):
         if self.dma_pending:
             self.dma_pending=False
             read=lambda off:struct.unpack('<I',uc.mem_read(0x4000c008+off,4))[0]
-            control=read(0); n=((read(0x38)>>16)+1)*2; dst=read(0x28)
-            if control&0x300==0x300: payload=struct.pack('<H',read(0x34)&65535)*(n//2)
-            else: payload=bytes(uc.mem_read(read(8),n))
-            for start,end in WATCH:
-                lo,hi=max(start,dst),min(end,dst+n)
-                for a in range(lo,hi):
-                    self.write_trace(uc,0,a,1,payload[a-dst],None)
-            uc.mem_write(dst,payload)
+            control=read(0); nlr=read(0x38)
+            w=(nlr>>16)+1; h=(nlr&0xffff)+1
+            dst=read(0x28); o_off=read(0x2c); dst_stride=w+o_off
+            if control&0x300==0x300:
+                row=struct.pack('<H',read(0x34)&65535)*w
+                if o_off==0:
+                    payload=row*h
+                    for start,end in WATCH:
+                        lo,hi=max(start,dst),min(end,dst+len(payload))
+                        for a in range(lo,hi):
+                            self.write_trace(uc,0,a,1,payload[a-dst],None)
+                    uc.mem_write(dst,payload)
+                else:
+                    for r in range(h):
+                        uc.mem_write(dst+r*dst_stride*2,row)
+            else:
+                src=read(8); fg_off=read(0xc); src_stride=w+fg_off
+                if o_off==0 and fg_off==0:
+                    payload=bytes(uc.mem_read(src,w*h*2))
+                    for start,end in WATCH:
+                        lo,hi=max(start,dst),min(end,dst+len(payload))
+                        for a in range(lo,hi):
+                            self.write_trace(uc,0,a,1,payload[a-dst],None)
+                    uc.mem_write(dst,payload)
+                else:
+                    for r in range(h):
+                        uc.mem_write(dst+r*dst_stride*2,bytes(uc.mem_read(src+r*src_stride*2,w*2)))
             uc.mem_write(0x4000c008,struct.pack('<I',control&~1))
         if address==0x7e000: uc.emu_stop(); return
         while self.shadow and self.shadow[-1]['return']==address:

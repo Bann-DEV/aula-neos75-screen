@@ -3,8 +3,9 @@
 "use strict";
 
 const ZADIG_URL = "https://zadig.akeo.ie/";
-const LATEST_PATCH_VERSION = 4;
-const LATEST_FLAGS = 127;
+const LATEST_PATCH_VERSION = 6;
+const LATEST_FLAGS = 255;
+const LATEST_FLAGS2 = 0x43f;
 
 /**
  * @param {object} deps
@@ -147,14 +148,15 @@ function createFlasher(deps) {
       fake: FAKE,
       platform: processObj.platform,
       scriptFound: fs.existsSync(paths.script),
+      latest_patch_version: LATEST_PATCH_VERSION,
+      latest_flags: LATEST_FLAGS,
+      latest_flags2: LATEST_FLAGS2,
       state: snapshotFlasherState(),
     });
     if (!SUPPORTED_OS || !fs.existsSync(paths.script) || SHOTS || FAKE) {
       return Promise.resolve({
         ...makeBase(),
         supports_cloud_fallback: true,
-        latest_patch_version: LATEST_PATCH_VERSION,
-        latest_flags: LATEST_FLAGS,
         prebuilt_ready: false,
         patch_engine: "toolchain",
         zadig_bundled: false,
@@ -163,7 +165,7 @@ function createFlasher(deps) {
         dfu_present: false,
         aula_hub_running: false,
         supported_targets: [
-          { name: "factory_20260906_2318", build_string: "V1.0.3 Sep  6 2026 23:18:16", hw_verified: true },
+          { name: "factory_20260906_2318", build_string: "V1.0.3 Sep  6 2026 23:18:16", hw_verified: false },
           { name: "cloud_20260906_2047", build_string: "V1.0.3 Sep  6 2026 20:47:09", hw_verified: false },
           { name: "beta_20261111_0021", label: "2026-11 内测版", build_string: "V1.0.3 Nov 11 2026 00:21:02", cdn_ready: false, hw_verified: true },
         ],
@@ -440,4 +442,4 @@ function createFlasher(deps) {
   };
 }
 
-module.exports = { createFlasher, ZADIG_URL, LATEST_PATCH_VERSION, LATEST_FLAGS };
+module.exports = { createFlasher, ZADIG_URL, LATEST_PATCH_VERSION, LATEST_FLAGS, LATEST_FLAGS2 };

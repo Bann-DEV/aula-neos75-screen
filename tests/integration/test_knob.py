@@ -82,7 +82,12 @@ def test_proto2_hello_and_status_fields(variant: str) -> None:
     try:
         hello = value.screen.hello()
         assert hello.realtime and hello.knob
-        assert (hello.proto_version, hello.patch_version) == (2, 4)
+        assert (hello.proto_version, hello.patch_version) == (2, 6)
+        assert hello.flags2 == 0x43F and hello.dual_hid
+        assert hello.flags == 255 and hello.ext_caps
+        assert (hello.direct_fb and hello.batch_region and hello.solid_fill
+                and hello.live_backlight and hello.button_events and hello.hw_diag)
+        assert (hello.max_region_bytes, hello.cache_pool_bytes, hello.rx_ring_slots) == (172800, 172800, 64)
         assert hello.host_timeout_ms == 10000
         assert (hello.canvas_w, hello.canvas_h, hello.image_w, hello.image_h) == (480, 360, 480, 360)
         assert hello.max_frame_bytes == 172804 and hello.buffers == 1
@@ -122,8 +127,9 @@ def test_knob_hides_and_returns_to_black_slot(link: Link) -> None:
     assert screen.visible and screen.armed
     assert link.events() == [KnobEvent(-1), VisibilityEvent(True, 1)]
     assert machine.objects[machine.state().image]["hidden"]
+    flips_before = machine.state().flips
     assert screen.show_rgb565(b"\xe0\x07" * 4, width=2, height=2).shown
-    assert not machine.objects[machine.state().image]["hidden"]
+    assert machine.state().flips == flips_before + 1
     assert screen.status().frames_ok == 2
 
 
@@ -406,7 +412,7 @@ def test_release_firmware_turns_the_knob_from_the_pc() -> None:
     value = Link("release")
     try:
         hello = value.screen.hello()
-        assert hello.knob and hello.test_knob and hello.knob_takeover and hello.flags == 127
+        assert hello.knob and hello.test_knob and hello.knob_takeover and hello.flags == 255
         value.screen.inject_knob(1)   # a stock page step: refused firmware would raise ProtocolError
     finally:
         value.screen.close(leave=False)
@@ -454,7 +460,7 @@ def test_sdk_page_cache_is_shown_by_the_knob_on_the_real_firmware(link: Link) ->
     screen, machine = link.screen, link.machine
     assert screen.capabilities.page_cache
     screen.enter()
-    assert screen.set_pages(3) == 0 and screen.cache_slot_bytes == ((0x7E900 - 345600 - 81920) // 3) & ~3
+    assert screen.set_pages(3) == 0 and screen.cache_slot_bytes == (screen.capabilities.cache_pool_bytes // 3) & ~3
     assert screen.show(Image.new("RGB", (480, 360), "black")).shown
     picture = encode_jpeg(Image.new("RGB", (480, 360), (200, 30, 30)), 60, optimize=True,
                           max_bytes=screen.cache_slot_bytes)
@@ -464,7 +470,7 @@ def test_sdk_page_cache_is_shown_by_the_knob_on_the_real_firmware(link: Link) ->
     screen.inject_knob(1)
     link.publish()
     assert screen.page == 1 and screen.visible
-    decoded = bytes(machine.uc.mem_read(0x800FE604, 4))
+    decoded = bytes(machine.uc.mem_read(machine.state().front, 4))
     assert decoded == (zlib.crc32(picture) & 0xFFFF).to_bytes(2, "little") * 2
     with pytest.raises(ValueError):
         screen.cache_page(0, encode_jpeg(Image.new("RGB", (320, 320)), 80))

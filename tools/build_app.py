@@ -108,6 +108,8 @@ FLASHER_FILES = (
     ("firmware/make_patch.py", "flasher/firmware/make_patch.py"),
     ("firmware/runtime.c", "flasher/firmware/runtime.c"),
     ("firmware/runtime.ld", "flasher/firmware/runtime.ld"),
+    ("firmware/hid_feature.h", "flasher/firmware/hid_feature.h"),
+    ("firmware/dual_hid.h", "flasher/firmware/dual_hid.h"),
     ("tools/dfu_ops.py", "flasher/tools/dfu_ops.py"),
     ("tools/fw_bundle.py", "flasher/tools/fw_bundle.py"),
     ("tools/flash.py", "flasher/tools/flash.py"),
@@ -708,8 +710,18 @@ def design(res_dir: Path | None = None, *, sync_fonts: bool = True) -> None:
     fake = base / "sdk" / "tests"
     fake.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / "sdk" / "tests" / "fake_device.py", fake / "fake_device.py")
-    shutil.copytree(ROOT / ".claude" / "skills" / "neos75-screen", base / "skill", dirs_exist_ok=True)
-    shutil.copy2(ROOT / "sdk" / "src" / "neos75screen" / "service" / "API.md", base / "skill" / "API.md")
+    copy_skill(base / "skill")
+
+
+def copy_skill(target: Path) -> None:
+    """Keep relative references usable when an agent reads the installed SKILL.md directly."""
+    shutil.copytree(ROOT / ".claude" / "skills" / "neos75-screen", target, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    api = "sdk/src/neos75screen/service/API.md"
+    shutil.copy2(ROOT / api, target / "API.md")
+    entry = target / "SKILL.md"
+    text = entry.read_text(encoding="utf-8").replace(f"](../../../{api})", "](API.md)")
+    entry.write_text(text, encoding="utf-8", newline="\n")
 
 
 def build_info(version: str, arch: str | None = None, res_dir: Path | None = None) -> None:
@@ -831,11 +843,14 @@ def _smoke_flasher_clean_env(exe: Path, resources: Path, env: dict[str, str], sa
                   "patch_screen.find_dfu_device = lambda: (None, None); "
                   "patch_screen.dfu_ops.windows_dfu_problem = lambda: None; "
                   "raise SystemExit(patch_screen.main(['--probe-json']))")
-    out = subprocess.check_output([str(exe), "-B", "-c", probe_code], env=env, text=True)
+    # patch_screen writes UTF-8 even on Windows hosts with a GBK console.
+    out = subprocess.check_output([str(exe), "-B", "-c", probe_code], env=env, encoding="utf-8")
     info = json.loads(out.strip())
     assert info.get("supported") is True, f"flasher unsupported in bundle: {info}"
     assert info.get("supports_backup_free_restore") is True, info
     assert info.get("prebuilt_ready") is True, f"prebuilt patches not ready in bundle: {info}"
+    assert info.get("latest_patch_version") == make_patch.PATCH_VERSION, info
+    assert info.get("latest_flags2") == make_patch.RELEASE_FLAGS2, info
     assert info.get("patch_engine") == "prebuilt", f"unexpected patch engine: {info}"
     assert info.get("toolchain_ready") is False, f"clean env unexpectedly saw toolchain: {info}"
     assert info.get("zadig_bundled") is (not MAC), f"bundled Zadig missing in bundle: {info}"

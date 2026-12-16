@@ -297,6 +297,73 @@ write. SDK: `Screen.set_knob_takeover(on)` (sent again after every ENTER while w
 the knob actions of the service (`knobmap`) switch it on while screen-knob turns are mapped, or while the knob
 is held down when only "turn while held" is mapped.
 
+### 5.3h v5 Direct Display, Batch Primitives, Live Backlight & Button Events (HELLO `flags` bit 7)
+
+Firmware patch v5 sets `HELLO.flags` bit 7 (`0x80`, `flags = 0xFF`) while keeping `proto_version = 2` so older
+hosts continue to parse bytes `0..22` unchanged. When bit 7 is set, HELLO appends 13 bytes after
+`host_timeout_ms`:
+
+```
+flags2 u32 LE | max_region_bytes u32 LE | cache_pool_bytes u32 LE | rx_ring_slots u8
+```
+
+- `flags2` bits:
+  - bit 0 (`0x0001`): **Direct LCD double-buffer + DMA2D**. While the realtime slot is visible, a `flush_cb`
+    hook prevents LVGL from touching the stock LCD Layer 0 framebuffer (`0x80001058`). Full 480x360 frames
+    decode via hardware JPEG straight into the off-screen back buffer (`0x80001058` / `0x800FE604`) and flip
+    atomically on VSYNC (`LCD->L[0].ADDR` + `LCD->CR |= 0x8000`), bypassing LVGL's 15 ms redraw pipeline.
+    Single and batch regions blit straight to the active front buffer via SWM341 hardware DMA2D (`0x4000C008`).
+    The region scratch moves to the idle staging pool (`0x800A9E00`, 172800 bytes = 86400 pixels), expanding the
+    page cache pool behind `0x800FE604` to 172800 bytes. The HID input ring expands to 64 slots (`rx_ring_slots`).
+    Leaving the slot copies the visible buffer back to `0x80001058` if needed, restores `LCD->L[0].ADDR`, and
+    hands control back to LVGL cleanly.
+  - bit 1 (`0x0002`): **Batch region frames (`'U','M'`)**. A `5A` stream starting with `'U','M', count u8, 0`
+    (`1 <= count <= 8`) followed by `count` records of `x u16, y u16, w u16, h u16, jpeg_len u32` (big-endian)
+    + baseline JPEG bytes + `0..3` zero padding bytes to a 4-byte multiple. All records are validated atomically
+    before any pixel is written (same geometry rules as `'U','R'`, against `max_region_bytes`), then decoded and
+    blitted via hardware DMA2D in one stream with one frame-done event.
+  - bit 2 (`0x0004`): **Hardware DMA2D solid rectangle fill (`'U','F'`)**. A `5A` stream starting with
+    `'U','F', count u16 BE` (`1 <= count <= 128`) followed by `count` records of `x u16, y u16, w u16, h u16,
+    rgb565 u16` (big-endian, 10 bytes each). Requires an active 480x360 canvas (else status `06`); any nonzero
+    rectangle inside 480x360 is allowed (no even/16-pixel alignment required). Validated atomically before any
+    fill, then executed via hardware DMA2D R2M directly onto the front buffer.
+  - bit 3 (`0x0008`): **RAM-only live backlight (`A5 3B 08`)**. `A5 3B 00 03 00 08 arg cs` sets the hardware PWM
+    backlight directly without touching flash (`arg` `0..100` percent, or `0xFF` to restore stock brightness).
+    Requires an armed session (else `EE`). Reply: `08 status effective_percent override`. Leaving the slot,
+    `LEAVE`, or host timeout always restores the stock brightness from RAM.
+  - bit 4 (`0x0010`): **Hardware button / hold events (`23`)**. Non-turn key codes arriving at `rt_key` while
+    armed emit `A5 3B 00 06 00 23 button_id action raw_code taken cs` (`action`: `1` press, `2` hold, `0` release;
+    `taken`: `1` when `rt.active || rt.takeover`, swallowing the code from stock LVGL, else `0`). When bit 0 of
+    `flags` is also set, `A5 3B 00 04 00 31 key_id key_state cs` (`0 <= key_id <= 9`, `key_state` in `0, 6`)
+    queues a test button event through the stock key queue (`31 00` or `31 EE`).
+  - bit 5 (`0x0020`): **Read-only hardware diagnostics (`A5 3B 09`)**. Returns `09` followed by `<BBBBIIIIIBB`:
+    `direct`, `bl_override`, `bl_percent`, `stock_bl_percent`, `overflow_count`, `dma2d_ops`, `flips`,
+    `lcd_l0_addr`, `front_addr`, `ring_peak`, `tx_peak`.
+  - bit 10 (`0x0400`) 表示双通道 HID 实时图像。V6 默认启用，`flags2=0x43f`。V5 双通道实验版也返回 `0x43f`，普通 V5 返回 `0x3f`。
+    判断是否需要升级时还要读取补丁版本。主机退回单通道不改变固件能力位。
+    位 6 至 9 为早期测速功能，不能用来判断是否能显示双通道图像。
+
+### 5.3i 双通道 HID 图像
+
+沿用单个 HID 接口，无报告 ID。主机先验证 HELLO 和系统报告描述符。以下命令均使用原 `A5 3B`
+封装、校验和及 64 字节补零，只有 Feature 数据使用独立格式。控制字段均为小端，图像内容沿用 BA 的原字节序。
+
+| 方向 | 子命令 | 参数 |
+| --- | --- | --- |
+| EP2 OUT | `0E` START | `DHD1`、非零帧编号 u32、总字节数 u32、整帧 CRC32 u32、尾段字节数 u32、流类型 u8、页签 u8 |
+| EP2 IN | `0E` | 状态 u8、帧编号 u32。仅状态 0 允许发送 |
+| EP0 OUT | Feature | SETUP 为 `21 09 00 03 00 00 00 08`。每份 2048 B，含 `DHF1`、帧编号 u32、序号 u32 和最多 2036 B 前段数据，最后补零 |
+| EP2 OUT | `0F` | 帧编号 u32、序号 u16、最多 51 B 尾段数据。末包按实际字节数封装 |
+| EP2 OUT | `11` COMMIT | 帧编号 u32。两路全部写完才提交 |
+| EP2 IN | `10` | 原 frame-done 的状态 u8、序号 u16、处理时间 u16 后追加帧编号 u32，普通 BA 回复保持原长度 |
+| EP2 OUT / IN | `12` ABORT | 请求为帧编号 u32，回复为状态 u8、帧编号 u32 |
+
+一次最多接收一帧，长度 9 至 172,800 B。两段均非空，各自从序号 0 开始。流类型限 `5A`、`5B`，页签为 0 或 1 至 8，页缓存不标记当前页。
+EP0 中断直接将前段写入 RX，EP2 从 GUI 队列将尾段写入不重叠的地址。固件冻结前段后检查两路完整长度、报告数以及拼接结果的 CRC32
+（与 zlib 一致，包含原图像头，排除通道头和填充）。任一校验失败都不显示。通过后复用原 V5 的图像校验、页签检查、解码和显示流程。
+隐藏时丢弃该帧，完成时返回 `05`。无进展 3 秒、USB 重新枚举、输入溢出或新实时 BA 起始包会取消接收。
+主机按帧编号匹配结果，迟到的双通道回复不能结算普通 BA 帧。构建和实测见 [双通道 HID 显示](USB_HID.md)。
+
 ### 5.4 Host behaviour (SDK)
 
 - While a realtime session is open, keep it alive: send STATUS when no frame has been sent for

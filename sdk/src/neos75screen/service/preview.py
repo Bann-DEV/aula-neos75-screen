@@ -24,15 +24,10 @@ from concurrent.futures import Future
 from pathlib import Path
 import struct
 
-from urllib.parse import parse_qsl
-
 from PIL import Image
 
 from ..live import library, media_source, render
 
-SHARED = [library.ROOT / "design" / name for name in
-          ("widgets/data.js", "widgets/coastlines.jpg", "neos/status.js", "neos/neos.css", "neos/music.js")]
-SETTLE_S = {"hifi_player": 2.5, "neos_hifi_player": 0.35, "neos_cover": 0.35, "neos_media": 0.25}
 REFRESH_S = 120            # a cached render older than this is served, then rendered again in the background
 IDLE_S = 60                # the preview browser (about 0.4 GB) closes after this long without work
 KEEP_S = 3 * 24 * 3600     # cached renders not touched for this long are deleted at start
@@ -110,22 +105,6 @@ class Previewer:
             if png:
                 if age > REFRESH_S:
                     self._submit(widget, label, safe_data, key, REFRESH)   # the next request gets a current one
-                return png
-        # Native fast-path for local raster `neos_media` files: instant first-frame preview without Chrome.
-        if (src_path := media_source.resolve_local_src(widget)) is not None:
-            try:
-                png = media_source.MediaSource(widget, src_path).preview_png(label)
-            except Exception as exc:  # noqa: BLE001 - fall back to HTML page error placeholder
-                self.log(f"preview media fast-path {widget.name}: {exc}")
-            else:
-                if path is not None:
-                    try:
-                        path.parent.mkdir(parents=True, exist_ok=True)
-                        tmp = path.with_name(f"{path.stem}.{threading.get_ident()}.tmp")
-                        tmp.write_bytes(png)
-                        tmp.replace(path)
-                    except OSError as exc:
-                        self.log(f"preview cache: {exc}")
                 return png
         return self._submit(widget, label, safe_data, key, WAIT).result(timeout)
 
@@ -206,16 +185,8 @@ class Previewer:
 
     def _key(self, widget: library.Widget, label: str | None, data: dict | None) -> str:
         safe_data = self._safe_data(data)
-        stamps = [f"{p}:{p.stat().st_mtime_ns}" for p in [widget.path, *SHARED] if p.exists()]
-        if widget.query:
-            src = dict(parse_qsl(widget.query, keep_blank_values=True)).get("src", "").strip()
-            if src and not src.startswith(("http://", "https://", "data:")):
-                try:
-                    st = Path(src).expanduser().stat()
-                    stamps.append(f"src:{st.st_mtime_ns}:{st.st_size}")
-                except OSError:
-                    pass
-        raw = "|".join([widget.name, str(widget.path), label or "", repr(sorted((safe_data or {}).items())), *stamps])
+        stamp = library.page_stamp(widget.path, widget.query)
+        raw = repr((widget.name, str(widget.path), label or "", sorted((safe_data or {}).items()), stamp))
         return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:20]
 
     def _ensure_thread(self) -> None:
@@ -229,7 +200,7 @@ class Previewer:
             args = ["--allow-file-access-from-files", "--autoplay-policy=no-user-gesture-required", "--process-per-site"]
             with contextlib.ExitStack() as stack:
                 generation = render.generation()
-                browser = stack.enter_context(contextlib.closing(render.launch(args)))
+                browser = None
                 while True:
                     try:
                         entry = self._queue.get(timeout=IDLE_S)
@@ -244,9 +215,19 @@ class Previewer:
                         break
                     widget, label, data, future = item
                     if future.set_running_or_notify_cancel():
+                        # Direct, pre-warmed and background requests share the same
+                        # source selection. A raster-only library never launches Chromium.
+                        try:
+                            if (src := media_source.resolve_local_src(widget)) is not None:
+                                future.set_result(media_source.MediaSource(widget, src).preview_png(label))
+                                continue
+                        except Exception as exc:  # noqa: BLE001 - let the HTML fallback show its placeholder
+                            self.log(f"preview media fast-path {widget.name}: {exc}")
                         for attempt in (1, 2):    # a page that times out once usually loads the second time
                             try:
-                                if (current_generation := render.generation()) != generation:
+                                current_generation = render.generation()
+                                if browser is None or current_generation != generation:
+                                    browser = None
                                     stack.close()
                                     browser = stack.enter_context(contextlib.closing(render.launch(args)))
                                     generation = current_generation
@@ -254,8 +235,9 @@ class Previewer:
                                 break
                             except Exception as exc:  # noqa: BLE001 - reported to the caller
                                 self.log(f"preview {widget.name} (attempt {attempt}): {exc}")
-                                if attempt == 2:
+                                if browser is None or attempt == 2:
                                     future.set_exception(RuntimeError(f"render {widget.name}: {exc}"))
+                                    break
         except Exception as exc:  # noqa: BLE001 - e.g. Chrome missing
             self.log(f"preview browser: {exc}")
             self._fail_all(RuntimeError(f"preview browser: {exc}"))
@@ -273,16 +255,13 @@ class Previewer:
     def _shot(browser: render.Browser, widget: library.Widget, label: str | None, data: dict | None) -> bytes:
         page = browser.new_page()
         try:
-            webamp = widget.stem == "hifi_player"
-            page.goto(widget.url, timeout=20 if webamp else 5, allow_pending=not webamp)
+            render.open_widget(page, widget.url)
             safe_data = sanitize_preview_data(data)
             update = {"now": time.time() * 1000, **(safe_data or {})}
             if label:
                 update["page_label"] = label
             render.update_widget(page, update)
-            with contextlib.suppress(Exception):
-                page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
-            time.sleep(SETTLE_S.get(widget.stem, 0.12))
+            render.wait_for_paint(page)
             png = page.screenshot()
         finally:
             page.close()

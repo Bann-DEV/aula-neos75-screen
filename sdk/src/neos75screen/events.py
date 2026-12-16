@@ -9,12 +9,13 @@ from functools import partial
 from typing import Union
 
 from . import constants as c
-from .protocol import KnobEvent, PageEvent, VisibilityEvent
+from .protocol import ButtonEvent, KnobEvent, PageEvent, VisibilityEvent
 
-Event = Union[KnobEvent, VisibilityEvent, PageEvent]
+Event = Union[KnobEvent, VisibilityEvent, PageEvent, ButtonEvent]
 KnobCallback = Callable[[KnobEvent], None]
 VisibilityCallback = Callable[[VisibilityEvent], None]
 PageCallback = Callable[[PageEvent], None]
+ButtonCallback = Callable[[ButtonEvent], None]
 
 _log = logging.getLogger(__name__)
 _POLL_S = 0.1
@@ -30,6 +31,7 @@ class EventHub:
         self._knob: list[KnobCallback] = []
         self._visibility: list[VisibilityCallback] = []
         self._page: list[PageCallback] = []
+        self._button: list[ButtonCallback] = []
         self._closed = threading.Event()
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
@@ -47,6 +49,11 @@ class EventHub:
     def on_page(self, callback: PageCallback) -> None:
         with self._lock:
             self._page.append(callback)
+            self._start()
+
+    def on_button(self, callback: ButtonCallback) -> None:
+        with self._lock:
+            self._button.append(callback)
             self._start()
 
     def _start(self) -> None:
@@ -91,6 +98,8 @@ class EventHub:
                     calls = [partial(callback, event) for callback in self._knob]
                 elif isinstance(event, PageEvent):
                     calls = [partial(callback, event) for callback in self._page]
+                elif isinstance(event, ButtonEvent):
+                    calls = [partial(callback, event) for callback in self._button]
                 else:
                     calls = [partial(callback, event) for callback in self._visibility]
             for call in calls:

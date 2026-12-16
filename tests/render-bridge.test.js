@@ -36,6 +36,8 @@ async function fixture(t) {
       this.calls = [];
       this.webContents = Object.assign(new EventEmitter(), {
         session,
+        getFrameRate: () => 60,
+        setFrameRate: fps => { this.rates.push(fps); },
         setAudioMuted() {},
         setWindowOpenHandler(fn) { this.open = fn; },
         async loadURL(url) { this.url = url; },
@@ -49,6 +51,7 @@ async function fixture(t) {
           },
         }),
       });
+      this.rates = [];
       windows.push(this);
     }
     destroy() { assert.ok(!this.closed); this.closed = true; this.emit("closed"); }
@@ -178,13 +181,38 @@ test("live capture waits through paint and still completes if animation callback
       },
     });
   };
-  wc.capturePage = async () => { calls.push("capture"); return representation(480, 360); };
+  wc.capturePage = async (rect, options) => {
+    assert.deepEqual(rect, { x: 0, y: 0, width: 480, height: 360 });
+    assert.equal(options.stayHidden, true);
+    calls.push("capture");
+    return representation(480, 360);
+  };
   const shot = "/pages/" + id + "/screenshot?format=bgra";
   assert.equal((await request("GET", shot)).code, 200);
   assert.deepEqual(calls, ["frame", "frame", "capture"]);
   paused = true;
   assert.equal((await request("GET", shot)).code, 200);
   assert.deepEqual(calls, ["frame", "frame", "capture", "capture"]);
+});
+
+test("fast offscreen paint is scoped to the live tab and released on inactivity or close", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { request, windows } = await fixture(t);
+  const page = "/pages/" + (await request("POST", "/pages", {})).json().id;
+  const shot = page + "/screenshot?format=";
+  await request("GET", shot + "png");
+  assert.deepEqual(windows[0].rates, []);
+  await request("GET", shot + "bgra");
+  t.mock.timers.tick(100);
+  await request("GET", shot + "bgra");
+  t.mock.timers.tick(100);
+  assert.deepEqual(windows[0].rates, [240]);
+  t.mock.timers.tick(100);
+  assert.deepEqual(windows[0].rates, [240, 60]);
+  await request("GET", shot + "bgra");
+  await request("DELETE", page);
+  t.mock.timers.tick(500);
+  assert.deepEqual(windows[0].rates, [240, 60, 240]);
 });
 
 test("CDP diagnostics and crashes stream until page deletion or app shutdown", async t => {

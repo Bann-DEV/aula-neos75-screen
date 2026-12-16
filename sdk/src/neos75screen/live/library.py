@@ -15,8 +15,10 @@ import os
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import lru_cache
+from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
 from .. import constants as c
 
@@ -32,6 +34,79 @@ CUSTOM_DIR = Path(os.environ.get("NEOS75_CUSTOM") or ROOT / "design" / "custom")
 LIBRARY_DIRS = [ROOT / "design" / "neos", ROOT / "design" / "widgets", CUSTOM_DIR]
 DEFAULT_PAGES = ["neos_cassette", "neos_hifi_player", "neos_player", "neos_cover", "neos_hifi_meters"]
 STOCK_PAGES = 6                                      # the first host page is "Page 7"
+
+
+class _PageMarkup(HTMLParser):
+    """Static declarations used before a browser is available. Ignore comments and inline scripts."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.body: dict[str, str] | None = None
+        self.assets: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        values = {k: v or "" for k, v in reversed(attrs)}
+        if tag == "body" and self.body is None:
+            self.body = values
+            self.assets.extend(values.get("data-watch", "").split(","))
+        elif tag in ("script", "img", "video", "source", "audio"):
+            self.assets.append(values.get("src", ""))
+            if tag == "video":
+                self.assets.append(values.get("poster", ""))
+        elif tag == "link" and "stylesheet" in values.get("rel", "").lower().split():
+            self.assets.append(values.get("href", ""))
+
+
+def _stamp(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+        return st.st_mtime_ns, st.st_size
+    except (OSError, ValueError):
+        return None
+
+
+@lru_cache(maxsize=256)
+def _markup(path: Path, stamp: tuple[int, int] | None) -> tuple[dict[str, str], tuple[Path, ...]]:
+    parser = _PageMarkup()
+    if stamp is not None:
+        try:
+            with path.open(encoding="utf-8", errors="replace") as src:
+                parser.feed(src.read(1024 * 1024))
+        except (OSError, ValueError, AssertionError):
+            pass  # An incomplete page during an edit should still open in the browser.
+    files: dict[Path, None] = {}
+    for ref in parser.assets:
+        try:
+            url = urlsplit(ref.strip())
+            if url.scheme or url.netloc or not url.path:
+                continue
+            local = Path(unquote(url.path))
+            if not local.anchor:
+                files[path.parent / local] = None
+        except ValueError:
+            continue
+    return parser.body or {}, tuple(files)
+
+
+def page_attributes(path: Path) -> dict[str, str]:
+    """Read literal body attributes without evaluating the page or inferring behavior from its name."""
+    return _markup(path, _stamp(path))[0].copy()
+
+
+def page_stamp(path: Path, query: str = "") -> tuple | None:
+    """The same local inputs invalidate a live tab and its disk preview."""
+    stamp = _stamp(path)
+    if stamp is None:
+        return None
+    _, files = _markup(path, stamp)
+    if query:
+        src = dict(parse_qsl(query, keep_blank_values=True)).get("src", "").strip()
+        if src and "://" not in src and not src.lower().startswith("data:"):
+            try:
+                files += (Path(src).expanduser(),)
+            except (ValueError, RuntimeError):
+                pass
+    return stamp, tuple((str(asset), _stamp(asset)) for asset in files)
 
 
 @dataclass(frozen=True)

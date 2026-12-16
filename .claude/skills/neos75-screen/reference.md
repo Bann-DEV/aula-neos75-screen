@@ -40,12 +40,21 @@ redraws may have `frame: null`. Draw the current state in all cases.
 |---|---|---|
 | `data-fps="N"` | optional starting rate | set by `neos75ctl new --fps N` |
 | `data-max-fps="N"` | optional upper limit | use the same value as `data-fps` for a fixed target |
+| `data-preview-fields` | comma-separated top-level fields | refresh the device preview early when these change. Omit for track metadata, use an empty string for unrelated pages |
+| `data-preview-feeds` | subscribed aliases | select early preview invalidation independently of live feed delivery and authorization |
+| `data-watch` | comma-separated relative asset paths | include dynamically loaded files in tab reloads and preview invalidation |
+| `data-media-editor` | `image` or `media` | use the standard source-file crop editor and its default options |
+| `data-native-media` | `raster` | bypass HTML for the standard local raster template. Leave both media options unset for custom overlays |
 | `data-knob-input` | boolean attribute | receive mapped gestures in `DATA.frame.inputs` while the page is active |
 | `data-quality="N"` | `30..95` (default `88`) | per-page JPEG quality (higher for photos/gradients, lower for crisp flat text) |
 | `data-audio` | boolean attribute | enables system loopback audio capture (`lvl_l`, `lvl_r`, `spec`) while this page is visible |
 | `data-live-options` | boolean attribute | lets the runner hot-update `DATA.options` via `window.neos75SetOptions(opts)` without reloading the tab |
 | `data-status="off"` | `"off"` | disables drawing the stock battery/connection status bar overlay in `status.js` |
 | `data-pill="off"` or `"x,y"` | default `"21,20"` | hides or repositions the `Page N` pill drawn by `status.js` |
+
+For asynchronous setup, assign a Promise to `window.neos75Ready` at load time (up to 3 seconds).
+Use `widgetFrameMs(maxMs)` for elapsed foreground time and `widgetMemo(fn)` to reuse a pure drawing
+calculation when its arguments are unchanged. Object arguments compare by identity.
 
 With both FPS attributes omitted, live HTML pages start at 12 fps. The runner raises or lowers the rate
 based on measured render time and how quickly the device acknowledges frames. The software ceiling

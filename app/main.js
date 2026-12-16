@@ -12,7 +12,7 @@ const https = require("https");
 const { pathToFileURL } = require("url");
 const { spawn, execFile, execFileSync } = require("child_process");
 const { startRenderBridge } = require(path.join(__dirname, "main", "render"));
-const { createFlasher, LATEST_PATCH_VERSION, LATEST_FLAGS } = require(path.join(__dirname, "main", "flasher"));
+const { createFlasher, LATEST_PATCH_VERSION, LATEST_FLAGS, LATEST_FLAGS2 } = require(path.join(__dirname, "main", "flasher"));
 const { createUpdater, isPrereleaseVersion, resolveUpdateChannel, resolveUpdateSource } = require(path.join(__dirname, "main", "updater"));
 const { ensurePackagedCustomDir } = require(path.join(__dirname, "main", "custom-dir"));
 const { createMacGuideController } = require(path.join(__dirname, "main", "mac-guide"));
@@ -225,37 +225,35 @@ function resolveCustomDir() {
 function resolveSkillPaths() {
   const skillDir = PACKAGED ? path.join(ROOT, "skill") : path.join(ROOT, ".claude", "skills", "neos75-screen");
   const skillFile = path.join(skillDir, "SKILL.md");
-  const reference = path.join(skillDir, "reference.md");
   const apiDoc = PACKAGED
     ? path.join(skillDir, "API.md")
     : path.join(ROOT, "sdk", "src", "neos75screen", "service", "API.md");
   const venvCtl = !PACKAGED && path.join(ROOT, "sdk", ".venv", MAC ? "bin" : "Scripts", MAC ? "neos75ctl" : "neos75ctl.exe");
   const cli = (venvCtl && fs.existsSync(venvCtl)) ? venvCtl : `"${pythonPath()}" -B -m neos75screen.service.cli`;
-  return { skillDir, skillFile, reference, apiDoc, cli, customDir: resolveCustomDir() };
+  return { skillDir, skillFile, apiDoc, cli, customDir: resolveCustomDir() };
 }
 
-// The prompt behind "复制提示词": always uses this app's real installed/repo skill paths, so any agent
-// knows the screen, custom pages, knobs and VIA keyboard controls after one paste.
+// One prompt for every task. The skill itself decides which local references to read.
 function agentPrompt() {
-  const { skillFile, reference, apiDoc, cli, customDir } = resolveSkillPaths();
+  const { skillDir, skillFile, apiDoc, cli, customDir } = resolveSkillPaths();
   const skill = fs.readFileSync(skillFile, "utf8").replace(/\r\n/g, "\n")
     .replace(/^---\n[\s\S]*?\n---\n+/, "")
-    .replace(/\]\(reference\.md\)/g, `](${reference})`)
-    .replace(/\]\(\.\.\/\.\.\/\.\.\/sdk\/src\/neos75screen\/service\/API\.md\)/g, `](${apiDoc})`);
+    .replace(/\]\(([\w./-]+\.md)\)/g, (_, file) => `](<${path.resolve(skillDir, file)}>)`);
   const env = [
     `- Skill 文件：${skillFile}`,
-    `- 参考文档（页面数据字段、模板规范、样式与排错）：${reference}`,
+    `- 运行 Skill 脚本的 Python：${pythonPath()}`,
     `- HTTP API 文档：${apiDoc}`,
-    `- 工作目录：${ROOT}（下文的相对路径都相对于它，命令也在这里运行）`,
+    `- 项目工作目录：${ROOT}`,
     `- 命令行：${cli}（下文的 \`neos75ctl\` 和 \`sdk/.venv/Scripts/neos75ctl\` 都指它）`,
     `- 自定义屏幕页面目录：${customDir}`,
   ];
+  if (FAKE || SHOTS || process.env.NEOS75_HOME) env.push(`- 服务数据目录环境变量 NEOS75_HOME=${dataDir()}`);
   if (PACKAGED) {
     const vars = `NEOS75_ROOT=${ROOT} 且 NEOS75_CUSTOM=${customDir}`;
-    env.push(`- 这是安装版：运行 CLI 命令前设置环境变量 ${vars}；\`neos75ctl check\` 已直接基于系统 Chrome/Edge CDP 运行，无需 Playwright。`);
+    env.push(`- 使用安装版的 CLI 或脚本前，请为子进程设置环境变量 ${vars}。`);
   }
   return [
-    "你可以操作这台电脑上 AULA Neos75 键盘的全部功能（屏幕页面管理、新建/编辑/校验自定义 HTML 屏幕页面、双旋钮映射、以及键盘改键/宏/高级键/灯光/性能设置）。请按下面的真实路径与技能说明执行，先运行 status --json 查看当前状态。",
+    "请按下方 neos75-screen Skill 帮我操作这台电脑上的 AULA Neos75。先运行 neos75ctl status --json。按我的需求主动读取对应章节链接的本机文档，references/ 和 scripts/ 路径以 Skill 所在目录为准。",
     "", "本机环境：", ...env, "", "---", "", skill.trimEnd(), "",
   ].join("\n");
 }
@@ -693,7 +691,8 @@ ipcMain.handle("info", async () => {
            dataDir: dataDir(), skillFile, apiDoc, customDir,
            autostartSupported: platform.autostartSupported, shots: !!SHOTS, justUpdated, updateInfo: getUpdateCache(),
            updateProgress: snapshotUpdateJob(),
-           latestFirmwarePatchVersion: LATEST_PATCH_VERSION, latestFirmwareFlags: LATEST_FLAGS };
+           latestFirmwarePatchVersion: LATEST_PATCH_VERSION, latestFirmwareFlags: LATEST_FLAGS,
+           latestFirmwareFlags2: LATEST_FLAGS2 };
 });
 ipcMain.handle("check-updates", (_e, opts) => checkForUpdates(opts || {}));
 ipcMain.handle("install-update", e => (isMainWindowFrame(e) ? startInAppUpdate() : { ok: false, error: "未授权的调用来源" }));
@@ -925,6 +924,10 @@ async function takeShots() {
   await run("window.__shots.closeAll(); window.__shots.scrollLibrary()");
   await wait(1500);
   await shot("04-library.png");
+  const sampleMedia = [path.join(ART, "page2_bg.jpg"), path.join(__dirname, "assets", "ring.png")].find(p => fs.existsSync(p)) || "";
+  await run(`window.__shots.closeAll(); window.__shots.openPage5(${JSON.stringify({ path: sampleMedia })})`);
+  await wait(800);
+  await shot("21-page5-modal.png");
   // the keyboard's pages (a simulated keyboard in --fake mode)
   await run("window.__shots.closeAll(); window.__shots.view('keys')");
   await run("window.__shots.keyboardReady()");

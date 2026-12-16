@@ -263,6 +263,7 @@ class Engine:
         self.device_error: str | None = None
         self.device_error_code: str | None = None
         self.device_info: dict = {}
+        self.backlight: dict[str, Any] | None = None
         self.visible: bool | None = None
         self.host_page: int | None = None
         self.keyboard: dict = {"reported": False, **({"simulated": True} if fake else {})}
@@ -580,7 +581,7 @@ class Engine:
         from ..transport import MockTransport
         if self._fake_module is None:
             self._fake_module = _load_fake_module()
-        fake = self._fake_module.FakeScreen(profile="v2-knob", host_pages=True, knob_takeover=True,
+        fake = self._fake_module.FakeScreen(profile="v6", host_pages=True, knob_takeover=True,
                                             keyboard_status=fake_keyboard_raw(), host_timeout_ms=10000)
         transport = MockTransport(fake)
         fake.attach(transport)
@@ -591,14 +592,28 @@ class Engine:
         caps = screen.capabilities
         info = {"fake": self.fake, "realtime": caps.realtime,
                 "capabilities": {k: getattr(caps, k, None) for k in
-                                 ("proto_version", "patch_version", "flags", "knob", "host_pages", "telemetry",
-                                  "region", "test_knob", "knob_takeover")}}
+                                 ("proto_version", "patch_version", "flags", "flags2",
+                                  "knob", "host_pages", "telemetry", "region", "test_knob", "knob_takeover",
+                                  "ext_caps", "direct_fb", "dual_hid", "batch_region", "solid_fill",
+                                  "live_backlight", "button_events", "hw_diag",
+                                  "max_region_bytes", "cache_pool_bytes", "rx_ring_slots")}}
         if caps.realtime:
             info["capabilities"]["image"] = list(caps.image_size)
         try:
             version = screen.version()
             info["model"], info["build"] = version.model, version.build
         except Exception:  # noqa: BLE001 - the model string is cosmetic
+            pass
+        try:
+            dev_info = screen.info()
+            if dev_info.width > 0 and dev_info.height > 0:
+                info["page5"] = {
+                    "width": int(dev_info.width),
+                    "height": int(dev_info.height),
+                    "image_space": dev_info.image_space,
+                    "gif_space": dev_info.gif_space,
+                }
+        except Exception:  # noqa: BLE001 - optional stock query
             pass
         return info
 
@@ -631,12 +646,24 @@ class Engine:
                     raise DeviceNotFound(str(exc)) from exc
                 self._screen = screen
                 self.device_info = self._describe_device(screen)
+                self.backlight = None
                 if not screen.realtime:
                     if not self.device_info.get("build"):
                         # HELLO silence alone also occurs while booting. A responsive stock
                         # screen can answer the independent model/version request.
                         raise DeviceNotFound("screen handshake not ready")
                     raise StockFirmware("stock firmware: realtime display unavailable")
+                caps = getattr(screen, "capabilities", None)
+                if getattr(caps, "live_backlight", False) and getattr(caps, "hw_diag", False):
+                    try:
+                        d = screen.diag()
+                        self.backlight = {
+                            "percent": int(d.backlight_percent),
+                            "override": bool(d.backlight_override),
+                            "stock_percent": int(d.stock_backlight_percent),
+                        }
+                    except Exception:  # noqa: BLE001 - optional initial backlight snapshot
+                        pass
                 recovering = waited_for_boot = False
                 connected = True
                 last_logged_error = None
@@ -645,6 +672,8 @@ class Engine:
                 screen.on_page(self._on_page)
                 screen.on_visibility(self._on_visibility)
                 screen.on_knob(self._on_knob)
+                if hasattr(screen, "on_button"):
+                    screen.on_button(self._on_button)
                 pages = library.resolve(self.pages(), self.settings.dirs)
                 runner = ServiceRunner(pages, screen=screen, interval=self.settings.interval,
                                        quality=self.settings.quality, log=self.log, config=self.config,
@@ -717,6 +746,7 @@ class Engine:
                 self.capabilities.sync_demand(set())
                 self.capabilities.on_media_track(None)
                 self.visible, self.host_page = None, None
+                self.backlight = None
                 self._screen = None
                 self.run_started = None
                 if screen is not None:
@@ -744,6 +774,10 @@ class Engine:
     def _on_visibility(self, event) -> None:  # noqa: ANN001
         self.visible = bool(event.visible)
         self.bus.publish("visibility", {"visible": self.visible, "reason": event.reason})
+        if not self.visible and self.backlight and self.backlight.get("override"):
+            stock_pct = int(self.backlight.get("stock_percent") or self.backlight.get("percent") or 80)
+            self.backlight = {"percent": stock_pct, "override": False, "stock_percent": stock_pct}
+            self.bus.publish("backlight", dict(self.backlight))
 
     def _on_knob(self, event) -> None:  # noqa: ANN001
         taken = bool(getattr(event, "taken", False))
@@ -751,6 +785,90 @@ class Engine:
                                   "taken": taken})
         if taken and getattr(event, "knob", "screen") == "screen":
             self.knobs.screen_turn(event.direction)
+
+    def _on_button(self, event) -> None:  # noqa: ANN001
+        taken = bool(getattr(event, "taken", False))
+        action_name = getattr(event, "action_name", str(event.action))
+        self.bus.publish("button", {
+            "button": int(event.button),
+            "action": action_name,
+            "action_code": int(event.action),
+            "raw_code": int(event.raw_code),
+            "taken": taken,
+        })
+        if not taken or not self.visible:
+            return
+        trigger = {
+            (3, 1): "screen:primary",
+            (3, 2): "screen:secondary",
+            (4, 1): "screen:secondary",
+            (5, 1): "screen:up",
+            (6, 1): "screen:down",
+            (7, 1): "screen:primary",
+            (1, 2): "screen:prev",
+            (2, 2): "screen:next",
+        }.get((int(event.button), int(event.action)))
+        if trigger is not None:
+            dispatched = self.action_router.dispatch(trigger, knob="button", gesture=f"btn{event.button}_{action_name}")
+            if dispatched is not None:
+                self._publish_screen_action(dispatched)
+                return
+        runner = self._runner
+        if runner is not None:
+            runner.page_input("button", f"btn{event.button}_{action_name}")
+
+    def set_screen_backlight(self, percent: int | None) -> dict[str, Any]:
+        """Set RAM-only live PWM backlight (0..100) or restore stock brightness (None). Zero flash writes."""
+        if percent is not None and (not isinstance(percent, int) or isinstance(percent, bool) or not 0 <= percent <= 100):
+            raise ValueError("percent must be an integer 0..100 or null")
+        screen = self._screen
+        if screen is None:
+            raise RuntimeError("键盘屏幕未连接：先开始显示")
+        if not getattr(screen.capabilities, "live_backlight", False):
+            raise PermissionError("当前屏幕固件不支持无刷写实时背光（需 V5 补丁）")
+        status = screen.set_backlight(percent)
+        stock_pct = (
+            int(self.backlight["stock_percent"])
+            if self.backlight and self.backlight.get("stock_percent") is not None
+            else (int(status.percent) if not status.override else None)
+        )
+        if not status.override:
+            stock_pct = int(status.percent)
+        self.backlight = {
+            "percent": int(status.percent),
+            "override": bool(status.override),
+            **({"stock_percent": stock_pct} if stock_pct is not None else {}),
+        }
+        res = {"ok": True, **self.backlight}
+        self.bus.publish("backlight", dict(self.backlight))
+        return res
+
+    def screen_diag(self) -> dict[str, Any]:
+        """Read-only v5 hardware diagnostics snapshot (direct FB, backlight, DMA2D ops, flips, ring peaks)."""
+        screen = self._screen
+        if screen is None:
+            raise RuntimeError("键盘屏幕未连接：先开始显示")
+        if not getattr(screen.capabilities, "hw_diag", False):
+            raise PermissionError("当前屏幕固件不支持硬件诊断（需 V5 补丁）")
+        d = screen.diag()
+        self.backlight = {
+            "percent": int(d.backlight_percent),
+            "override": bool(d.backlight_override),
+            "stock_percent": int(d.stock_backlight_percent),
+        }
+        return {
+            "direct_fb": d.direct_fb,
+            "backlight_override": d.backlight_override,
+            "backlight_percent": d.backlight_percent,
+            "stock_backlight_percent": d.stock_backlight_percent,
+            "overflow_count": d.overflow_count,
+            "dma2d_ops": d.dma2d_ops,
+            "flips": d.flips,
+            "lcd_l0_addr": f"0x{d.lcd_l0_addr:08X}",
+            "front_addr": f"0x{d.front_addr:08X}",
+            "ring_peak": d.ring_peak,
+            "tx_peak": d.tx_peak,
+        }
 
     # --- knob actions (knobmap) ----------------------------------------------------------------------
 
@@ -1290,6 +1408,7 @@ class Engine:
 
     def status(self, port: int | None = None) -> dict:
         runner = self._runner
+        screen = self._screen
         pages = self.selection()
         index = runner.index if runner is not None else None
         return {
@@ -1299,7 +1418,11 @@ class Engine:
             "service": {"pid": os.getpid(), "port": port, "fake": self.fake,
                         "uptime": round(time.time() - self.started_at), "clients": self.bus.subscribers},
             "device": {"state": self.device_state, "error": self.device_error, "error_code": self.device_error_code,
-                       "fake": self.fake, **self.device_info},
+                       "fake": self.fake, **self.device_info,
+                       **({"dual_hid": {"active": screen.dual_hid_active, "frames": screen.dual_hid_frames,
+                                        "error": screen.dual_hid_error}}
+                          if screen is not None and hasattr(screen, "dual_hid_active") else {}),
+                       **({"backlight": dict(self.backlight)} if self.backlight is not None else {})},
             "keyboard": self.keyboard,
             "runner": {
                 "state": self.runner_state, "error": self.runner_error, "error_code": self.runner_error_code,

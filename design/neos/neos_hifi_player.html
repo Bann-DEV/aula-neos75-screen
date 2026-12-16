@@ -26,7 +26,8 @@
 .scale span { position: absolute; transform: translateX(-50%); }
 .tr { position: absolute; top: 290px; width: 34px; height: 34px; box-sizing: border-box; border-radius: 50%;
   border: 1px solid #3a3a3d; background: #131419; display: flex; align-items: center; justify-content: center; }
-</style></head><body class="music" data-status="off" data-fps="20" data-quality="75" data-audio data-live-options>
+</style></head><body class="music" data-status="off" data-fps="20" data-quality="75" data-audio data-live-options
+  data-watch="../widgets/coastlines.jpg">
 <img class="strip" src="../official/jpg/page5_bg.jpg">
 <div class="sleeve"><img id="artImg" alt=""></div>
 <div class="pill" id="state"></div>
@@ -66,11 +67,14 @@ window.render = () => {
   widgetDOM.text(state, DATA.has_media ? mediaState : audioLive ? "Audio Live" : "Idle");
   music.line(title, DATA.has_media ? DATA.title : audioLive ? "System Audio" : "Nothing playing", 19);
   music.line(artist, DATA.has_media ? [DATA.artist, DATA.album].filter(Boolean).join("  ·  ") : "", 13);
+  const drop = widgetFrameMs() * 30 / 1000;  // 1.5 px at the original 20 fps
   bands.forEach(([bar, peak], b) => {
     const h = Math.round(Math.max(0, Math.min(1, values[b] || 0)) * (H - 4));
-    peaks[b] = Math.max(h, peaks[b] - 1.5);             // falling peak line, 1.5 px per frame
+    const level = drop ? Math.max(h, peaks[b] - drop) : h;
+    if (DATA.frame?.active) peaks[b] = level;
     widgetDOM.style(bar, "height", `${h}px`);
-    widgetDOM.style(peak, "bottom", `${Math.round(peaks[b]) + 2}px`); widgetDOM.style(peak, "display", peaks[b] > 2 ? "" : "none");
+    widgetDOM.style(peak, "bottom", `${Math.round(level) + 2}px`);
+    widgetDOM.style(peak, "display", level > 2 ? "" : "none");
   });
   music.progress();
   widgetDOM.markup(play, DATA.playing ? PAUSE : PLAY);

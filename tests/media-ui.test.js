@@ -114,6 +114,9 @@ test("Page 5 modal uses native <dialog> with modern-web-guidance rules and gener
 
 test("neos_media built-in page declares unified picture/animation/video title and dynamic playback", () => {
   const mediaHtml = fs.readFileSync(path.join(ROOT, "design", "neos", "neos_media.html"), "utf8");
+  const photoHtml = fs.readFileSync(path.join(ROOT, "design", "neos", "neos_photo.html"), "utf8");
+  assert.match(mediaHtml, /<body\b[^>]*data-media-editor="media"/);
+  assert.match(photoHtml, /<body\b[^>]*data-media-editor="image"/);
   assert.match(mediaHtml, /name="neos75:title"\s+content="图片 \/ 动图 \/ 视频"/);
   for (const ext of ["gif", "webp", "apng", "mp4", "webm", "mov", "jpg", "png"]) {
     assert.ok(mediaHtml.includes(`"${ext}"`), `neos_media.html should accept ${ext}`);
@@ -205,4 +208,86 @@ test("open-external-url IPC strictly allows main-frame HTTPS URLs and renderer e
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("Page 5 modal adapts crop aspect ratio and copy for 480x360 new firmware and 320x320 legacy firmware", () => {
+  const html = fs.readFileSync(path.join(ROOT, "app", "renderer", "index.html"), "utf8");
+  const css = fs.readFileSync(path.join(ROOT, "app", "renderer", "styles.css"), "utf8");
+  const appJs = fs.readFileSync(path.join(ROOT, "app", "renderer", "app.js"), "utf8");
+
+  assert.match(html, /id="p5-desc"/);
+  assert.match(html, /id="p5-bezel"/);
+  assert.match(html, /id="p5-mirror"/);
+  assert.match(html, /id="p5-fit-cover"/);
+  assert.match(css, /\.p5-bezel\.wide\s*\{\s*width:\s*204px;\s*\}/);
+  assert.match(css, /\.p5-mirror\s*\{[^}]*aspect-ratio:\s*4\s*\/\s*3/);
+
+  const start = appJs.indexOf("function page5Size()");
+  const end = appJs.indexOf("function ensureDrawerCrop()");
+  assert.ok(start > 0 && end > start, "page5Size and syncPage5Layout must exist in app.js");
+  const snippet = appJs.slice(start, end);
+
+  const makeEl = (extra = {}) => {
+    const classes = new Set();
+    return {
+      style: {},
+      textContent: "",
+      value: "cover",
+      classList: {
+        toggle: (cls, force) => (force ? classes.add(cls) : classes.delete(cls)),
+        contains: cls => classes.has(cls),
+      },
+      ...extra,
+    };
+  };
+
+  const els = {
+    "#p5-bezel": makeEl(),
+    "#p5-mirror": makeEl(),
+    "#p5-desc": makeEl(),
+    "#p5-fit-cover": makeEl(),
+    "#p5-crop-hint": makeEl(),
+    "#p5-fit": makeEl({ value: "cover" }),
+  };
+  const S = { status: { device: {} } };
+  const ctx = { S, $: sel => els[sel] || null };
+  vm.runInNewContext(`${snippet}; this.page5Size = page5Size; this.syncPage5Layout = syncPage5Layout;`, ctx);
+
+  const sz = () => ({ ...ctx.page5Size() });
+
+  // 1. Live A5 41 14 query: 480x360 full-screen firmware.
+  S.status = { device: { page5: { width: 480, height: 360 } } };
+  assert.deepEqual(sz(), { width: 480, height: 360, detected: true });
+  ctx.syncPage5Layout();
+  assert.equal(els["#p5-bezel"].classList.contains("wide"), true);
+  assert.equal(els["#p5-mirror"].style.aspectRatio, "480 / 360");
+  assert.match(els["#p5-desc"].textContent, /480×360 全屏/);
+  assert.equal(els["#p5-fit-cover"].textContent, "填满裁切（480×360）");
+  assert.match(els["#p5-crop-hint"].textContent, /^480×360：拖动/);
+
+  // 2. Live A5 41 14 query: legacy 320x320 square firmware.
+  S.status = { device: { page5: { width: 320, height: 320 } } };
+  assert.deepEqual(sz(), { width: 320, height: 320, detected: true });
+  ctx.syncPage5Layout();
+  assert.equal(els["#p5-bezel"].classList.contains("wide"), false);
+  assert.equal(els["#p5-mirror"].style.aspectRatio, "320 / 320");
+  assert.match(els["#p5-desc"].textContent, /320×320/);
+  assert.doesNotMatch(els["#p5-desc"].textContent, /全屏/);
+  assert.equal(els["#p5-fit-cover"].textContent, "填满裁切（320×320）");
+  assert.match(els["#p5-crop-hint"].textContent, /^320×320：拖动/);
+
+  // 3. Contain mode preserves its own hint text on layout sync.
+  els["#p5-fit"].value = "contain";
+  els["#p5-crop-hint"].textContent = "完整显示不裁切，拖动缩放滑块可切换裁切";
+  S.status = { device: { page5: { width: 480, height: 360 } } };
+  ctx.syncPage5Layout();
+  assert.equal(els["#p5-crop-hint"].textContent, "完整显示不裁切，拖动缩放滑块可切换裁切");
+
+  // 4. Build-string fallback & disconnected default.
+  S.status = { device: { build: "V1.0.3 Sep  6 2026 23:18:17" } };
+  assert.deepEqual(sz(), { width: 320, height: 320, detected: true });
+  S.status = { device: { build: "V1.0.3 Nov 11 2026 00:21:02" } };
+  assert.deepEqual(sz(), { width: 480, height: 360, detected: true });
+  S.status = null;
+  assert.deepEqual(sz(), { width: 480, height: 360, detected: false });
 });

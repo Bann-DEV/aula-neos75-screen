@@ -31,6 +31,10 @@
     for (const [dot, active] of links) dot.classList.toggle("on", known && active(DATA.kb_link));
   };
   const page = window.render;
-  window.render = () => { if (page) page(); draw(); };
+  window.render = () => {
+    const rendered = page?.();
+    draw();
+    return rendered;
+  };
   draw();
 })();

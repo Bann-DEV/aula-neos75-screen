@@ -226,7 +226,8 @@ func mediaWatch(_ interval: Double, _ systemDirectory: String?) throws {
             }
             nextProbe = Date().addingTimeInterval(60)
         }
-        if shouldStop(Int32(max(interval, 0.1) * 1000)) { return }
+        let waitSeconds = appleEventsNeedsFastArtworkRetry() ? min(max(interval, 0.1), 0.25) : max(interval, 0.1)
+        if shouldStop(Int32(waitSeconds * 1000)) { return }
         try jsonLine(mediaSnapshot())
     }
 }

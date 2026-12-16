@@ -883,6 +883,43 @@ def test_adaptive_fps_probes_the_slower_stage_and_keeps_headroom() -> None:
         assert rate.fps == 3
 
 
+def test_pipelined_fps_keeps_sender_fed_but_obeys_ceiling_and_errors() -> None:
+    from neos75screen.live.pacing import AdaptiveFPS
+
+    rate = AdaptiveFPS(30, 36, pipelined=True)
+    for _ in range(36):
+        rate.observe(0.018, 0.032, False)
+    assert rate.fps == 36
+    for i in range(12):
+        rate.observe(0.018 if i < 8 else 0.055, 0.032, False)
+    assert rate.fps == 36
+    for _ in range(12):
+        rate.observe(0.085, 0.032, False)
+    assert 0 < rate.fps < 36
+    before = rate.fps
+    rate.observe(0.014, 0.026, True)
+    rate.observe(0.014, 0.026, True)
+    assert rate.fps < before
+
+
+def test_windows_frame_wait_yields_to_input_and_leaves_idle_poll_interruptible(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from neos75screen.live import pacing
+
+    wake, timer = Mock(), Mock()
+    monkeypatch.setattr(pacing, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(pacing, "time", timer)
+    timer.perf_counter.side_effect = [0.0, 0.015, 0.1, 0.103]
+    wake.is_set.side_effect = [False, True, False]
+    pacing.wait_for_frame(wake, 0.030)
+    timer.sleep.assert_called_once_with(0.015)
+    pacing.wait_for_frame(wake, 0.002)
+    timer.sleep.assert_called_with(0.002)
+    pacing.wait_for_frame(wake, 0.250)
+    wake.wait.assert_called_once_with(0.250)
+
+
 def test_adaptive_fps_recovers_fractional_rates_without_hunting() -> None:
     from neos75screen.live.pacing import AdaptiveFPS
 

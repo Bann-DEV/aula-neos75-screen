@@ -13,7 +13,7 @@ function loadTroubleshoot() {
   const file = path.join(ROOT, "app", "renderer", "troubleshoot.js");
   const src = fs.readFileSync(file, "utf8");
   return vm.runInNewContext(
-    `${src}\n;({ LATEST_FIRMWARE_PATCH_VERSION, LATEST_FIRMWARE_FLAGS, getFirmwareUpgradeInfo, isStockScreenStatus, diagnoseScreenIssue, FAQ_CATEGORIES, FAQ_ITEMS, filterFaqItems, buildDiagnosticReport });`,
+    `${src}\n;({ LATEST_FIRMWARE_PATCH_VERSION, LATEST_FIRMWARE_FLAGS, LATEST_FIRMWARE_FLAGS2, getFirmwareUpgradeInfo, isStockScreenStatus, diagnoseScreenIssue, FAQ_CATEGORIES, FAQ_ITEMS, filterFaqItems, buildDiagnosticReport });`,
     { Date, RegExp, String, Boolean, Array, Object, Set, Math, Number },
     { filename: file }
   );
@@ -172,6 +172,18 @@ test("buildDiagnosticReport formats copy-ready diagnostics with automatic diagno
   assert.match(report, /stock firmware detected/);
 });
 
+test("diagnostics distinguish a V6 firmware capability from runtime fallback", () => {
+  const report = ts.buildDiagnosticReport({
+    status: { service: {}, device: { state: "connected", realtime: true,
+      capabilities: { patch_version: 6, flags2: 0x43f, dual_hid: true },
+      dual_hid: { active: false, frames: 17, error: "Feature write timed out" },
+    } },
+  });
+  assert.match(report, /屏幕补丁 V6 · 支持双通道 HID/);
+  assert.match(report, /当前使用单通道 HID · 双通道已显示 17 帧/);
+  assert.match(report, /Feature write timed out/);
+});
+
 test("Renderer HTML/CSS/JS follow troubleshooting and accessible FAQ contracts", () => {
   const html = fs.readFileSync(path.join(ROOT, "app", "renderer", "index.html"), "utf8");
   const css = fs.readFileSync(path.join(ROOT, "app", "renderer", "styles.css"), "utf8");
@@ -279,42 +291,55 @@ test("getFirmwareUpgradeInfo detects older patch_version/flags, ignores latest/s
   assert.ok(mVer, "firmware/make_patch.py must declare PATCH_VERSION");
   assert.equal(ts.LATEST_FIRMWARE_PATCH_VERSION, Number(mVer[1]));
   assert.equal(flasher.LATEST_PATCH_VERSION, Number(mVer[1]));
+  const mask = makePatchSrc.match(/^RELEASE_FLAGS2\s*=\s*(0x[\da-f]+)/im);
+  assert.ok(mask, "firmware/make_patch.py must declare RELEASE_FLAGS2");
+  assert.equal(ts.LATEST_FIRMWARE_FLAGS2, Number(mask[1]));
+  assert.equal(flasher.LATEST_FLAGS2, Number(mask[1]));
+  assert.equal(ts.LATEST_FIRMWARE_FLAGS, flasher.LATEST_FLAGS);
 
-  // Older v3 realtime screen (even before fwProbe runs, and even without capabilities.flags) -> upgradeable!
-  const v3NoFlags = {
+  // Older v4 realtime screen (even before fwProbe runs, and even without capabilities.flags) -> upgradeable!
+  const v4NoFlags = {
     service: { fake: false },
-    device: { state: "connected", realtime: true, build: "V1.0.3 Sep  6 2026 23:18:16", capabilities: { patch_version: 3, proto_version: 2 } },
+    device: { state: "connected", realtime: true, build: "V1.0.3 Sep  6 2026 23:18:16", capabilities: { patch_version: 4, proto_version: 2 } },
   };
-  const up1 = ts.getFirmwareUpgradeInfo(v3NoFlags);
+  const up1 = ts.getFirmwareUpgradeInfo(v4NoFlags);
   assert.ok(up1);
-  assert.equal(up1.currentVersion, 3);
+  assert.equal(up1.currentVersion, 4);
   assert.equal(up1.latestVersion, flasher.LATEST_PATCH_VERSION);
   assert.equal(up1.reason, "version");
 
-  // Already on latest v4 (with exact flags or future superset flags or omitted flags) -> null.
-  for (const caps of [
-    { patch_version: 4, flags: 127 },
-    { patch_version: 4 },
-    { patch_version: 5, flags: 255 },
-  ]) {
-    assert.equal(ts.getFirmwareUpgradeInfo({
-      service: { fake: false },
-      device: { state: "connected", realtime: true, capabilities: caps },
-    }), null);
+  const connected = capabilities => ({
+    service: { fake: false },
+    device: { state: "connected", realtime: true, capabilities },
+  });
+  // V5 experiments include the exact dual mask. Their trial policy still requires a V6 upgrade.
+  for (const flags2 of [undefined, 0x3f, 0x7f, 0xff, 0x1ff, 0x3ff, 0x43f]) {
+    const update = ts.getFirmwareUpgradeInfo(connected({ patch_version: 5, flags: 255, flags2 }));
+    assert.equal(update.reason, "version");
+    assert.equal(update.latestVersion, 6);
+    assert.equal(update.latestFlags2, 0x43f);
   }
 
-  // Same patch_version=4 but missing required capability flags -> flags upgrade.
-  const flagsUp = ts.getFirmwareUpgradeInfo({
-    service: { fake: false },
-    device: { state: "connected", realtime: true, capabilities: { patch_version: 4, flags: 63 } },
-  });
-  assert.ok(flagsUp);
-  assert.equal(flagsUp.reason, "flags");
+  const current = { patch_version: 6, flags: 255, flags2: 0x43f };
+  assert.equal(ts.getFirmwareUpgradeInfo(connected(current)), null);
+  for (const partial of [
+    { flags: 127 }, { flags2: undefined }, { flags2: 0x3f }, { flags2: 0x41f },
+    { flags2: 0x47f }, { flags2: 0xc3f }, { flags2: 0x3ff, dual_hid: true },
+  ]) {
+    const update = ts.getFirmwareUpgradeInfo(connected({ ...current, ...partial }));
+    assert.equal(update.reason, "flags");
+    assert.equal(update.latestVersion, update.currentVersion);
+  }
+  // The actual probe takes precedence over the main-process metadata and bundled fallback.
+  const info = { latestFirmwarePatchVersion: 6, latestFirmwareFlags: 255, latestFirmwareFlags2: 0x47f };
+  assert.equal(ts.getFirmwareUpgradeInfo(connected(current), null, info).reason, "flags");
+  assert.equal(ts.getFirmwareUpgradeInfo(connected(current), { latest_flags2: 0x43f }, info), null);
 
-  // Official CDN base upgrade configured in probe -> detects older base build even on latest v4 patch!
+  // Official CDN base upgrade configured in probe still applies on a complete V6 patch.
   const baseProbe = {
-    latest_patch_version: 4,
-    latest_flags: 127,
+    latest_patch_version: 6,
+    latest_flags: 255,
+    latest_flags2: 0x43f,
     upgrade_target: {
       name: "beta_20261111_0021",
       label: "2026-11 内测版",
@@ -323,7 +348,7 @@ test("getFirmwareUpgradeInfo detects older patch_version/flags, ignores latest/s
   };
   const baseUp = ts.getFirmwareUpgradeInfo({
     service: { fake: false },
-    device: { state: "connected", realtime: true, build: "V1.0.3 Sep  6 2026 23:18:16", capabilities: { patch_version: 4, flags: 127 } },
+    device: { state: "connected", realtime: true, build: "V1.0.3 Sep  6 2026 23:18:16", capabilities: current },
   }, baseProbe);
   assert.ok(baseUp);
   assert.equal(baseUp.reason, "base");
@@ -332,15 +357,20 @@ test("getFirmwareUpgradeInfo detects older patch_version/flags, ignores latest/s
   // Already on the target base build -> null!
   assert.equal(ts.getFirmwareUpgradeInfo({
     service: { fake: false },
-    device: { state: "connected", realtime: true, build: "V1.0.3 Nov 11 2026 00:21:02", capabilities: { patch_version: 4, flags: 127 } },
+    device: { state: "connected", realtime: true, build: "V1.0.3 Nov 11 2026 00:21:02", capabilities: current },
   }, baseProbe), null);
+  for (const flags2 of [0xc3f, 0x43f, undefined]) {
+    const newer = connected({ ...current, patch_version: 7, flags2 });
+    newer.device.build = "future";
+    assert.equal(ts.getFirmwareUpgradeInfo(newer, baseProbe), null);
+  }
 
   // Fake mode, stock firmware, or disconnected -> never show upgrade banner.
   assert.equal(ts.getFirmwareUpgradeInfo({
     service: { fake: true },
     device: { state: "connected", realtime: true, capabilities: { patch_version: 2, flags: 127 } },
   }), null);
-  assert.equal(ts.getFirmwareUpgradeInfo(v3NoFlags, { fake: true }), null);
+  assert.equal(ts.getFirmwareUpgradeInfo(v4NoFlags, { fake: true }), null);
   assert.equal(ts.getFirmwareUpgradeInfo({
     service: { fake: false },
     device: { state: "connected", realtime: false },

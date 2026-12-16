@@ -31,22 +31,28 @@ def test_jpeg_canvas_geometry_and_exact_output_bounds(variant, size):
     assert root['size'] == (480, 360)
     assert root['padding'] == (0, 0, 0, 0)
     assert root['bg_color'] == (0,) and root['bg_opa'] == (255,)
-    assert m.objects[m.state().image]['pos'] == (0, 0)
-    assert m.objects[m.state().image]['size'] == (480, 360)
     assert m.objects[m.state().image]['hidden']
     w, h = size
     upload(m, jpeg_stream(w, h), 0x5a)
     st = m.state()
-    assert st.ok == 1 and st.errors == 0 and st.rgb == RGB
-    obj = m.objects[st.image]
-    assert obj['pos'] == ((480 - w) // 2, (360 - h) // 2)
-    assert obj['size'] == (w, h) and not obj['hidden']
+    assert st.ok == 1 and st.errors == 0 and st.front in (0x80001058, RGB)
+    # Direct hardware framebuffer: rt.image stays hidden, pixels live centered on st.front with black margins!
+    assert m.objects[st.image]['hidden']
     assert st.descriptor.header == 4 | w << 10 | h << 21
-    assert st.descriptor.size == w * h * 2 and st.descriptor.data == RGB
-    assert bytes(m.uc.mem_read(RGB, w*h*2)) == b'\x34\x12' * (w*h)
-    assert m.decode_calls[-1] == (0x800d4200, st.jpeg_len, 0, RGB, RGB_BYTES, 1)
-    assert bytes(m.uc.mem_read(RGB-4, 4)) == b'HEAD'
-    assert bytes(m.uc.mem_read(RGB+RGB_BYTES, 4)) == b'TAIL'
+    assert st.descriptor.size == w * h * 2 and st.descriptor.data == st.front
+    ox, oy = (480 - w) // 2, (360 - h) // 2
+    fb = bytes(m.uc.mem_read(st.front, RGB_BYTES))
+    for r in (0, oy, oy + h - 1, 359):
+        row = fb[r * 960:(r + 1) * 960]
+        if oy <= r < oy + h:
+            assert row[:ox * 2] == bytes(ox * 2)
+            assert row[ox * 2:(ox + w) * 2] == b'\x34\x12' * w
+            assert row[(ox + w) * 2:] == bytes((480 - ox - w) * 2)
+        else:
+            assert row == bytes(960)
+    assert m.decode_calls[-1][0] == 0x800d4200 + st.rx_off + 13
+    assert bytes(m.uc.mem_read(RGB - 4, 4)) == b'HEAD'
+    assert bytes(m.uc.mem_read(RGB + RGB_BYTES, 4)) == b'TAIL'
     assert bytes(m.uc.mem_read(POOL_END, 4)) == b'GAP!'
     assert m.state().magic == 0x3154534e
     assert 0x2637c not in m.calls
@@ -55,10 +61,11 @@ def test_jpeg_canvas_geometry_and_exact_output_bounds(variant, size):
 @pytest.mark.parametrize('size', [(482, 360), (480, 362), (479, 360), (480, 359), (0, 2)])
 def test_invalid_canvas_size_rejected_before_pixel_mutation(size):
     m = Machine(); m.control(2)
-    m.uc.mem_write(RGB, b'UNCHANGED')
+    front = m.state().front
+    m.uc.mem_write(front, b'UNCHANGED')
     upload(m, jpeg_stream(*size), 0x5a)
     assert m.state().last_error == 3 and not m.decode_calls
-    assert bytes(m.uc.mem_read(RGB, 9)) == b'UNCHANGED'
+    assert bytes(m.uc.mem_read(front, 9)) == b'UNCHANGED'
 
 
 def test_full_canvas_rgb_exceeds_input_cap_without_decode_or_allocation():
@@ -69,49 +76,42 @@ def test_full_canvas_rgb_exceeds_input_cap_without_decode_or_allocation():
     assert not m.decode_calls and 0x2637c not in m.calls
 
 
-def test_rgb_is_centered_and_hidden_for_every_bounded_copy_callback():
+def test_rgb_is_centered_and_blitted_by_hardware_dma2d():
     m = Machine(); m.control(2)
     upload(m, stream()); m.gui()
-    assert not m.objects[m.state().image]['hidden']
     data = stream(320, 240)
-    reports = list(packets(data))
-    for p in reports[:-1]:
-        m.hid(p); m.gui()
-    m.hid(reports[-1]); m.gui()
-    assert m.state().state == 3 and m.objects[m.state().image]['hidden']
-    writes = []
-
-    def observe(uc, access, address, size, value, unused):
-        if RGB <= address < RGB + RGB_BYTES:
-            assert m.objects[m.state().image]['hidden']
-            writes.append(size)
-
-    m.uc.hook_add(UC_HOOK_MEM_WRITE, observe, begin=RGB, end=RGB+RGB_BYTES-1)
-    count = 0
-    while m.state().state:
-        before = sum(writes)
-        m.gui(); count += 1
-        assert sum(writes) - before <= 4096
-        assert count <= 38
-    assert count == 38 and sum(writes) == 320*240*2
-    assert bytes(m.uc.mem_read(RGB, len(data)-9)) == data[9:]
-    assert m.objects[m.state().image]['pos'] == (80, 60)
-    assert m.objects[m.state().image]['size'] == (320, 240)
-    assert not m.objects[m.state().image]['hidden'] and m.state().ok == 2
+    ops_before = len(m.dma2d_ops)
+    flips_before = len(m.lcd_flips)
+    upload(m, data); m.gui()
+    st = m.state()
+    assert st.state == 0 and st.ok == 2
+    assert len(m.dma2d_ops) > ops_before and len(m.lcd_flips) == flips_before + 1
+    assert st.front == m.lcd_flips[-1]
+    fb = bytes(m.uc.mem_read(st.front, RGB_BYTES))
+    ox, oy = 80, 60
+    for r in (0, 59, 60, 180, 299, 300, 359):
+        row = fb[r * 960:(r + 1) * 960]
+        if oy <= r < oy + 240:
+            assert row[:ox * 2] == bytes(ox * 2)
+            assert row[ox * 2:(ox + 320) * 2] == data[9 + (r - oy) * 640:9 + (r - oy + 1) * 640]
+            assert row[(ox + 320) * 2:] == bytes(ox * 2)
+        else:
+            assert row == bytes(960)
 
 
-def test_failed_decode_stays_hidden_and_reenter_hides_stale_descriptor():
+def test_failed_decode_keeps_front_buffer_and_reenter_clears_to_black():
     m = Machine(); m.control(2)
     upload(m, jpeg_stream(480, 360), 0x5a)
-    assert not m.objects[m.state().image]['hidden']
+    front_ok = m.state().front
+    assert m.state().canvas == 1
     m.decode_success = False
     upload(m, jpeg_stream(480, 360), 0x5a)
-    assert m.state().last_error == 2 and m.objects[m.state().image]['hidden']
+    assert m.state().last_error == 2 and m.state().front == front_ok and m.state().canvas == 1
     m.decode_success = True
     upload(m, jpeg_stream(16, 16), 0x5a)
-    assert m.state().ok == 2 and not m.objects[m.state().image]['hidden']
+    assert m.state().ok == 2 and m.state().canvas == 0
     m.control(3); m.control(2)
-    assert m.objects[m.state().image]['hidden']
+    assert bytes(m.uc.mem_read(m.state().front, 64)) == bytes(64) and m.state().canvas == 0
 
 
 class StockResource(Machine):
@@ -158,7 +158,7 @@ class StockResource(Machine):
 
 def test_leave_closes_real_lvgl_cache_and_same_resource_is_redecoded():
     m = StockResource()
-    cache, decoder, header, name = 0x80004000, 0x80004100, 0x80010000, 0x80004200
+    cache, decoder, header, name = 0x80064000, 0x80064100, 0x80070000, 0x80064200
     entry = header + 0x50
     for addr, value in ((0x200043c4, cache), (decoder+12, 0x7d001),
                         (0x2000bd10, header), (0x200045f8, header),

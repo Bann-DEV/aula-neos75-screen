@@ -47,7 +47,7 @@ footer { position: absolute; left: 24px; right: 24px; bottom: 13px; height: 18px
 .legend { display: flex; gap: 14px; align-items: center; }
 .legend i { display: inline-block; width: 8px; height: 2px; border-radius: 1px; vertical-align: middle; margin-right: 5px; }
 </style></head>
-<body data-status="off" data-live-options data-feeds="traffic" data-max-fps="3">
+<body data-preview-fields="" data-status="off" data-live-options data-feeds="traffic" data-max-fps="3">
 <header id="meta"></header>
 <section id="rates">
   <div class="metric down">
@@ -117,6 +117,22 @@ function niceCeil(maxVal) {
   for (const s of steps) if (maxVal <= s) return s;
   return Math.ceil(maxVal / 1000) * 1000;
 }
+const wavePaths = widgetMemo((samples, split, scale) => {
+  const history = samples.slice(-N);
+  const peak = Math.max(0, ...history.map(r => Math.max(Number(r[0]) || 0, Number(r[1]) || 0))) * scale;
+  const ceil = niceCeil(Math.max(peak * 1.08, scale));
+  const base = split ? H / 2 : H - 3;
+  const span = split ? H / 2 - 6 : H - 12;
+  const xAt = j => history.length === 1 ? W : W * (N - history.length + j) / (N - 1);
+  const line = (column, direction) => history.map((row, j) => {
+    const ratio = Math.min(1, Math.max(0, (row[column] || 0) * scale / ceil));
+    return `${j ? "L" : "M"}${xAt(j).toFixed(1)} ${(base + direction * ratio * span).toFixed(1)}`;
+  }).join("");
+  const bottom = split ? H / 2 : H;
+  const close = `L${W} ${bottom}L${xAt(0).toFixed(1)} ${bottom}Z`;
+  const down = line(0, -1), up = line(1, split ? 1 : -1);
+  return {peak, ceil, down, up, downArea: down + close, upArea: up + close};
+});
 window.render = () => {
   const split = DATA.options.style === "split";
   const unit = DATA.options.unit === "Mbps" ? "Mbps" : "MB/s";
@@ -126,7 +142,7 @@ window.render = () => {
   const env = DATA.feeds?.traffic;
   const live = !!(DATA.feeds || DATA.frame);
   const info = env?.state === "ready" ? env.value : (!live && Q.get("sample") !== "0" ? sampleTraffic : null);
-  const history = Array.isArray(info?.history) ? info.history.slice(-N) : [];
+  const history = Array.isArray(info?.history) ? info.history : [];
 
   const downRaw = info?.down ?? (history.length ? history.at(-1)[0] : (live ? (Number.isFinite(DATA.net) ? DATA.net : null) : sampleTraffic.down));
   const upRaw = info?.up ?? (history.length ? history.at(-1)[1] : (live ? (Number.isFinite(DATA.net_up) ? DATA.net_up : null) : sampleTraffic.up));
@@ -148,36 +164,15 @@ window.render = () => {
     return;
   }
 
-  const peakRaw = Math.max(0, ...history.map(r => Math.max(Number(r[0]) || 0, Number(r[1]) || 0)));
-  const peak = peakRaw * scale;
-  const ceil = niceCeil(Math.max(peak * 1.08, unit === "Mbps" ? 8 : 1));
-  widgetDOM.text($("meta"), `最近 60 秒 · 峰值 ${fmtRate(peak)} ${unit}`);
-  widgetDOM.text($("scaleMax"), `${ceil} ${unit}`);
-  widgetDOM.text($("scaleMid"), split ? `${ceil} ${unit}` : `${ceil / 2}`);
-
-  const xAt = j => history.length === 1 ? W : W * (N - history.length + j) / (N - 1);
-  const x0 = xAt(0);
-  if (split) {
-    const mid = H / 2;
-    const span = mid - 6;
-    const downPts = history.map((r, j) => `${j ? "L" : "M"}${xAt(j).toFixed(1)} ${(mid - Math.min(1, Math.max(0, (r[0] || 0) * scale / ceil)) * span).toFixed(1)}`).join("");
-    const upPts = history.map((r, j) => `${j ? "L" : "M"}${xAt(j).toFixed(1)} ${(mid + Math.min(1, Math.max(0, (r[1] || 0) * scale / ceil)) * span).toFixed(1)}`).join("");
-    widgetDOM.attr($("downLine"), "d", downPts);
-    widgetDOM.attr($("upLine"), "d", upPts);
-    widgetDOM.attr($("downArea"), "d", `${downPts}L${W} ${mid}L${x0.toFixed(1)} ${mid}Z`);
-    widgetDOM.attr($("upArea"), "fill", "url(#upMirrorGrad)");
-    widgetDOM.attr($("upArea"), "d", `${upPts}L${W} ${mid}L${x0.toFixed(1)} ${mid}Z`);
-  } else {
-    const base = H - 3;
-    const span = H - 12;
-    const downPts = history.map((r, j) => `${j ? "L" : "M"}${xAt(j).toFixed(1)} ${(base - Math.min(1, Math.max(0, (r[0] || 0) * scale / ceil)) * span).toFixed(1)}`).join("");
-    const upPts = history.map((r, j) => `${j ? "L" : "M"}${xAt(j).toFixed(1)} ${(base - Math.min(1, Math.max(0, (r[1] || 0) * scale / ceil)) * span).toFixed(1)}`).join("");
-    widgetDOM.attr($("downLine"), "d", downPts);
-    widgetDOM.attr($("upLine"), "d", upPts);
-    widgetDOM.attr($("downArea"), "d", `${downPts}L${W} ${H}L${x0.toFixed(1)} ${H}Z`);
-    widgetDOM.attr($("upArea"), "fill", "url(#upGrad)");
-    widgetDOM.attr($("upArea"), "d", `${upPts}L${W} ${H}L${x0.toFixed(1)} ${H}Z`);
-  }
+  const wave = wavePaths(history, split, scale);
+  widgetDOM.text($("meta"), `最近 60 秒 · 峰值 ${fmtRate(wave.peak)} ${unit}`);
+  widgetDOM.text($("scaleMax"), `${wave.ceil} ${unit}`);
+  widgetDOM.text($("scaleMid"), split ? `${wave.ceil} ${unit}` : `${wave.ceil / 2}`);
+  widgetDOM.attr($("downLine"), "d", wave.down);
+  widgetDOM.attr($("upLine"), "d", wave.up);
+  widgetDOM.attr($("downArea"), "d", wave.downArea);
+  widgetDOM.attr($("upArea"), "fill", split ? "url(#upMirrorGrad)" : "url(#upGrad)");
+  widgetDOM.attr($("upArea"), "d", wave.upArea);
 };
 render();
 </script><script src="status.js"></script></body></html>

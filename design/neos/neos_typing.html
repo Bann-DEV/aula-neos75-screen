@@ -25,7 +25,7 @@ footer div { flex: 1; min-width: 0; }
 footer strong { display: block; font-size: 26px; font-weight: 420; }
 footer div:nth-child(2) { border-inline: 1px solid var(--line); flex: 1.3; }
 </style></head>
-<body data-status="off" data-live-options data-feeds="typing" data-max-fps="8">
+<body data-preview-fields="" data-status="off" data-live-options data-feeds="typing" data-max-fps="8">
 <main id="main">
   <svg width="480" height="260" viewBox="0 0 480 260" fill="none">
     <defs><linearGradient id="paint"><stop stop-color="#c2defb"/><stop offset=".72" stop-color="#fff"/>
@@ -63,6 +63,13 @@ function fmtStreak(sec) {
   }
   return mmss(s);
 }
+const scaleTicks = widgetMemo(max => {
+  const tickCount = max === 150 ? 6 : 4;
+  return Array.from({ length: tickCount + 1 }, (_, i) => {
+    const a = i * Math.PI / tickCount;
+    return `<text x="${(240 - 141 * Math.cos(a)).toFixed(1)}" y="${(218 - 141 * Math.sin(a)).toFixed(1)}">${max * i / tickCount}</text>`;
+  }).join("");
+});
 window.render = () => {
   const env = DATA.feeds?.typing;
   const live = !!(DATA.feeds || DATA.frame);
@@ -83,11 +90,7 @@ window.render = () => {
   const streak = Number.isFinite(info.streak_s) ? Math.max(0, info.streak_s) : 0;
   const max = [100, 150, 200].includes(+DATA.options.scale) ? +DATA.options.scale : 150;
   const ratio = Math.max(0, Math.min(wpm / max, 1));
-  const tickCount = max === 150 ? 6 : 4;
-  widgetDOM.markup($("steps"), Array.from({ length: tickCount + 1 }, (_, i) => {
-    const a = i * Math.PI / tickCount;
-    return `<text x="${(240 - 141 * Math.cos(a)).toFixed(1)}" y="${(218 - 141 * Math.sin(a)).toFixed(1)}">${max * i / tickCount}</text>`;
-  }).join(""));
+  widgetDOM.markup($("steps"), scaleTicks(max));
   widgetDOM.attr($("active"), "stroke-dasharray", `${Math.round(100 * ratio)} 100`);
   widgetDOM.attr($("pointer"), "transform", `rotate(${(180 * ratio - 90).toFixed(1)} 240 214)`);
   put("reading", Math.round(wpm));
