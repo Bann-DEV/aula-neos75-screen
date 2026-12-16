@@ -1,5 +1,50 @@
 [
   {
+    "tag_name": "v1.11.0",
+    "draft": false,
+    "prerelease": false,
+    "published_at": "2026-12-16T06:30:40Z",
+    "body": "### V6 双通道 HID 与屏幕动画\r\n\r\n- 在「屏幕固件」里一键安装或升级到 V6，默认启用双通道 HID 加速。支持已适配的出厂版、Aula Hub 公开版和 11 月内测版，保留原有官方底包和 DFU 后缀状态。第二通道不可用时自动回退原通道。\r\n- 内置和自定义 HTML 页面根据画面变化、渲染耗时和设备确认速度自动调速。连续动画优先更新前台，静止后补回清晰画面，后台预览按需刷新。\r\n- 优化封面切换、黑胶旋转、频谱和纯色区域的更新。改进双通道异常诊断与恢复。\r\n\r\n### 自定义页面和桌面应用\r\n\r\n- 共享脚本、样式和本地图片修改后，相关页面和预览缓存会自动刷新。自定义页面可以声明异步初始化、预览依赖、原生位图播放和标准裁剪器。\r\n- 为页面作者提供按实际帧间隔推进动画、复用绘制结果的工具函数。减少日历、网络和打字页面的重复计算。\r\n- 完善「任务与额度」页面和 AI 工具接入指引，更新页面库的提示词与配套脚本。\r\n\r\n升级桌面应用不会自动刷写键盘。已运行 V6 的用户无需重刷。旧补丁仍可使用原通道，开启双通道需单独升级屏幕补丁。Windows 真机持续压测曾遇到一次屏幕掉线，后续复测未重现，原因仍在排查。详见[测试记录](https://github.com/Tsukumi233/aula-neos75-screen/blob/v1.11.0/docs/USB_HID.md)。\r\n",
+    "assets": [
+      {
+        "name": "latest.yml",
+        "size": 541
+      },
+      {
+        "name": "Neos75Screen-1.11.0-arm64.dmg",
+        "size": 164668009
+      },
+      {
+        "name": "Neos75Screen-1.11.0-arm64.zip",
+        "size": 160888070
+      },
+      {
+        "name": "Neos75Screen-1.11.0-x64.dmg",
+        "size": 172625259
+      },
+      {
+        "name": "Neos75Screen-1.11.0-x64.zip",
+        "size": 168798048
+      },
+      {
+        "name": "Neos75Screen-Setup-1.11.0-arm64.exe",
+        "size": 139840591
+      },
+      {
+        "name": "Neos75Screen-Setup-1.11.0-arm64.exe.blockmap",
+        "size": 146799
+      },
+      {
+        "name": "Neos75Screen-Setup-1.11.0-x64.exe",
+        "size": 148484882
+      },
+      {
+        "name": "Neos75Screen-Setup-1.11.0-x64.exe.blockmap",
+        "size": 155125
+      }
+    ]
+  },
+  {
     "tag_name": "v1.10.1",
     "draft": false,
     "prerelease": false,
