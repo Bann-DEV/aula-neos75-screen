@@ -223,8 +223,8 @@ private final class KnobListener {
     }
     private var edges = [Edge]()
     private var suppressed = [IOHIDElement: UInt64]()
-    // The HID and Quartz callbacks can arrive in either order. This run-loop
-    // mode services only our HID manager while resolving a candidate Quartz edge.
+    // The HID and Quartz callbacks can arrive in either order. Wait for HID
+    // in this mode without re-entering the default-mode Quartz tap.
     let hidMode = CFRunLoopMode("Neos75KnobHID" as CFString)
     let sentinelCodes: [UInt32: Int]
 
@@ -357,11 +357,12 @@ func listenKnobs(_ args: [String]) throws {
         Unmanaged<KnobListener>.fromOpaque(context!).takeUnretainedValue().removed(device)
     }, context)
     let loop = CFRunLoopGetCurrent()!
-    IOHIDManagerScheduleWithRunLoop(manager, loop, CFRunLoopMode.defaultMode.rawValue)
-    IOHIDManagerScheduleWithRunLoop(manager, loop, state.hidMode.rawValue)
+    // Scheduling the same manager twice aborts on macOS 27. Register once
+    // for both the default loop and the nested HID wait.
+    CFRunLoopAddCommonMode(loop, state.hidMode)
+    IOHIDManagerScheduleWithRunLoop(manager, loop, CFRunLoopMode.commonModes.rawValue)
     defer {
-        IOHIDManagerUnscheduleFromRunLoop(manager, loop, state.hidMode.rawValue)
-        IOHIDManagerUnscheduleFromRunLoop(manager, loop, CFRunLoopMode.defaultMode.rawValue)
+        IOHIDManagerUnscheduleFromRunLoop(manager, loop, CFRunLoopMode.commonModes.rawValue)
     }
     let opened = IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
     guard opened == kIOReturnSuccess else {
