@@ -294,6 +294,51 @@ def test_media_history_dedup_artwork_upgrade_preservation_and_caps(tmp_path: Pat
     assert (tmp_path / STORAGE_FILENAME).is_file()
 
 
+def test_history_keeps_sharpest_matching_cover_across_tracks_and_restart(tmp_path):
+    def cover(side, reverse=False):
+        img = Image.new("RGB", (side, side), "#19343a")
+        x = side // 2 if reverse else 0
+        img.paste("#fa8f43", (x, 0, x + side // 2, side))
+        buf = io.BytesIO()
+        img.save(buf, "JPEG", quality=87)
+        return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+
+    hub = feeds_mod.FeedHub()
+    low, high = cover(100), cover(480)
+    first = _track("A", artwork_id="thumb", artwork=low, album="")
+    second = _track("B", artwork_id="hd", artwork=high, artwork_color="#112233")
+    # Old installations may already have both sizes under different track names.
+    (tmp_path / STORAGE_FILENAME).write_text(json.dumps({"v": 1, "items": [
+        dict(first, played_at=time.time()), dict(second, played_at=time.time()),
+    ]}), encoding="utf-8")
+    history = MediaHistoryProvider(hub, cache_root=tmp_path)
+    restored = hub.get("media_history")["value"]["items"]
+    assert len(restored) == 2 and all(item["artwork"] == high for item in restored)
+    history.clear()
+    history.on_media_track(first)
+    history.on_media_track({**second, "title": "A"})  # album and HD arrive together
+    history.on_media_track(first)
+    items = hub.get("media_history")["value"]["items"]
+    assert len(items) == 1 and items[0]["artwork"] == high
+    assert items[0]["artwork_id"] == "hd" and items[0]["artwork_color"] == "#112233"
+    assert items[0]["source_artwork_id"] == "thumb"
+    assert items[0]["cover_id"] == "thumb"
+
+    history.on_media_track(second)
+    history = MediaHistoryProvider(hub, cache_root=tmp_path)
+    history.on_media_track(first)
+    items = hub.get("media_history")["value"]["items"]
+    assert [it["title"] for it in items] == ["A", "B"]
+    assert all(it["artwork"] == high and it["artwork_id"] == "hd" for it in items)
+    assert items[0]["cover_id"] == items[1]["cover_id"]
+
+    # A genuinely different, smaller replacement must win even with the same palette.
+    history.on_media_track(_track("A", artwork_id="fix", artwork=cover(100, True)))
+    items = hub.get("media_history")["value"]["items"]
+    assert [it["artwork_id"] for it in items] == ["fix", "hd"]
+    assert items[0]["cover_id"] != items[1]["cover_id"]
+
+
 # --- Unsubscribed recording, disable/enable & clear() --------------------------------------------
 
 def test_media_history_cycle_scoped_recording_disable_and_clear(tmp_path: Path) -> None:

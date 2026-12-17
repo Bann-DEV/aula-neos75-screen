@@ -129,7 +129,7 @@ const WING_SCALE = 170 / 204; // matches .wing 170px / #art-frame 204px
 const REDUCED_MOTION = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 const RING_ORDER = ["l1", "l2", "r2", "r1"];
 
-let lastTrackKey = "", offlinePrev = null, offlineRecent = [];
+let offlinePrev = null, offlineRecent = [];
 let ring = {l1: null, l2: null, r1: null, r2: null};
 let shownEntry = null, flipClock = 0, flipDir = 1, outArt = "", flightWings = null;
 
@@ -141,13 +141,27 @@ function normTrackKey(src) {
 function sameEntry(a, b) {
   if (!a || !b) return false;
   if (a.key && a.key !== "|||" && b.key && b.key !== "|||" && a.key === b.key) return true;
+  if (a.cover && a.cover === b.cover) return true;
   if (a.id && b.id && a.id === b.id) return true;
   return Boolean(!a.id && !b.id && a.src && b.src && a.src === b.src);
 }
 function currentEntry() {
   const src = String(DATA.artwork || "").trim();
-  if (!DATA.has_media || !src) return null;
-  return {key: normTrackKey(DATA), id: String(DATA.artwork_id || ""), src};
+  if (!DATA.has_media) return null;
+  const key = normTrackKey(DATA);
+  const id = String(DATA.artwork_id || "");
+  // Only substitute the history rendition when it describes this exact input.
+  // Its thumbnail may be smaller than the live image when both IDs already agree.
+  const head = widgetFeed("media_history")?.items?.[0];
+  // MediaRemote can briefly clear the image between two renditions.
+  if (!src) return head?.artwork && shownEntry?.key === key && normTrackKey(head) === key ? shownEntry : null;
+  if (id && head?.source_artwork_id === id && head.artwork && head.cover_id) {
+    const upgraded = head.artwork_id !== id;
+    if (upgraded && shownEntry?.id === head.artwork_id) return {...shownEntry, key};
+    return {key, id: head.artwork_id, cover: head.cover_id, src: upgraded ? head.artwork : src,
+            color: upgraded ? head.artwork_color : DATA.artwork_color};
+  }
+  return {key, id, cover: id, src, color: DATA.artwork_color};
 }
 function feedEntries(cur) {
   const items = widgetFeed("media_history")?.items;
@@ -160,7 +174,7 @@ function feedEntries(cur) {
     const key = typeof item.key === "string" && item.key.trim()
       ? item.key.trim().toLowerCase()
       : normTrackKey(item);
-    const entry = {key, id: String(item.artwork_id || ""), src};
+    const entry = {key, id: String(item.artwork_id || ""), cover: item.cover_id || item.artwork_id, src};
     if (cur && sameEntry(entry, cur)) continue;
     if (out.some(e => sameEntry(e, entry))) continue;
     out.push(entry);
@@ -191,13 +205,14 @@ function syncRing(cur, entries, allowBackfill) {
   const used = cur ? [cur] : [];
   for (const slot of RING_ORDER) {
     const item = ring[slot];
-    if (!item || used.some(u => sameEntry(u, item))) {
+    if (!item) continue;
+    const fresh = entries.find(e => sameEntry(e, item)) || item;
+    if (used.some(u => sameEntry(u, item) || sameEntry(u, fresh))) {
       ring[slot] = null;
       continue;
     }
-    const fresh = entries.find(e => sameEntry(e, item));
-    if (fresh) ring[slot] = fresh;
-    used.push(ring[slot]);
+    ring[slot] = fresh;
+    used.push(fresh);
   }
   if (!allowBackfill) return;
   for (const slot of RING_ORDER) {
@@ -237,13 +252,12 @@ function currentStyle() {
   const s = DATA.options.style;
   return s === "stage" || s === "platter" ? s : "coverflow";
 }
-function showFlow(art) {
+function showFlow(cur) {
   const flow = currentStyle() === "coverflow";
   document.body.classList.toggle("flow", flow);
   const center = document.getElementById("art-frame");
   if (!flow || !DATA.has_media) {
     if (wings.childElementCount) wings.replaceChildren();
-    lastTrackKey = "";
     shownEntry = null;
     clearRing();
     if (!DATA.has_media) {
@@ -262,9 +276,6 @@ function showFlow(art) {
   }
   const frame = DATA.frame;
   const step = widgetFrameMs(STEP_CAP_MS);
-  const cur = art ? currentEntry() : null;
-  const trackKey = cur ? cur.key : normTrackKey(DATA);
-  const trackIdentity = trackKey !== "|||" ? trackKey : String(DATA.artwork_id || "");
   const liveProtocol = Boolean(DATA.feeds && typeof DATA.feeds === "object");
   const liveFeed = liveProtocol ? widgetFeed("media_history") : null;
   const feedHasItems = Boolean(Array.isArray(liveFeed?.items) && liveFeed.items.length);
@@ -277,13 +288,13 @@ function showFlow(art) {
   let prevEntry = null;
   let prevRing = null;
 
-  if (cur && frame?.active && DATA.artwork_id) {
-    if (lastTrackKey && lastTrackKey !== trackIdentity) {
+  if (cur?.id && frame?.active) {
+    if (shownEntry && !sameEntry(shownEntry, cur)) {
       switched = true;
       switchDir = sameEntry(cur, ring.l1) ? -1 : 1;
       prevEntry = shownEntry;
       prevRing = {...ring};
-      if (!liveProtocol && offlinePrev && offlinePrev.key !== trackKey) {
+      if (!liveProtocol && offlinePrev && !sameEntry(offlinePrev, cur)) {
         offlineRecent.unshift(offlinePrev);
         offlineRecent = offlineRecent.filter(item => !sameEntry(item, cur)).slice(0, 8);
       }
@@ -294,9 +305,7 @@ function showFlow(art) {
       } else {
         seedRing(liveProtocol ? entries : offlineRecent.filter(item => !sameEntry(item, cur)));
       }
-      lastTrackKey = trackIdentity;
     } else {
-      lastTrackKey = trackIdentity;
       if (liveProtocol) {
         if (!feedHasItems) clearRing();
         else if (ringEmpty()) seedRing(entries);
@@ -378,12 +387,13 @@ function showFlow(art) {
 window.render = () => {
   const style = currentStyle();
   const platter = style === "platter";
-  const art = music.cover(artImg);
+  const cur = currentEntry();
+  const art = music.cover(artImg, true, true, cur);
   const playing = DATA.has_media && DATA.playing;
   document.body.classList.toggle("turntable", platter);
   document.body.classList.toggle("playing", playing);
-  widgetDOM.image(backdrop, art ? DATA.artwork : "");
-  showFlow(art);
+  widgetDOM.image(backdrop, cur?.src || "");
+  showFlow(cur);
 
   music.spin(artImg, platter && art);
   widgetDOM.text(state, !DATA.has_media ? "Idle" : playing ? "" : "Paused");

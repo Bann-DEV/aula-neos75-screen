@@ -1181,6 +1181,32 @@ def test_coverflow_media_history_feed_offline() -> None:
 
 
 @browser
+def test_coverflow_artwork_upgrade_does_not_rotate_or_downgrade_offline() -> None:
+    with contextlib.closing(cdp.launch(["--allow-file-access-from-files"])) as chrome, \
+            contextlib.closing(offline_tab(chrome, "neos_cover")) as tab:
+        def show(title, album, incoming, best):
+            return tab.evaluate("""async ([title, album, incoming, best]) => {
+                const row = (title, id, cover_id) => ({
+                    app: "NetEaseMusic", title, artist: "Band", album, cover_id,
+                    artwork_id: id, artwork: SAMPLE_ARTWORK + "#" + id,
+                });
+                const items = [{...row(title, best, "thumb"), source_artwork_id: incoming},
+                               row("other song", "thumb", "thumb"), row("next", "b", "b")];
+                await neos75Update({ ...row(title, incoming, "thumb"), artwork: incoming ? SAMPLE_ARTWORK + "#" + incoming : "", has_media: true,
+                    feeds: {media_history: {state:"ready", value:{items}}},
+                    frame: {active:true, dt_ms:32, inputs:[]} });
+                return [artImg, backdrop, ...document.querySelectorAll("#wings img[src]")]
+                    .map(img => img.src.split("#").pop()).concat(artOut.classList.contains("active"));
+            }""", [title, album, incoming, best])
+
+        assert show("A", "", "thumb", "thumb") == ["thumb", "thumb", "b", False]
+        assert show("A", "LP", "hd", "hd") == ["hd", "hd", "b", False]
+        assert show("A", "LP", "", "hd") == ["hd", "hd", "b", False]
+        assert show("A", "LP", "thumb", "hd") == ["hd", "hd", "b", False]
+        assert show("B", "LP", "thumb", "hd") == ["hd", "hd", "b", False]
+
+
+@browser
 def test_renamed_cassettes_load_as_custom_pages_offline(monkeypatch: pytest.MonkeyPatch) -> None:
     import shutil
     from tempfile import TemporaryDirectory

@@ -17,6 +17,7 @@ from typing import Any
 
 from PIL import Image
 
+from ._artwork import normalize_artwork_b64, same_composition
 from ._provider_util import finite_float as _finite_float, parse_int, read_json_file, remove_file_quiet, write_json_atomic
 from .capabilities import FeedProvider
 from .feeds import FeedHub
@@ -46,7 +47,9 @@ MAX_COLOR_CHARS = 32
 _CTRL_RE = re.compile(r"[\r\n\t\x00-\x1f\x7f]+")
 _DATA_IMAGE_RE = re.compile(r"^data:image/[a-z0-9.+-]+(?:;[a-z0-9=+.-]+)*,", re.I)
 _DATA_BASE64_RE = re.compile(r"^data:image/[a-z0-9.+-]+;base64,(.+)$", re.I | re.S)
-_CONTENT_FIELDS = ("key", "title", "artist", "album", "app", "artwork_id", "artwork", "artwork_color")
+_IMAGE_FIELDS = ("artwork_id", "artwork", "artwork_color")
+_COVER_FIELDS = ("cover_id", "source_artwork_id", *_IMAGE_FIELDS)
+_CONTENT_FIELDS = ("key", "title", "artist", "album", "app", *_COVER_FIELDS)
 
 
 def _clean_text(value: object, max_len: int) -> str:
@@ -65,6 +68,34 @@ def _same_track_for_artwork_merge(existing: Mapping[str, Any], title: str, artis
         return False
     ex_artist, in_artist = str(existing.get("artist") or "").strip().lower(), artist.strip().lower()
     return not ex_artist or not in_artist or ex_artist == in_artist
+
+
+def _match_cover(items: list[dict], incoming: dict) -> None:
+    """Share the sharpest rendition without merging songs that use the same sleeve."""
+    incoming["source_artwork_id"] = incoming["cover_id"] = incoming["artwork_id"]
+    if not incoming["artwork"] or not incoming["artwork_id"]:
+        return
+    for other in items:
+        if incoming["artwork_id"] == other["artwork_id"] and other["artwork"]:
+            incoming["cover_id"] = other["cover_id"]
+            return
+    art = normalize_artwork_b64(incoming["artwork"], helper_jpeg=True)
+    if art is None:
+        return
+    for other in items:
+        if not other["artwork"] or not other["artwork_id"]:
+            continue
+        prev = normalize_artwork_b64(other["artwork"], helper_jpeg=True)
+        if prev is None or not same_composition(art.sample, prev.sample):
+            continue
+        group = incoming["cover_id"] = other["cover_id"]
+        if prev.short_side >= art.short_side:
+            incoming.update((k, other[k]) for k in _IMAGE_FIELDS)
+        else:
+            for item in items:
+                if item["cover_id"] == group:
+                    item.update((k, incoming[k]) for k in _IMAGE_FIELDS)
+        return
 
 
 def _shrink_artwork_data_url(text: str) -> str:
@@ -200,9 +231,13 @@ class MediaHistoryProvider(FeedProvider):
         seen_keys: set[str] = set()
         for entry in raw_items:
             cleaned = _sanitize_stored_item(entry)
-            if cleaned is not None and cleaned["key"] not in seen_keys:
-                seen_keys.add(cleaned["key"])
-                items.append(cleaned)
+            if cleaned is not None:
+                _match_cover(items, cleaned)
+                if cleaned["key"] not in seen_keys:
+                    seen_keys.add(cleaned["key"])
+                    items.append(cleaned)
+                    if len(items) >= MAX_MAX_ITEMS:
+                        break
         return items
 
     def _persist_current(self) -> None:
@@ -321,15 +356,22 @@ class MediaHistoryProvider(FeedProvider):
             now = round(float(self._wall()), 3)
             self._prune_locked(now)
 
+            cover = {"artwork_id": artwork_id, "artwork": artwork, "artwork_color": artwork_color}
+            _match_cover(self._items, cover)
             match_idx = next((i for i, it in enumerate(self._items) if it["key"] == key), None)
             if match_idx is None and artwork_id:
                 match_idx = next(
-                    (i for i, it in enumerate(self._items) if it["artwork_id"] == artwork_id and _same_track_for_artwork_merge(it, title, artist)),
+                    (i for i, it in enumerate(self._items) if it["cover_id"] == cover["cover_id"]
+                     and _same_track_for_artwork_merge(it, title, artist)),
                     None,
                 )
 
             if match_idx is not None:
                 ex = self._items[match_idx]
+                if not artwork and ex["artwork"]:
+                    cover = {k: ex[k] for k in _COVER_FIELDS}
+                elif artwork and not artwork_color and cover["cover_id"] == ex["cover_id"]:
+                    cover["artwork_color"] = cover["artwork_color"] or ex["artwork_color"]
                 merged_title, merged_artist = title or ex["title"], artist or ex["artist"]
                 merged_album, merged_app = album or ex["album"], app or ex["app"]
                 entry = {
@@ -338,9 +380,7 @@ class MediaHistoryProvider(FeedProvider):
                     "artist": merged_artist,
                     "album": merged_album,
                     "app": merged_app,
-                    "artwork": artwork or ex["artwork"],
-                    "artwork_id": (artwork_id or ex["artwork_id"]) if artwork else (ex["artwork_id"] or artwork_id),
-                    "artwork_color": (artwork_color or ex["artwork_color"]) if artwork else (ex["artwork_color"] or artwork_color),
+                    **cover,
                     "played_at": now,
                 }
                 if match_idx == 0 and self._last_active_key == entry["key"] and all(ex[f] == entry[f] for f in _CONTENT_FIELDS):
@@ -350,7 +390,7 @@ class MediaHistoryProvider(FeedProvider):
             else:
                 entry = {
                     "key": key, "title": title, "artist": artist, "album": album, "app": app,
-                    "artwork_id": artwork_id, "artwork": artwork, "artwork_color": artwork_color, "played_at": now,
+                    **cover, "played_at": now,
                 }
 
             self._items.insert(0, entry)

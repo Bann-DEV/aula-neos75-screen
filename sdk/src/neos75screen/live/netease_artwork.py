@@ -12,7 +12,7 @@ import re
 
 from PIL import Image
 
-from ._artwork import ARTWORK_MAX_DIM, MAX_ARTWORK_RAW_BYTES, NormalizedArtwork, color_sample
+from ._artwork import ARTWORK_MAX_DIM, MAX_ARTWORK_RAW_BYTES, NormalizedArtwork, color_sample, same_composition
 from .artwork_sources import ArtworkRequest
 
 # Older records use http. Rebuild the request over HTTPS using only an album host and path.
@@ -81,8 +81,7 @@ def _local_cover(original: NormalizedArtwork) -> bytes | None:
                     image.draft("RGB", (64, 64))
                     sample = color_sample(image)
                     # Compare the entire composition, not just the palette or the newest file.
-                    error = sum((a - b) ** 2 for a, b in zip(original.sample, sample))
-                    if error > 8 ** 2 * len(sample):
+                    if not same_composition(original.sample, sample):
                         continue
                     f.seek(0)
                     raw = f.read(MAX_ARTWORK_RAW_BYTES + 1)

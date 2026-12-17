@@ -1,12 +1,13 @@
 // Shared by the Néos music pages. The runner omits the JPEG on unchanged frames.
 // Read DATA on each render so an in-place style switch can reuse the cached image.
 const music = {
-  cover(img, enabled = true, tint = enabled) {
-    const artwork = DATA.has_media && DATA.artwork;
+  cover(img, enabled = true, tint = enabled, entry = null) {
+    const artwork = DATA.has_media && (entry?.src ?? DATA.artwork);
+    const color = entry?.color ?? DATA.artwork_color;
     const src = enabled && artwork ? artwork : "";
     document.body.classList.toggle("has-art", !!src);
     widgetDOM.image(img, src);
-    const accent = tint && artwork && /^#[0-9a-f]{6}$/i.test(DATA.artwork_color) ? DATA.artwork_color : "";
+    const accent = tint && artwork && /^#[0-9a-f]{6}$/i.test(color) ? color : "";
     document.body.classList.toggle("has-accent", !!accent);
     widgetDOM.style(document.body, "--accent", accent);
     return !!src;

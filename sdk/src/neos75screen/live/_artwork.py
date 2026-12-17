@@ -46,6 +46,11 @@ def color_sample(image: Image.Image) -> bytes:
     return image.resize((16, 16), Image.Resampling.BILINEAR).convert("RGB").tobytes()
 
 
+def same_composition(a: bytes, b: bytes) -> bool:
+    """Allow small resampling and JPEG differences across the full 16×16 RGB grid."""
+    return sum((x - y) ** 2 for x, y in zip(a, b)) <= 8 ** 2 * len(a)
+
+
 def extract_accent_color(image: Image.Image) -> str:
     return _accent(color_sample(image))
 
