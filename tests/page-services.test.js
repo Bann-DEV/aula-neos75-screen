@@ -66,3 +66,26 @@ for (const [response, action] of [[0, "run"], [1, "install"], [2, "cancel"]]) {
     if (response === 0) assert.deepEqual(fs.readdirSync(path.join(dataDir, "state")), []);
   });
 }
+
+test("plugins is a top-level view and releases its list when leaving", () => {
+  const read = name => fs.readFileSync(path.join(__dirname, "../app/renderer", name), "utf8");
+  const html = read("index.html");
+  assert.match(html, /class="nav-item" data-view="plugins"/);
+  assert.doesNotMatch(html, /data-settings="plugins"/);
+  const script = read("app.js");
+  const router = script.slice(script.indexOf("const VIEWS ="), script.indexOf("function connectEvents()"));
+  const views = [];
+  const saved = [];
+  const noop = () => {};
+  const context = {
+    S: {}, KB_VIEWS: {}, window: {}, macProviderTimer: null, macGrantPollTimer: null,
+    localStorage: { setItem: (key, value) => saved.push([key, value]) },
+    $$: () => [], $: () => ({ classList: { toggle: noop }, hidePopover: noop }),
+    standbyPanel: { close: noop }, closeDrawer: noop, stopRecording: noop,
+    syncScreenDiagPolling: noop, renderFirmwareUpgradeChrome: noop, renderFaqView: noop,
+    pageServices: { pluginsView: active => views.push(active) },
+  };
+  require("node:vm").runInNewContext(router + '\nshowView("plugins"); showView("faq");', context);
+  assert.deepEqual(saved[0], ["view", "plugins"]);
+  assert.deepEqual(views, [true, false]);
+});

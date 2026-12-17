@@ -24,7 +24,7 @@ async function confirmPlugin({ folder, id }, { dataDir, prompt, post }) {
     source,
   ].filter(Boolean).join("\n\n");
   const { response } = await prompt({
-    type: managed ? "warning" : "question", title: "页面插件", detail, buttons, cancelId,
+    type: managed ? "warning" : "question", title: "插件", detail, buttons, cancelId,
     defaultId: cancelId, noLink: true, message: (install ? "安装" : "允许运行") + "「" + spec.name + "」？",
   });
   if (response !== 0 && !(response === 1 && cancelId === 2)) return { canceled: true };

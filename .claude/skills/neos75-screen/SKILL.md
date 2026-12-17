@@ -247,6 +247,6 @@ For a bundle of pages or a custom backend, read the [page plugin guide](../../..
 
 1. Create a new work folder using `neos75ctl plugin new ./myclock --json`. Update `neos75.json`, HTML and the Python entry. Keep the source separate from installed files.
 2. Run `neos75ctl plugin check ./myclock --json` for static validation. When installation is requested, run `neos75ctl plugin install ./myclock --json`. Only the desktop confirmation grants execution. Do not generate consent receipts, alter grants or embed the service token.
-3. Inspect `neos75ctl plugin list --json`. Wait for `host.state` to become `running` and use `host.diagnostic` for source locations on failure. For already approved code use `neos75ctl plugin restart myclock --json`. Show users the app's 页面插件 view for approvals, not a terminal.
+3. Inspect `neos75ctl plugin list --json`. Wait for `host.state` to become `running` and use `host.diagnostic` for source locations on failure. For already approved code use `neos75ctl plugin restart myclock --json`. Direct users to 插件 in the sidebar for approvals.
 
 For scripts or custom integrations talking directly to `127.0.0.1:47575` (`X-Neos75-Token` from `service.json`), see [API.md](../../../sdk/src/neos75screen/service/API.md).

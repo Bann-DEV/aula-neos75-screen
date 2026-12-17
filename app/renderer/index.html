@@ -39,6 +39,7 @@
     <button class="nav-item" data-view="performance"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M13 2.5 4.5 13.5H12l-1 8 8.5-11H12l1-8z"/></svg>性能设置</button>
     <div class="nav-group">屏幕</div>
     <button class="nav-item" data-view="screen"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M12 17v3.5M8 20.5h8"/></svg>屏幕页面<span class="nav-dot" id="nav-screen-dot"></span></button>
+    <button class="nav-item" data-view="plugins"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><path d="M14 6.5h7M17.5 3v7"/></svg>插件</button>
     <button class="nav-item" data-view="firmware"><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="0.8"/><path d="M9 2.5V6M15 2.5V6M9 18v3.5M15 18v3.5M2.5 9H6M2.5 15H6M18 9h3.5M18 15h3.5"/></svg>屏幕固件<span class="nav-badge fw-priority hidden" id="nav-fw-badge">升级</span></button>
     <div class="nav-group">管理</div>
     <button class="nav-item" data-view="device"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3l8 3.5V12c0 4.5-3.4 7.8-8 9-4.6-1.2-8-4.5-8-9V6.5z"/><path d="M9 12l2 2 4-4"/></svg>设备与备份</button>
@@ -303,6 +304,24 @@
       </section>
     </section>
 
+    <section class="view" data-view="plugins">
+      <div class="view-head">
+        <div>
+          <h2>插件</h2>
+          <p class="dim">为小屏添加页面和后台服务。</p>
+        </div>
+        <button class="pill primary" type="button" id="btn-install-plugin">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>
+          安装插件
+        </button>
+      </div>
+      <div id="plugin-list"><p class="dim">正在加载插件…</p></div>
+      <section class="panel" id="external-services" hidden>
+        <h3>外部配对服务</h3>
+        <div class="dim" id="companion-list"></div>
+      </section>
+    </section>
+
     <!-- screen firmware update & recovery -->
     <section class="view" data-view="firmware">
       <div class="view-head fw-view-head">
@@ -478,7 +497,6 @@
       <div class="settings-nav" id="settings-nav" role="group" aria-label="设置分类">
         <button data-settings="general" aria-controls="s-general" aria-pressed="true">外观与通用</button>
         <button data-settings="capabilities" aria-controls="s-capabilities" aria-pressed="false">页面数据源</button>
-        <button data-settings="plugins" aria-controls="s-plugins" aria-pressed="false">页面插件</button>
         <button data-settings="permissions" aria-controls="s-mac-panel" aria-pressed="false">系统权限</button>
         <button data-settings="updates" aria-controls="s-updates" aria-pressed="false">更新与关于</button>
         <button data-settings="advanced" aria-controls="s-advanced" aria-pressed="false">高级</button>
@@ -497,19 +515,6 @@
             <label class="switch"><input type="checkbox" id="s-hide-dock" role="switch" aria-describedby="s-hide-dock-desc" checked><i></i></label></div>
           <div class="setting"><div><label for="s-run" class="setting-label">启动后自动开始显示</label><div class="dim">关闭后需在「屏幕页面」手动开启</div></div>
             <label class="switch"><input type="checkbox" id="s-run"><i></i></label></div>
-        </section>
-
-        <section class="panel narrow-panel" id="s-plugins" aria-label="页面插件" hidden>
-          <div class="setting col cap-section">
-            <div class="cap-head"><div class="cap-title">已安装</div>
-              <button class="pill" type="button" id="settings-install-plugin">安装插件</button>
-            </div>
-            <div class="dim" id="plugin-list"></div>
-          </div>
-          <div class="setting col cap-section" id="external-services" hidden>
-            <div class="cap-title">外部配对服务</div>
-            <div class="dim" id="companion-list"></div>
-          </div>
         </section>
 
         <section class="panel narrow-panel" id="s-capabilities" aria-label="页面数据源" hidden>

@@ -205,6 +205,7 @@ function attachService(svc) {
   S.base = base;
   S.token = svc.token;
   if (!S.view) showView(defaultView());
+  else if (!same && S.view === "plugins" && typeof pageServices !== "undefined") pageServices.pluginsView(true);
   if (S.view === "screen") ensureScreenBindingData();
   if (!same) {
     if (S.events) S.events.close();
@@ -3526,7 +3527,6 @@ function selectSettings(group) {
     if (target) target.hidden = !active;
   }
   if (group === "capabilities" && S.base) void loadCapabilities();
-  if (group === "plugins" && typeof pageServices !== "undefined") pageServices.settings();
 }
 
 function syncHideDockControl() {
@@ -3546,7 +3546,6 @@ function syncHideDockControl() {
 
 async function openSettings() {
   void refreshMacPermissions();
-  if ($("#s-plugins") && !$("#s-plugins").hidden && typeof pageServices !== "undefined") pageServices.settings();
   void loadCapabilities();
   const [settings, appSettings] = await Promise.all([api("GET", "/api/settings"), window.neos.appSettings()]);
   S.appSettings = appSettings;
@@ -4979,7 +4978,7 @@ function openFaq(faqId = null) {
 }
 
 // --- views ---------------------------------------------------------------------------------------------------
-const VIEWS = ["keys", "knobs", "macros", "advanced", "lighting", "performance", "screen", "firmware", "device", "settings", "faq", "log"];
+const VIEWS = ["keys", "knobs", "macros", "advanced", "lighting", "performance", "screen", "plugins", "firmware", "device", "settings", "faq", "log"];
 function showView(name) {
   if (!VIEWS.includes(name)) name = "keys";
   S.view = name;
@@ -5003,6 +5002,7 @@ function showView(name) {
   else stopRecording();
   if (name === "screen") { ensureScreenBindingData(); renderScreenActions(); renderScreenBrightness(); syncScreenDiagPolling(); }
   else { syncScreenDiagPolling(); }
+  if (typeof pageServices !== "undefined") pageServices.pluginsView(name === "plugins");
   if (name === "firmware") refreshFirmwareStatus().catch(e => toast(e.message, true));
   if (name === "settings") openSettings().catch(e => toast(e.message, true));
   if (name === "faq") renderFaqView();
@@ -5142,6 +5142,7 @@ function connectEvents() {
 
 async function loadWidgets() {
   S.widgets = await api("GET", "/api/widgets");
+  if (S.view === "plugins" && typeof pageServices !== "undefined") pageServices.refreshCatalog();
   renderLibrary();
   // Status can arrive first. Reuse existing thumbnails but refresh names and editors from the catalog.
   if (S.pages.length) renderCycle();
@@ -5187,7 +5188,7 @@ function wireScreenAdd() {
   };
   $("#btn-add-media").onclick = () => addMediaQuick();
   if (typeof pageServices !== "undefined") {
-    $("#settings-install-plugin").onclick = () => act(pageServices.install);
+    $("#btn-install-plugin").onclick = () => act(pageServices.install);
     $("#btn-import-plugin").onclick = async () => {
       const name = await act(pageServices.install);
       if (name) {

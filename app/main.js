@@ -1046,10 +1046,15 @@ async function takeShots() {
     await wait(900);
     await shot(file);
   }
-  await run('document.querySelector("[data-settings=plugins]").click()');
-  await wait(400);
+  await run('document.querySelector(".nav-item[data-view=plugins]").click()');
+  await wait(500);
+  await run("window.__shots.ready(15000)");
   await shot("31-plugins.png");
-  await run('document.querySelector("[data-settings=general]").click()');
+  win.setSize(1120, 720);
+  await run('window.__shots.setTheme("athena")');
+  await wait(500);
+  await shot("31-plugins-compact.png");
+  win.setSize(originalWidth, originalHeight);
   for (const [theme, file] of [["selene", "13-theme-selene.png"], ["venus", "14-theme-venus.png"], ["athena", "15-theme-athena.png"]]) {
     await run(`window.__shots.setTheme('${theme}'); window.__shots.view('keys')`);
     await run("window.__shots.keyboardReady()");

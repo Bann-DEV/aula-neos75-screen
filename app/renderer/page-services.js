@@ -44,7 +44,12 @@ const pageServices = (() => {
       const state = await api("GET", "/api/" + type);
       if (requests.get(type) === key) update(type, state);
     } catch {
-      if (requests.get(type) === key) requests.delete(type);
+      if (requests.get(type) !== key) return;
+      requests.delete(type);
+      if (type === "plugins" && mounted.has("plugin-list")) {
+        $("#plugin-list").replaceChildren(row(el("span", "dim", "暂时无法读取插件"),
+          button("重试", () => refresh("plugins"))));
+      }
     }
   }
   const radioAction = async (action, params = {}) => {
@@ -272,7 +277,8 @@ const pageServices = (() => {
     if (result.canceled) return;
     if (result.page) {
       await loadWidgets();
-      settings();
+      requests.delete("plugins");
+      await refresh("plugins");
     }
     if (result.error) throw new Error(result.error);
     toast("已安装 " + result.name);
@@ -317,24 +323,30 @@ const pageServices = (() => {
 
   function pluginItem(p, open) {
     const managed = p.services.some(s => s.runtime);
-    const item = el("div", "ps-plugin");
+    const item = el("article", "panel ps-plugin");
     item.dataset.plugin = p.id;
     const name = el("div", "ps-fill");
     name.append(el("strong", "", p.name), el("div", "dim", p.version + " · " + p.pages.length + " 张页面"));
     item.append(row(name, ...(managed ? runtimeControls(p) : [])));
     if (p.host.error) item.append(el("div", "ps-error", p.host.error));
-    const group = el("details", "ps-more");
-    group.open = open;
-    group.append(el("summary", "", "页面与设置"));
+    const pages = el("div", "ps-pages");
     for (const page of p.pages) {
       const key = page.file.slice(0, -5);
-      const w = widget(key);
-      group.append(row(el("span", "ps-fill", w?.title || key),
-        button("页面详情", () => {
-          showView("screen");
-          openDrawer({ mode: "add", name: key });
-        })));
+      const title = widget(key)?.title || key;
+      const preview = el("button", "ps-page");
+      preview.type = "button";
+      preview.setAttribute("aria-label", "查看页面详情 · " + title);
+      preview.append(thumb(previewUrl(key, "Page 7", 240)), el("span", "ps-fill", title));
+      preview.onclick = () => {
+        showView("screen");
+        openDrawer({ mode: "add", name: key });
+      };
+      pages.append(preview);
     }
+    item.append(pages);
+    const group = el("details", "ps-more");
+    group.open = open;
+    group.append(el("summary", "", "管理"));
     if (managed && p.host.authorized) {
       group.append(el("div", "dim", p.host.enabled ? "随应用启动，停止后不再自动启动。" : "已暂停自动启动。"));
     }
@@ -359,24 +371,35 @@ const pageServices = (() => {
     return item;
   }
 
-  function settings() {
-    const plugins = $("#plugin-list");
-    if (plugins) {
-      const paint = data => {
-        const expanded = new Map(Array.from(plugins.querySelectorAll(".ps-plugin"),
-          item => [item.getAttribute("data-plugin"), item.querySelector("details").open]));
-        plugins.replaceChildren(...data.plugins.map(p => pluginItem(p, expanded.get(p.id) ?? data.plugins.length === 1)));
-        if (!data.plugins.length) {
-          plugins.append(el("p", "", "安装插件，为小屏添加页面和后台服务。授权后，应用会自动管理运行。"));
-        }
-        if (S.info?.examplePlugin && !data.plugins.some(p => p.id === "storage")) {
-          plugins.append(button("安装磁盘空间示例", () => install(S.info.examplePlugin)));
-        }
-      };
-      mounted.set("plugin-list", { type: "plugins", paint });
-      requests.delete("plugins");
-      void refresh("plugins");
+  function refreshCatalog() {
+    const data = states.get("plugins");
+    if (data) mounted.get("plugin-list")?.paint(data);
+  }
+
+  function pluginsView(visible) {
+    if (!visible) {
+      mounted.delete("plugin-list");
+      mounted.delete("companion-list");
+      return;
     }
+    const plugins = $("#plugin-list");
+    if (!S.base) plugins.replaceChildren(el("p", "dim", "正在连接后台服务…"));
+    mounted.set("plugin-list", { type: "plugins", paint(data) {
+      const expanded = new Set(Array.from(plugins.querySelectorAll(".ps-plugin:has(details[open])"),
+        item => item.getAttribute("data-plugin")));
+      plugins.replaceChildren(...data.plugins.map(p => pluginItem(p, expanded.has(p.id))));
+      if (S.info?.examplePlugin && !data.plugins.some(p => p.id === "storage")) {
+        const example = el("section", "panel ps-example");
+        const name = el("div");
+        name.append(el("strong", "", "磁盘空间"), el("p", "dim", "用两张页面查看磁盘占用和可用空间。"));
+        example.append(el("div", "ps-disk"), name, button("安装示例", () => install(S.info.examplePlugin)));
+        plugins.append(example);
+      } else if (!data.plugins.length) {
+        plugins.append(el("p", "dim", "还没有插件。选择插件文件夹即可安装。"));
+      }
+    } });
+    requests.delete("plugins");
+    void refresh("plugins");
     const list = $("#companion-list");
     if (!list) return;
     const paint = data => {
@@ -402,5 +425,5 @@ const pageServices = (() => {
       void refresh("companions");
     }
   }
-  return { mount, settings, event, install };
+  return { mount, pluginsView, refreshCatalog, event, install };
 })();
