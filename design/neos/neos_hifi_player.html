@@ -1,6 +1,13 @@
 <!doctype html>
 <!-- Néos Hi-Fi. The sleeve covers the chrome ring in the Page 5 strip. -->
-<html><head><meta charset="utf-8"><link rel="stylesheet" href="neos.css">
+<html><head><meta charset="utf-8">
+<meta name="screen:title" content='Hi-Fi 播放器'>
+<meta name="screen:description" content='专辑封面、曲目信息与 24 段实时频谱'>
+<meta name="screen:credits" content='[{"label":"原版视觉","text":"致谢设计师 MSH"}]'>
+<meta name="screen:options" content='[{"key":"cover","type":"bool","label":"显示封面","quick":true,"on":"","off":"0","default":true}]'>
+<meta name="screen:variants" content='[{"label":"显示封面","options":{"cover":""}},{"label":"原版","options":{"cover":"0"}}]'>
+<meta name="screen:category" content='music'>
+<link rel="stylesheet" href="neos.css">
 <style>
 /* Align the cover with the spectrum, clear of its first 16px tile at x=112. */
 .sleeve, .spec { top: 130px; height: 84px; }
@@ -27,7 +34,7 @@
 .tr { position: absolute; top: 290px; width: 34px; height: 34px; box-sizing: border-box; border-radius: 50%;
   border: 1px solid #3a3a3d; background: #131419; display: flex; align-items: center; justify-content: center; }
 </style></head><body data-requires="media.now-playing@1" data-optional="media.artwork@1 audio.spectrum@1" class="music" data-status="off" data-fps="20" data-quality="75" data-audio data-live-options
-  data-watch="../widgets/coastlines.jpg">
+  data-watch="../widgets/coastlines.jpg" data-order="20">
 <img class="strip" src="../official/jpg/page5_bg.jpg">
 <div class="sleeve"><img id="artImg" alt=""></div>
 <div class="pill" id="state"></div>

@@ -35,6 +35,8 @@ hwtest/current_*_run.txt
 
 # Renders that contain official UI artwork (design/official) or third-party skins: regenerate locally
 app/screenshots/
+/bundled-plugins/
+/plugin-index.json
 design/neos_preview.png
 design/neos_status_*.png
 design/widgets_preview.png

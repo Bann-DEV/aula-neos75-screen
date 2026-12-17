@@ -1,4 +1,4 @@
-"""Versioned page bundles. Only declared files are copied. There is no script loader."""
+"""One package format and discovery path for installed and bundled contributions."""
 from __future__ import annotations
 
 import ast
@@ -10,7 +10,7 @@ import threading
 from functools import lru_cache
 from pathlib import Path
 
-from . import contracts, library
+from . import contracts, distribution, library
 
 MANIFEST = "plugin.json"
 LEGACY_MANIFEST = "neos75.json"
@@ -67,7 +67,7 @@ def _read(folder, name, limit):
     return data
 
 
-def _parse(raw, manifest=MANIFEST):
+def _parse(raw, manifest=MANIFEST, *, trusted=False):
     try:
         spec = json.loads(raw.decode("utf-8-sig"))
     except (ValueError, RecursionError) as exc:
@@ -88,16 +88,27 @@ def _parse(raw, manifest=MANIFEST):
         if key in entries:
             raise ValueError("服务标识重复")
         entries[key] = {"id": key, "name": _label(service.get("name"))}
-        if "runtime" in service:
-            if service["runtime"] != "python" or not _filename(service.get("entry")).endswith(".py"):
-                raise ValueError("托管服务需要 python 运行时和 .py 入口文件")
-            entries[key]["runtime"] = "python"
         exports = contracts.ids(service, "provides")
+        runtime = service.get("runtime")
+        if runtime in ("provider", "host"):
+            if not trusted:
+                raise ValueError("系统服务需要与应用内置的审核记录完全一致")
+            contract = contracts.BUILTINS.get(exports[0]) if len(exports) == 1 else None
+            if not contract or (runtime == "provider") != contract.configurable:
+                raise ValueError("系统服务声明不匹配")
+            if runtime == "host" and "entry" in service:
+                raise ValueError("宿主通道不执行插件代码")
+        elif "runtime" in service and runtime != "python":
+            raise ValueError("未知的插件运行时")
+        if runtime:
+            if runtime != "host" and not _filename(service.get("entry")).endswith(".py"):
+                raise ValueError("托管服务需要 .py 入口文件")
+            entries[key]["runtime"] = runtime
         if exports:
             if "runtime" not in service:
                 raise ValueError("只有托管服务可以公开能力")
             for cap in exports:
-                if cap in contracts.BUILTINS and not contracts.BUILTINS[cap].replaceable:
+                if runtime == "python" and cap in contracts.BUILTINS and not contracts.BUILTINS[cap].replaceable:
                     raise ValueError("此能力仅由内置服务提供")
             entries[key]["provides"] = exports
         if "fields" in service:
@@ -120,17 +131,17 @@ def _parse(raw, manifest=MANIFEST):
         deps = contracts.ids(page, "requires") + contracts.ids(page, "optional")
         for cap in deps:
             contract = contracts.BUILTINS.get(cap)
-            if contract and contract.host_only:
+            if contract and contract.host_only and not trusted:
                 raise ValueError(f"{contract.title}仅供内置页面使用")
         if len({v.partition("@")[0] for v in deps}) != len(deps):
             raise ValueError("同一页面不能重复引用同一能力或多个主版本")
         name = _filename(page.get("file"))
-        if not re.fullmatch(re.escape(uid) + r"_[a-z0-9_-]+\.html", name):
-            raise ValueError(f"页面请命名为 {uid}_页面标识.html，使用小写英文标识")
+        if not re.fullmatch(r"[a-z][a-z0-9_-]*\.html", name) or name == "builtin.html":
+            raise ValueError("页面需使用小写英文标识和 .html 扩展名")
         names.append(name)
         if "service" in page:
             used.add(identifier(page["service"]))
-    if sum("runtime" in s for s in entries.values()) > 8:
+    if sum(s.get("runtime") == "python" for s in entries.values()) > 8:
         raise ValueError("每个插件最多托管 8 项服务")
     if not used <= entries.keys() or any(not entries[k].get("provides") for k in entries.keys() - used):
         raise ValueError("页面引用的服务必须存在，独立服务需声明 provides")
@@ -142,62 +153,28 @@ def _parse(raw, manifest=MANIFEST):
             "pages": pages, "services": list(entries.values())}, names
 
 
-@lru_cache(maxsize=128)
-def _installed(folder, stamp):
-    manifest = manifest_name(folder)
-    return {**_parse(_read(folder, manifest, 65536), manifest)[0], "manifest": manifest}
-
-
-def installed():
-    result = []
-    for folder in sorted(root().glob("[a-z]*")):
-        try:
-            if folder.is_symlink() or not folder.is_dir():
-                continue
-            manifest = manifest_name(folder)
-            stat = (folder / manifest).stat()
-            spec = _installed(folder, (manifest, stat.st_mtime_ns, stat.st_size))
-            if spec["id"] == folder.name:
-                result.append(spec)
-        except (ValueError, OSError):
-            continue
-    return result
-
-
-def pages():
-    for spec in installed():
-        for page in spec["pages"]:
-            path = root() / spec["id"] / page["file"]
-            if path.is_file() and not path.is_symlink():
-                yield path
-
-
-def binding(path):
-    if path.parent.parent.name != "plugins" or path.parent.parent != root().resolve():
-        return None
-    for spec in installed():
-        if spec["id"] == path.parent.name:
-            for page in spec["pages"]:
-                if page["file"] == path.name and "service" in page:
-                    return next(s for s in spec["services"] if s["id"] == page["service"])
-    return None
+def digest(data, names):
+    checksum = hashlib.sha256()
+    for name in names:
+        checksum.update(hashlib.sha256(data[name]).digest())
+    return checksum.hexdigest()
 
 
 def bundle(folder):
-    """Read the exact bytes that will be installed or run."""
-    if folder.is_symlink():
+    """Privileges follow verified bytes, never an ID, filename or installation directory."""
+    if folder.is_symlink() or not folder.is_dir():
         raise ValueError("请选择插件实际目录")
     manifest = manifest_name(folder)
     raw = _read(folder, manifest, 65536)
-    spec, names = _parse(raw, manifest)
-    digest = hashlib.sha256()
+    spec, names = _parse(raw, manifest, trusted=True)
     data = {manifest: raw}
     remaining = MAX_BYTES - len(raw)
-    for name in names:
-        if name != manifest:
-            data[name] = _read(folder, name, remaining)
-            remaining -= len(data[name])
-        digest.update(hashlib.sha256(data[name]).digest())
+    for name in names[1:]:
+        data[name] = _read(folder, name, remaining)
+        remaining -= len(data[name])
+    checksum = digest(data, names)
+    if distribution.index().get(spec["id"]) != checksum:
+        _parse(raw, manifest)
     for page in spec["pages"]:
         markup = library._PageMarkup()
         markup.feed(data[page["file"]].decode("utf-8-sig", errors="replace"))
@@ -205,7 +182,7 @@ def bundle(folder):
         if linked != ("service" in page):
             raise ValueError(f"{page['file']} 的 data-feeds 和清单中的服务声明不一致")
     for service in spec["services"]:
-        if service.get("runtime"):
+        if service.get("runtime") in ("python", "provider"):
             name = service["entry"]
             try:
                 tree = ast.parse(data[name], filename=name)
@@ -213,31 +190,120 @@ def bundle(folder):
                 raise ValueError(f"{name} 第 {exc.lineno} 行语法错误：{exc.msg}") from exc
             if not any(isinstance(x, ast.FunctionDef) and x.name == "apply" for x in tree.body):
                 raise ValueError(f"{name} 需要定义 apply(ctx)")
-    return spec, data, digest.hexdigest()
+    return spec, data, checksum
+
+
+@lru_cache(maxsize=256)
+def _installed(folder, manifest, stamp):
+    spec, files, checksum = bundle(folder)
+    return ({**spec, "manifest": manifest, "folder": str(folder),
+             "verified": distribution.index().get(spec["id"]) == checksum}, tuple(files))
+
+
+def package(folder):
+    if folder.is_symlink() or not folder.is_dir():
+        return None
+    try:
+        manifest = manifest_name(folder)
+        stamp = _stamp(folder / manifest)
+        spec, files = _installed(folder, manifest, stamp)
+        if spec["verified"] and folder.parent != distribution.bundled_root():
+            # A user can edit the installed copy without touching its manifest. Invalidate
+            # page privileges on any asset change. Host execution always re-reads actual bytes.
+            changes = tuple(_stamp(folder / name) for name in files)
+            spec, _ = _installed(folder, manifest, changes)
+        if spec["id"] == folder.name:
+            return spec
+    except (ValueError, OSError):
+        pass
+    return None
+
+
+def _stamp(path):
+    stat = path.stat()
+    return stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns
+
+
+def installed():
+    return [pkg for folder in sorted(root().glob("[a-z]*")) if (pkg := package(folder))]
+
+
+@lru_cache(maxsize=8)
+def _preinstalled(bundled, stamp):
+    # The application tree is immutable for the life of the process. Workers are still reviewed
+    # from disk before every launch and never execute a cached folder.
+    return {folder.name: pkg for folder in sorted(bundled.glob("[a-z]*")) if (pkg := package(folder))}
+
+
+def discover():
+    """Both installation roots use the same parser. A bundled ID cannot be shadowed."""
+    bundled = distribution.bundled_root()
+    shipped = _preinstalled(bundled, library._dir_mtime(bundled))
+    for pkg in installed():
+        if pkg["id"] not in shipped:
+            yield {**pkg, "bundled": False}
+    for pkg in shipped.values():
+        yield {**pkg, "bundled": True}
+
+
+def pages():
+    for spec in discover():
+        for page in spec["pages"]:
+            path = Path(spec["folder"]) / page["file"]
+            if path.is_file() and not path.is_symlink():
+                yield path
+
+
+@lru_cache(maxsize=32)
+def _canonical(folder):
+    return folder.resolve()
+
+
+def page_package(path):
+    bundled = distribution.bundled_root()
+    if path.parent.parent == _canonical(bundled):
+        pkg = _preinstalled(bundled, library._dir_mtime(bundled)).get(path.parent.name)
+    elif path.parent.parent == _canonical(root()):
+        pkg = package(path.parent)
+    else:
+        return None
+    if pkg and any(page["file"] == path.name for page in pkg["pages"]):
+        return pkg
+    return None
+
+
+def binding(path):
+    spec = page_package(path)
+    if spec:
+        for page in spec["pages"]:
+            if page["file"] == path.name and "service" in page:
+                return next(s for s in spec["services"] if s["id"] == page["service"])
+    return None
 
 
 def review(uid):
-    folder = root() / identifier(uid)
+    uid = identifier(uid)
+    folder = distribution.bundled_root() / uid
+    if not folder.is_dir():
+        folder = root() / uid
     spec, data, digest = bundle(folder)
     if spec["id"] != uid:
         raise ValueError("插件标识与安装目录不匹配")
-    return {**spec, "digest": digest}, data
+    return {**spec, "folder": str(folder), "digest": digest}, data
 
 
 def inspect(folder, dirs=(), *, expected=None):
-    from .feeds import is_builtin_page
-
     if not folder.is_absolute() or not folder.is_dir():
         raise ValueError("请选择包含 plugin.json 的插件目录")
     with LOCK:
         spec, data, digest = bundle(folder)
         dest = root() / spec["id"]
-        if dest.exists() or dest.is_symlink():
+        if dest.exists() or dest.is_symlink() or (distribution.bundled_root() / spec["id"]).exists():
             raise ValueError("此插件已安装，请先移除旧版")
         taken = {n.lower() for n in library.widgets(dirs)}
         for item in spec["pages"]:
             page = folder / item["file"]
-            if page.stem.lower() in taken or is_builtin_page(page):
+            if page.stem.lower() in taken:
                 raise ValueError(f"页面名已被使用：{page.stem}")
         if expected is None:
             return {**spec, "digest": digest}
@@ -257,7 +323,9 @@ def remove(uid, engine, *, before_remove=None):
     from .feeds import companion_id
 
     with LOCK:
-        spec = next((p for p in installed() if p["id"] == identifier(uid)), None)
+        if (distribution.bundled_root() / identifier(uid)).is_dir():
+            raise ValueError("随应用安装的插件不能移除")
+        spec = next((p for p in installed() if p["id"] == uid), None)
         if not spec:
             raise ValueError("插件未安装")
         folder = root() / uid

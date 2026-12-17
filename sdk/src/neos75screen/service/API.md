@@ -238,15 +238,15 @@ A `: ping` comment every 15 s keeps idle connections open.
 
 | 请求 | 用法 |
 |---|---|
-| `GET /api/plugins` | 返回 `plugins` 清单、运行状态、页面依赖和 `contracts` 能力目录 |
+| `GET /api/plugins` | 返回两处安装的 `plugins` 清单、运行状态、页面依赖和 `contracts` 能力目录。`bundled` 表示随应用安装，`verified` 表示与应用审核摘要匹配，`folder` 为实际安装目录 |
 | `GET /api/plugins/<id>/dependencies` | 查询每页的依赖、缺失项、来源和反向使用关系 |
 | `GET /api/plugins/<id>/logs` | 本次会话的生命周期事件和脱敏异常位置 |
-| `PUT /api/plugins/sources` | 经用户确认后发送 `{"consumer":"dial_main","capability":"clock.local@1","source":"clocksource/clock"}`，来源空串恢复默认。内置页面共用 `consumer=builtin` |
+| `PUT /api/plugins/sources` | 经用户确认后发送 `{"consumer":"dial_main","capability":"clock.local@1","source":"clocksource/clock"}`，来源空串恢复默认。系统页面默认继承 `consumer=builtin` 的来源，也可按页面单独指定 |
 | `POST /api/plugins/<id>/review` | 复查安装内容和摘要，不执行代码 |
-| `POST /api/plugins/<id>/start`、`restart`、`stop`、`revoke` | 启动已授权版本、重启、停止或撤销授权。桌面端独立确认执行授权，普通 API 令牌不能授予新权限 |
+| `POST /api/plugins/<id>/start`、`restart`、`stop`、`revoke` | 控制已授权子进程，桌面端独立确认执行授权。按需服务支持启用、重启和停用，宿主通道不创建进程。普通 API 令牌不能授予新权限 |
 | `POST /api/plugins/inspect` | 发送 `{"folder":"绝对路径"}`，检查文件，返回清单和 `digest` |
 | `POST /api/plugins/install` | 发送同一 `folder` 和经确认的 `digest`，复制清单声明的文件 |
-| `DELETE /api/plugins/<id>` | 撤销授权并移除安装副本，循环中的页面需先移出 |
+| `DELETE /api/plugins/<id>` | 撤销授权并移除自行安装的副本，循环中的页面需先移出 |
 | `GET /api/companions` | 返回 `links`，每项包含 `id, name, online, visible` |
 | `POST /api/companions/pair` | 发送 `{"page":"页面名"}`，返回 `id, code, expires_in` |
 | `DELETE /api/companions/<id>` | 撤销授权及待用配对码，清除关联数据和操作 |

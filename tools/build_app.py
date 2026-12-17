@@ -5,7 +5,9 @@ Node.js:
 
   resources/python/        Python (the official embeddable build, same version as sdk/.venv) with the SDK and
                            the widget dependencies (psutil, media info; audio spectrum uses stdlib WASAPI + FFT)
-  resources/design/        the pages: design/neos, design/widgets, design/custom, the official artwork
+  resources/bundled-plugins/  portable plugin packages with their pages, services and assets
+  resources/plugin-index.json  approved package digests for privileged host extensions
+  resources/design/        shared scripts, design/custom, the official artwork
                            (design/official/jpg) and offline theme fonts (design/vendor)
   resources/sdk/tests/     fake_device.py (the demo mode's simulated screen)
   resources/skill/         the agent skill (.claude/skills/neos75-screen + API.md), for the app's "复制提示词"
@@ -48,6 +50,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "firmware"))
+sys.path.insert(0, str(ROOT / "sdk" / "src"))
 import make_patch
 
 APP = ROOT / "app"
@@ -93,8 +96,8 @@ CARGO_XWIN_WIN_URL = (
 CARGO_XWIN_WIN_SHA256 = "70d72b041bde89a63f9858247c74d20d9d7a443d3a3c0e3e1457491d9e12fc9a"
 
 DESIGN = [  # (source under design/, ignored names)
-    ("neos", []),
-    ("widgets", ["_prof", "out", "src", "render.py"]),
+    ("neos", ["*.html"]),
+    ("widgets", ["_prof", "out", "src", "render.py", "*.html"]),
     ("custom", []),
     ("official/jpg", []),
     ("vendor/misans", []),
@@ -704,6 +707,8 @@ def design(res_dir: Path | None = None, *, sync_fonts: bool = True) -> None:
             continue
         shutil.copytree(src, base / "design" / sub,
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc", *ignore), dirs_exist_ok=True)
+    from neos75screen.live import distribution
+    distribution.build(ROOT, base)
     shutil.copy2(ROOT / "design" / "SOURCES.md", base / "design" / "SOURCES.md")
     definition = ROOT / "design" / "official" / "AULA-Neos75_via_v3.json"   # keyboard layout (from Aula Hub)
     if definition.is_file():
@@ -1063,9 +1068,9 @@ def smoke(resources: Path = RES, arch: str | None = None, *, verify_arch: bool =
             zadig_ini = resources / "flasher" / "tools" / "zadig.ini"
             if not zadig_ini.is_file() or _file_sha256(zadig_exe) != ZADIG_SHA256:
                 raise RuntimeError(f"bundled Zadig verification failed in {resources}")
-        pages = list((resources / "design" / "neos").glob("*.html")) + list((resources / "design" / "widgets").glob("*.html"))
+        pages = list((resources / "bundled-plugins").glob("*/*.html"))
         if len(pages) < 10:
-            raise RuntimeError(f"expected >= 10 pages in {resources / 'design'}, found {len(pages)}")
+            raise RuntimeError(f"expected >= 10 pages in {resources / 'bundled-plugins'}, found {len(pages)}")
         print(f"   ok: cross-arch static smoke verified ({target_arch} on {host_arch()} host; {len(pages)} pages)", flush=True)
         return
     if MAC:

@@ -5,7 +5,12 @@
      knurled thumbs and the round indicator lamps, nearly verbatim. Changed: meters show CPU and GPU load
      instead of audio level, faders show memory, temperature, disk and network, lamps show status; sized for
      480x360 on the gunmetal background; no audio or controls. -->
-<html><head><meta charset="utf-8"><link rel="stylesheet" href="../vendor/misans/Normal/MiSans.min.css">
+<html><head><meta charset="utf-8">
+<meta name="screen:title" content='经典 · Hi-Fi 系统'>
+<meta name="screen:description" content='VU 表与推子'>
+<meta name="screen:credits" content='[{"label":"作品改编","text":"J Lopes《Skeuomorphic boombox》（CodePen · MIT）","url":"https://codepen.io/offeringofpie/pen/ogveLjq"}]'>
+<meta name="screen:category" content='system'>
+<link rel="stylesheet" href="../vendor/misans/Normal/MiSans.min.css">
 <style>
 html, body { margin: 0; width: 480px; height: 360px; overflow: hidden; }
 body { position: relative; background: #2B2E31; font-family: MiSans, sans-serif; }
@@ -49,7 +54,7 @@ body { position: relative; background: #2B2E31; font-family: MiSans, sans-serif;
 .fader .name { font-size: 12px; text-transform: uppercase; color: #444; text-shadow: 1px 1px 1px rgba(255,255,255,.6); }
 .fader .val, .label b { font-variant-numeric: tabular-nums; }
 .fader .val { font-size: 13px; color: #222; font-weight: bold; }
-</style></head><body data-requires="system.stats@1" data-optional="media.now-playing@1" data-preview-fields="playing">
+</style></head><body data-requires="system.stats@1" data-optional="media.now-playing@1" data-preview-fields="playing" data-order="110" data-collection="classic">
 <div class="boombox">
   <div id="gauge">
     <div class="vu-meter" id="m1"><div class="needle"></div><div class="label">CPU<b></b></div>

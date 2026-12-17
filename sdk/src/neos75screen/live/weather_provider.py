@@ -559,3 +559,7 @@ class WeatherProvider(PollingFeedProvider):
         entry = {"query": key, "value": copy.deepcopy(dict(value)), "updated_at": float(updated_at)}
         self._forecast_cache[key] = entry
         write_json_atomic(self._cache_path("fc", query), entry, prefix=".weather.", log=self.log, label="weather cache")
+
+
+def apply(ctx):
+    return ctx.create(WeatherProvider)

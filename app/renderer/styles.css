@@ -1903,6 +1903,14 @@ button.pill.fw-cta:active { opacity: .92; }
 #plugin-list details .ps-row:last-child { margin-top: 16px; }
 .ps-more summary { cursor: pointer; width: fit-content; }
 .ps-more summary:hover { color: var(--text); }
+.ps-plugin .ps-fold { margin: 0; padding: 0; border: 0; flex: 1; min-width: 0; }
+.ps-fold summary { width: 100%; display: flex; align-items: center; gap: 14px; }
+.ps-fold summary::-webkit-details-marker { display: none; }
+.ps-fold summary::before { content: ""; width: 6px; height: 6px; border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); margin-left: 3px; }
+.ps-fold[open] summary::before { transform: rotate(45deg); }
+.ps-plugin .ps-row:has(.ps-fold[open]) { align-items: flex-start; }
+.ps-fold .ps-pages { margin-top: 20px; }
 .ps-more > :not(summary), #companion-list .ps-row + .ps-row { margin-top: 10px; }
 .ps-results:empty { display:none; }
 .ps-results { max-height: 160px; overflow: auto; }

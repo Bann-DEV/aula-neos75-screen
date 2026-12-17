@@ -1,6 +1,12 @@
 <!doctype html>
 <!-- Stock Page 4. The jacket covers the chrome ring only when artwork is available. -->
-<html><head><meta charset="utf-8"><link rel="stylesheet" href="neos.css">
+<html><head><meta charset="utf-8">
+<meta name="screen:title" content='正在播放'>
+<meta name="screen:description" content='保留键盘状态栏，显示曲目信息、旋转的黑胶和播放进度'>
+<meta name="screen:credits" content='[{"label":"原版视觉","text":"致谢设计师 MSH"}]'>
+<meta name="screen:options" content='[{"key":"cover","type":"select","label":"封面样式","quick":true,"default":"vinyl","choices":[["vinyl","半出黑胶"],["card","精装方封"],["off","原版"]]}]'>
+<meta name="screen:category" content='music'>
+<link rel="stylesheet" href="neos.css">
 <style>
 /* No cover (including cover=off): the original stock readout beside the ring. */
 #state { left: 140px; top: 96px; width: 110px; text-align: center; }
@@ -40,7 +46,7 @@ body:not(.has-art) #dur { right: 24px; }
 .has-art #pos { font-size: 28px; font-weight: 500; }
 .has-art #dur { font-size: 18px; color: #a5a9b1; }
 .has-art #dur::before { content: "/"; color: #696c74; margin: 0 9px 0 5px; }
-</style></head><body data-requires="media.now-playing@1" data-optional="keyboard.status@1 media.artwork@1" class="music" data-fps="30" data-live-options data-watch="../widgets/coastlines.jpg">
+</style></head><body data-requires="media.now-playing@1" data-optional="keyboard.status@1 media.artwork@1" class="music" data-fps="30" data-live-options data-watch="../widgets/coastlines.jpg" data-order="10">
 <img class="bg" src="../official/jpg/page4_bg.jpg" alt="">
 <div class="sleeve">
   <div class="vinyl"><div id="disc"><img id="labelImg" alt=""></div></div>

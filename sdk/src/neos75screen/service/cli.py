@@ -742,6 +742,8 @@ def _custom_paths(settings: Settings, custom_dir: Path | None = None) -> dict:
     return {
         "root": str(library.ROOT),
         "custom_dir": str(custom_dir or library.CUSTOM_DIR),
+        "bundled_plugins": str(library.ROOT / "bundled-plugins"),
+        "plugins": str(library.default_config().parent / "plugins"),
         "neos_dir": str(library.ROOT / "design" / "neos"),
         "widgets_dir": str(library.ROOT / "design" / "widgets"),
         "official_dir": str(library.ROOT / "design" / "official" / "jpg"),

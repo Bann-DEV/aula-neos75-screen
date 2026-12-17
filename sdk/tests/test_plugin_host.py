@@ -1,12 +1,13 @@
 import json
 import secrets
+import shutil
 import threading
 import time
 from pathlib import Path
 
 import pytest
 
-from neos75screen.live import feeds, library, plugins
+from neos75screen.live import contracts, distribution, feeds, library, plugins
 from neos75screen.service import cli
 from neos75screen.service.client import ApiFailure, Client
 from neos75screen.service.engine import Engine
@@ -294,7 +295,6 @@ def test_standalone_providers_are_scoped_and_composable(app, tmp_path, capsys, m
 
 
 def test_builtin_contracts_and_overrides(app, tmp_path):
-    from neos75screen.live import contracts
     from neos75screen.live.runner import WidgetRunner
 
     svc, api = app()
@@ -338,7 +338,6 @@ def test_builtin_contracts_and_overrides(app, tmp_path):
 
 
 def test_new_and_legacy_manifests_and_named_frame_privacy(tmp_path):
-    from neos75screen.live import contracts
     from neos75screen.service.preview import sanitize_preview_data
 
     folder = tmp_path / "dial"
@@ -405,3 +404,100 @@ def test_transient_sync_replays_ack_not_callbacks(monkeypatch):
     with pytest.raises(RuntimeError, match="rejected"):
         plugin_worker._exchange({}, payload, stop)
     assert not delays
+
+
+def test_all_distributions_reinstall_without_preloaded_packages(app, tmp_path, monkeypatch):
+    from test_weather_calendar import _sample_forecast
+    from neos75screen.live.runner import WidgetRunner
+
+    catalog = distribution.index()
+    source = distribution.bundled_root()
+    resources = tmp_path / "application"
+    resources.mkdir()
+    (resources / "plugin-index.json").write_text(json.dumps(catalog))
+    (resources / "sdk/tests").mkdir(parents=True)
+    shutil.copyfile(Path(__file__).with_name("fake_device.py"), resources / "sdk/tests/fake_device.py")
+    monkeypatch.setattr(library, "ROOT", resources)
+    monkeypatch.setattr(library, "LIBRARY_DIRS", [])
+    svc, api = app()
+    engine = svc.engine
+    assert not engine.providers.owners and not engine.capabilities.names()
+    assert not library.widgets()
+    expected = set()
+    for uid, checksum in catalog.items():
+        folder = source / uid
+        pkg = install(api, folder)
+        assert pkg["digest"] == checksum
+        for page in pkg["pages"]:
+            expected.add(Path(page["file"]).stem)
+            assert (plugins.root() / uid / page["file"]).read_bytes() == (folder / page["file"]).read_bytes()
+    assert set(library.widgets()) == expected
+    assert not engine.providers.errors
+    assert engine.providers.owners.keys() == contracts.BUILTINS.keys()
+    assert set(engine.capabilities.names()) == {c.topic for c in contracts.BUILTINS.values() if c.configurable}
+    assert all(not pkg["bundled"] and pkg["verified"] for pkg in api.get("/api/plugins")["plugins"])
+    for path in library.widgets().values():
+        assert path.parent.parent == plugins.root().resolve()
+        plan = engine.registry.resolve(library.Widget(path))
+        for dep in plan.dependencies:
+            assert dep["provider"] == engine.providers.owners[dep["id"]]
+            assert dep["state"] in {"ready", "disabled"}
+
+    weather = engine.capabilities.get("weather")
+    weather._fetcher = lambda url: _sample_forecast(
+        current_time="2026-12-13T16:00", temp=21.0, feels=20.0, code=61, high=23.0, low=17.0)
+    page, = library.resolve(["neos_weather?city=22.3%2C114.2"])
+    runner = WidgetRunner([page], out_dir=tmp_path, feeds=engine.feeds, feed_policy=engine.feed_policy)
+    runner._resolve_widget_feeds(page, "")
+    engine.capabilities.sync_cycle_topics({"weather:22.3,114.2"})
+    weather.poll_due(force=True, topics={"weather:22.3,114.2"})
+    assert runner._build_feed_delta(object(), page)[0]["weather"]["value"]["icon"] == "rain"
+    svc.shutdown()
+    svc, api = app()
+    assert svc.engine.providers.owners.keys() == contracts.BUILTINS.keys()
+    assert api.post("/api/plugins/screen-weather/stop")["state"] == "stopped"
+    assert not svc.engine.capabilities.get("weather").enabled
+    assert api.post("/api/plugins/screen-weather/start")["enabled"]
+    assert svc.engine.capabilities.get("weather").enabled
+    api.delete("/api/plugins/screen-weather")
+    assert svc.engine.capabilities.get("weather") is None
+    assert "neos_weather" not in library.widgets()
+    assert "weather.forecast@1" not in svc.engine.providers.owners
+
+
+def test_bundled_worker_follows_the_same_consent_and_routing(app, tmp_path, monkeypatch):
+    resources = tmp_path / "application"
+    package = resources / "bundled-plugins" / "dial"
+    plugins.scaffold(package)
+    (resources / "sdk/tests").mkdir(parents=True)
+    shutil.copyfile(Path(__file__).with_name("fake_device.py"), resources / "sdk/tests/fake_device.py")
+    monkeypatch.setattr(library, "ROOT", resources)
+    monkeypatch.setattr(library, "LIBRARY_DIRS", [])
+    svc, api = app()
+    pkg, = api.get("/api/plugins")["plugins"]
+    assert pkg["bundled"] and not pkg["verified"] and not pkg["host"]["authorized"]
+    with pytest.raises(ApiFailure):
+        api.post("/api/plugins/dial/start")
+    spec = api.post("/api/plugins/dial/review")
+    api.post("/api/plugins/dial/authorize", receipt(svc, spec))
+    wait_for(lambda: svc.plugins.status("dial")["state"] == "running")
+    widget, = library.resolve(["dial_main"])
+    svc.engine._on_foreground_change(widget, True)
+    assert svc.engine.companions.readers == {feeds.service_id(package, "clock")}
+    with pytest.raises(ApiFailure):
+        api.delete("/api/plugins/dial")
+    api.post("/api/plugins/dial/revoke")
+    assert not svc.plugins.runs
+
+
+def test_package_identity_cannot_grant_host_execution(tmp_path, monkeypatch):
+    monkeypatch.setenv("NEOS75_HOME", str(tmp_path))
+    folder = plugins.root() / "screen-weather"
+    shutil.copytree(distribution.bundled_root() / folder.name, folder)
+    assert plugins.bundle(folder)[0]["id"] == folder.name
+    page = folder / "neos_weather.html"
+    assert feeds.is_builtin_page(page)
+    (folder / "weather_provider.py").write_text("def apply(ctx): raise Exception()")
+    assert not feeds.is_builtin_page(page)
+    with pytest.raises(ValueError, match="审核"):
+        plugins.bundle(folder)

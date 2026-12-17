@@ -803,8 +803,10 @@ def test_cycle_removal_kills_stateful_backends_and_prevents_orphan_execution(
         state_prov = engine.capabilities.get("state")
         hist_prov = engine.capabilities.get("media_history")
         cal_prov = engine.capabilities.get("calendar")
-        assert isinstance(timer_prov, timer_provider.TimerProvider)
-        assert isinstance(state_prov, state_provider.StateStoreProvider)
+        assert isinstance(timer_prov, caps_mod.FeedProvider) and timer_prov.name == "timer"
+        assert isinstance(state_prov, caps_mod.FeedProvider) and state_prov.name == "state"
+        assert engine.providers.owners["focus.timer@1"] == "screen-timer"
+        assert engine.providers.owners["page.state@1"] == "screen-state"
         assert hist_prov is not None and cal_prov is not None
 
         # Start pomodoro with link_status -> running, timer_state.json written, status sign linked, scheduler armed.

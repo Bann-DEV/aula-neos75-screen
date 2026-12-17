@@ -25,14 +25,13 @@ from ._provider_util import (
     validate_json_value,
     write_json_atomic,
 )
-from .capabilities import CapabilityOfflineError, FeedProvider
+from .capabilities import MAX_NAMESPACE_BYTES, CapabilityOfflineError, FeedProvider, StateError
 from .feeds import CHANNEL_SLUG_RE, FeedHub
 
 STORAGE_VERSION = 1
 STORAGE_FILENAME = "widget_state.json"
 
 MAX_NAMESPACES = 32
-MAX_NAMESPACE_BYTES = 16 * 1024
 MAX_STATE_DEPTH = 6
 MAX_DAILY_RESET_FIELDS = 32
 MAX_COUNTDOWN_S = 86400.0 * 30.0
@@ -40,12 +39,6 @@ MAX_COUNTDOWN_S = 86400.0 * 30.0
 _DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _ALLOWED_RULE_KEYS = frozenset({"daily_reset", "last_day", "reset_values", "countdown"})
 _ALLOWED_COUNTDOWN_KEYS = frozenset({"end_at", "duration_s", "on_expire"})
-
-
-class StateError(ValueError):
-    """Base validation/limit error for `StateStoreProvider` with HTTP status mapping."""
-
-    status: int = 400
 
 
 class StatePayloadTooLarge(StateError):
@@ -711,3 +704,7 @@ class StateStoreProvider(FeedProvider):
             self._namespaces[ns] = entry
 
         return self._commit_namespace(ns, entry)
+
+
+def apply(ctx):
+    return ctx.create(StateStoreProvider, persistent=True, cycle_scoped=True)

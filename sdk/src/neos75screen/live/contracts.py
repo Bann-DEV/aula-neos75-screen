@@ -22,6 +22,10 @@ class Contract:
     desktop_control: bool = False
 
     @property
+    def configurable(self):
+        return self.transport in ("feed", "native")
+
+    @property
     def host_only(self):
         return self.transport == "native"
 
@@ -91,40 +95,6 @@ def declarations(path):
 def uses(path, contract):
     from .feeds import is_builtin_page
     return is_builtin_page(path) and any(contract in keys for keys in declarations(path).values())
-
-
-def register_providers(engine):
-    """Trusted factories only. An installed manifest can never name a host module or class."""
-    from .audio_endpoint import AudioEndpointProvider
-    from .calendar_provider import CalendarProvider
-    from .lyrics_provider import LyricsProvider
-    from .media_history_provider import MediaHistoryProvider
-    from .pip_provider import PipProvider
-    from .radio_provider import RadioProvider
-    from .state_provider import StateStoreProvider
-    from .timer_provider import TimerProvider
-    from .typing_provider import TypingProvider
-    from .weather_provider import WeatherProvider
-
-    factories = (WeatherProvider, CalendarProvider, AudioEndpointProvider, LyricsProvider,
-                 MediaHistoryProvider, TypingProvider, RadioProvider, PipProvider, StateStoreProvider, TimerProvider)
-    for factory in factories:
-        topic = factory.name
-        try:
-            contract = TOPICS[topic]
-            persistent = topic in ("radio", "timer", "state")
-            options = {}
-            if contract.desktop_control:
-                options["on_change"] = lambda payload, key=topic: engine.bus.publish(key, payload)
-            if topic == "timer":
-                options["on_status_link"] = engine._on_timer_status_link
-            if topic in ("timer", "state"):
-                options["cycle_scoped"] = True
-            provider = factory(engine.feeds, cache_root=engine.state_dir if persistent else engine.capabilities.cache_root,
-                               log=engine.log, **options)
-            engine.capabilities.register(provider)
-        except Exception as exc:  # one broken provider must not disable the others
-            engine.log(f"capability {topic} init failed: {exc!r}")
 
 
 class FrameProviders:

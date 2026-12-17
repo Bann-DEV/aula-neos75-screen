@@ -441,3 +441,7 @@ class MediaHistoryProvider(FeedProvider):
             self._publish_snapshot(True, snapshot)
         base["count"] = count
         return base
+
+
+def apply(ctx):
+    return ctx.create(MediaHistoryProvider)

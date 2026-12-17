@@ -3,7 +3,12 @@
      by K Rajtilak, https://github.com/rajtilak-2020/nixie-tube-clock, MIT; its Digitalism segment font in
      design/widgets/third_party) moved into the official glass capsule. The digits glow cool silver-blue, the
      moonlight of "Selene", instead of the tube's orange; the baked blurred "NEO" stays as a faint reflection. -->
-<html><head><meta charset="utf-8"><link rel="stylesheet" href="neos.css">
+<html><head><meta charset="utf-8">
+<meta name="screen:title" content='数码管时钟'>
+<meta name="screen:description" content='玻璃舱里的段码时钟，银蓝色辉光'>
+<meta name="screen:credits" content='[{"label":"原版视觉","text":"致谢设计师 MSH"},{"label":"辉光管改编","text":"K Rajtilak《nixie-tube-clock》（GitHub · MIT）","url":"https://github.com/rajtilak-2020/nixie-tube-clock"}]'>
+<meta name="screen:category" content='clock'>
+<link rel="stylesheet" href="neos.css">
 <link rel="stylesheet" href="../vendor/fonts/vt323/400.css">
 <link rel="stylesheet" href="../vendor/fonts/dotgothic16/400.css">
 <style>
@@ -19,7 +24,7 @@
 .sec { position: absolute; left: 180px; width: 266px; top: 224px; text-align: center; font-family: Digitalism, VT323, "DotGothic16", MiSans, monospace;
   font-size: 22px; letter-spacing: 6px; color: #c9d6ff; text-shadow: 0 0 10px rgba(150,180,255,.6); }
 .side { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; position: absolute; left: 20px; width: 140px; }
-</style></head><body data-optional="keyboard.status@1" data-requires="clock.time@1" data-preview-fields="">
+</style></head><body data-optional="keyboard.status@1" data-requires="clock.time@1" data-preview-fields="" data-order="30">
 <img class="bg" src="../official/jpg/page2_bg.jpg">
 <div class="veil"></div>
 <div class="ghost">88:88</div>

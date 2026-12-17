@@ -19,6 +19,7 @@ FRAME_STALE_S = 2.5
 
 class PipProvider(FeedProvider):
     name = topic_prefix = "pip"
+    max_frame_bytes = MAX_FRAME_BYTES
     title = "画中画投屏"
     description = "仅在画中画页面显示时采集所选窗口或屏幕。"
     exact_topic = privacy_sensitive = True
@@ -184,3 +185,7 @@ class PipProvider(FeedProvider):
     def latest_image(self):
         with self._lock:
             return (self._seq, self._image, self._fps) if self._fresh() else (0, None, self._fps)
+
+
+def apply(ctx):
+    return ctx.create(PipProvider, on_change=ctx.changed)

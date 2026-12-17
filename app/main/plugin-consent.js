@@ -9,13 +9,13 @@ async function confirmPlugin({ folder, id }, { dataDir, prompt, post }) {
   const spec = install ? await post("/api/plugins/inspect", { folder }) :
     await post("/api/plugins/" + id + "/review", {});
   if (spec.error) return { error: spec.error };
-  const workers = spec.services.filter(s => s.runtime);
+  const workers = spec.services.filter(s => s.runtime === "python");
   const managed = workers.length > 0;
   if (!install && !managed) return { error: "此插件无需后台运行" };
   const buttons = managed && install ? ["安装并启动", "仅安装", "取消"] :
     [install ? "安装" : "授权并启动", "取消"];
   const cancelId = buttons.length - 1;
-  const source = install ? folder : path.join(dataDir, "plugins", spec.id);
+  const source = install ? folder : spec.folder || path.join(dataDir, "plugins", spec.id);
   const detail = [
     spec.version + "  ·  " + (spec.pages.length ? spec.pages.length + " 张页面" : "后台服务"),
     managed && "后台程序：" + workers.map(s => s.name + " (" + s.entry + ")").join("、"),

@@ -17,6 +17,15 @@ from ._provider_util import validate_config_keys
 from .feeds import FeedHub
 
 
+MAX_NAMESPACE_BYTES = 16 * 1024
+
+
+class StateError(ValueError):
+    """Validation error shared by the state API and its provider."""
+
+    status: int = 400
+
+
 class CapabilityOfflineError(ValueError):
     """Raised when a control action targets a provider/topic whose page is not in the knob cycle."""
 
@@ -343,6 +352,19 @@ class ProviderManager:
         self._apply_provider_state(name, provider, cfg, active_keys, cycle_keys, cycle_enforced)
         self.notify_schedule()
         return provider
+
+    def unregister(self, name: str) -> None:
+        with self._lock:
+            provider = self._providers.pop(name, None)
+            if provider is None:
+                return
+            self._provider_active.pop(name, None)
+            self._provider_cycle.pop(name, None)
+            self._configs.pop(name, None)
+        provider.set_schedule_notifier(None)
+        self._safe_call(name, "close", provider.close)
+        self._clear_provider_topics(provider, state="empty")
+        self.notify_schedule()
 
     def get(self, name: str) -> FeedProvider | None:
         with self._lock:

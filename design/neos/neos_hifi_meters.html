@@ -3,14 +3,19 @@
      "Skeuomorphic boombox" by J Lopes, https://codepen.io/offeringofpie/pen/ogveLjq, MIT): two VU meters
      (scale arc, red zone, needle, pivot) for CPU and GPU, and four fader readouts below. Redrawn in the
      Néos language: hairline white scales on the official dark panel, chrome needles and pivots, MiSans. -->
-<html><head><meta charset="utf-8"><link rel="stylesheet" href="neos.css">
+<html><head><meta charset="utf-8">
+<meta name="screen:title" content='Hi-Fi 电平表'>
+<meta name="screen:description" content='CPU/GPU 指针 VU 表，内存、温度、磁盘、网络推子'>
+<meta name="screen:credits" content='[{"label":"原版视觉","text":"致谢设计师 MSH"},{"label":"仪表改编","text":"J Lopes《Skeuomorphic boombox》（CodePen · MIT）","url":"https://codepen.io/offeringofpie/pen/ogveLjq"}]'>
+<meta name="screen:category" content='system'>
+<link rel="stylesheet" href="neos.css">
 <style>
 .vu { position: absolute; top: 102px; width: 212px; height: 140px; }
 .fader { position: absolute; top: 252px; width: 96px; }
 .fader .lbl { display: block; margin-bottom: 4px; }
 .fader > b { display: block; white-space: nowrap; font-variant-numeric: tabular-nums; font-size: 15px; font-weight: 300; margin-bottom: 9px; }
 .fader .track { position: relative; width: 96px; }
-</style></head><body data-optional="keyboard.status@1" data-requires="system.stats@1" data-preview-fields="">
+</style></head><body data-optional="keyboard.status@1" data-requires="system.stats@1" data-preview-fields="" data-order="20">
 <img class="bg" src="../official/jpg/page6_bg.jpg">
 <svg class="vu" style="left:22px" id="vu0"></svg>
 <svg class="vu" style="left:246px" id="vu1"></svg>

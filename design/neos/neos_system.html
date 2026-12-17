@@ -1,7 +1,12 @@
 <!doctype html>
 <!-- Néos system monitor on the stock "Page 1" background (status bar, motto, NÉOS mark and the
      AULA | NEO-RENAISSANCE plate are the official artwork); live load in the empty right-hand area. -->
-<html><head><meta charset="utf-8"><link rel="stylesheet" href="neos.css">
+<html><head><meta charset="utf-8">
+<meta name="screen:title" content='系统监控'>
+<meta name="screen:description" content='CPU、GPU、内存、GPU 温度、磁盘与下载速度（原厂 Page 1 底图）'>
+<meta name="screen:credits" content='[{"label":"原版视觉","text":"致谢设计师 MSH"}]'>
+<meta name="screen:category" content='system'>
+<link rel="stylesheet" href="neos.css">
 <style>
 .row { position: absolute; left: 180px; width: 276px; height: 60px; }
 .row .lbl { position: absolute; left: 0; top: 0; }
@@ -12,7 +17,7 @@
   grid-template-columns: 80px 77px 119px; font-variant-numeric: tabular-nums; }
 .foot div { font-size: 15px; font-weight: 300; }
 .foot span { display: block; font-size: 11px; color: #8c8c8c; margin-bottom: 2px; }
-</style></head><body data-optional="keyboard.status@1" data-requires="system.stats@1" data-preview-fields="">
+</style></head><body data-optional="keyboard.status@1" data-requires="system.stats@1" data-preview-fields="" data-order="10">
 <img class="bg" src="../official/jpg/page1_bg.jpg">
 <div class="row" style="top:86px"><span class="lbl">CPU</span><span class="v big" id="cpu"></span><div class="track"><i id="cpub"></i><b id="cpud"></b></div></div>
 <div class="row" style="top:142px"><span class="lbl">GPU</span><span class="v big" id="gpu"></span><div class="track"><i id="gpub"></i><b id="gpud"></b></div></div>

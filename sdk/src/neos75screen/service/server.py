@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from ..live import capabilities as capabilities_mod, feeds as feeds_mod, render, state_provider
+from ..live import capabilities as capabilities_mod, feeds as feeds_mod, render
 from . import API_VERSION, DEFAULT_PORT
 from .engine import Engine, dumps
 from .paths import Settings, cache_dir, discovery_file
@@ -134,7 +134,7 @@ class Service:
             except KeyError as exc:
                 label = unknown_name if unknown_name is not None else (exc.args[0] if exc.args else exc)
                 raise ApiError(404, f"未知能力：{label}") from exc
-            except (capabilities_mod.CapabilityOfflineError, state_provider.StateError) as exc:
+            except (capabilities_mod.CapabilityOfflineError, capabilities_mod.StateError) as exc:
                 raise ApiError(exc.status, str(exc)) from exc
             except ValueError as exc:
                 raise ApiError(400, str(exc)) from exc
@@ -506,8 +506,6 @@ class Service:
 
 
     def _radio(self, method: str, sub: str, body: object, query: dict) -> object:
-        from ..live import radio_provider as rp
-
         prov = self.engine.radio_provider()
         if prov is None:
             raise ApiError(503, "网络收音机服务未就绪")
@@ -557,7 +555,7 @@ class Service:
             except ValueError:
                 limit = 20
             try:
-                items = rp.search_radio_browser(
+                items = prov.search_radio_browser(
                     _q(query, "q"),
                     country=_q(query, "country"),
                     tag=_q(query, "tag"),
@@ -577,7 +575,7 @@ class Service:
                 url = st["url"]
             if not url:
                 raise ApiError(400, "需要 url 或 id")
-            return rp.probe_stream_url(url)
+            return prov.probe_stream_url(url)
         raise ApiError(404, f"no radio route for {method} /api/radio{sub}")
 
     def _pip(self, method: str, sub: str, body: object, query: dict) -> object:
@@ -725,20 +723,18 @@ def _handler(service: Service) -> type[BaseHTTPRequestHandler]:
                     self.close_connection = True
                     raise ApiError(413, "页面数据过大")
                 if url.path == "/api/pip/frame" and method == "POST":
-                    from ..live import pip_provider as pp
-
                     prov = service.engine.pip_provider()
                     if prov is None:
                         raise ApiError(503, "画中画投屏服务未就绪")
-                    if length <= 0 or length > pp.MAX_FRAME_BYTES:
-                        raise ApiError(413, f"画中画帧大小无效（上限 {pp.MAX_FRAME_BYTES} 字节）")
+                    if length <= 0 or length > prov.max_frame_bytes:
+                        raise ApiError(413, f"画中画帧大小无效（上限 {prov.max_frame_bytes} 字节）")
                     raw_frame = self.rfile.read(length)
                     self._json(200, prov.ingest_frame(raw_frame, capture_id=self.headers.get("X-Pip-Capture", "")))
                     return
                 if url.path.startswith("/api/widget/feeds") and length > feeds_mod.MAX_FEED_BODY_BYTES:
                     raise ApiError(413, f"推送内容过大（上限 {feeds_mod.MAX_FEED_BODY_BYTES} 字节）")
-                if url.path.startswith("/api/widget/state") and length > state_provider.MAX_NAMESPACE_BYTES:
-                    raise ApiError(413, f"状态数据过大（上限 {state_provider.MAX_NAMESPACE_BYTES} 字节）")
+                if url.path.startswith("/api/widget/state") and length > capabilities_mod.MAX_NAMESPACE_BYTES:
+                    raise ApiError(413, f"状态数据过大（上限 {capabilities_mod.MAX_NAMESPACE_BYTES} 字节）")
                 if length:
                     try:
                         body = json.loads(self.rfile.read(length).decode("utf-8"))

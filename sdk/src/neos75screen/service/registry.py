@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 from urllib.parse import parse_qsl
 
 from ..live import contracts, feeds, library, plugins
@@ -40,12 +41,15 @@ class Registry:
     def refresh(self, active):
         # Replaced atomically. Never take the supervisor lock from the render thread.
         pages, sources = {}, {}
-        for package in plugins.installed():
+        for package in plugins.discover():
             uid = package["id"]
+            folder = Path(package["folder"]).resolve()
             for page in package["pages"]:
-                pages[plugins.root().resolve() / uid / page["file"]] = (uid, page)
+                pages[folder / page["file"]] = (uid, page)
             for service in package["services"]:
-                key = feeds.service_id(plugins.root() / uid, service["id"])
+                if service.get("runtime") != "python":
+                    continue
+                key = feeds.service_id(folder, service["id"])
                 for cap in service.get("provides", ()):
                     fields = service.get("fields", {}).get(cap, ())
                     source = Source(uid + "/" + service["id"], package["name"] + " · " + service["name"],
@@ -71,7 +75,7 @@ class Registry:
             raise ValueError("页面没有声明该能力")
         if source and source != "builtin" and not any(s.id == source for s in sources.get(cap, ())):
             raise ValueError("数据源未提供此能力")
-        if source == "builtin" and (cap not in contracts.BUILTINS or contracts.BUILTINS[cap].host_only):
+        if source == "builtin" and (cap not in self.engine.providers.owners or contracts.BUILTINS[cap].host_only):
             raise ValueError("没有可选的内置数据源")
         key = consumer + ":" + cap
         updated = dict(self.choices)
@@ -96,17 +100,21 @@ class Registry:
         pages, sources = self.snapshot
         path = widget.path
         native = feeds.is_builtin_page(path)
-        owner, page = (None, contracts.declarations(path)) if native else pages.get(path, (None, {}))
-        selector = "builtin" if native else path.stem
+        owner, page = pages.get(path, (None, {}))
+        if native and owner is None:
+            page = contracts.declarations(path)
         attrs = library.page_attributes(path)
         opts = dict(parse_qsl(widget.query, keep_blank_values=True))
         policy = self.engine.feed_policy
         plan.feeds = policy.subscriptions(widget, raw or attrs.get("data-feeds"), opts)
         for cap in page.get("requires", []) + page.get("optional", []):
-            builtin = contracts.BUILTINS.get(cap)
+            system_owner = self.engine.providers.owners.get(cap)
+            contract = contracts.BUILTINS.get(cap)
+            builtin = contract if system_owner else None
             name = cap.partition("@")[0]
-            alias = builtin.topic if native and builtin else name
-            chosen = self.choices.get(selector + ":" + cap, "")
+            alias = contract.topic if native and contract else name
+            default = self.choices.get("builtin:" + cap, "") if native else ""
+            chosen = self.choices.get(path.stem + ":" + cap, default)
             candidates = sources.get(cap, ())
             # Never use installation order or process liveness to break a tie.
             matches = ([s for s in candidates if s.id == chosen] if chosen else
@@ -148,31 +156,32 @@ class Registry:
                 elif not enabled:
                     state = "disabled"
             plan.dependencies.append({
-                "id": cap, "title": builtin.title if builtin else candidates[0].label if candidates else name,
-                "plugin": owner, "provider": selected.plugin if selected else None,
+                "id": cap, "title": contract.title if contract else candidates[0].label if candidates else name,
+                "plugin": owner, "provider": selected.plugin if selected else system_owner if allowed else None,
+                "inherits": native and path.stem + ":" + cap not in self.choices,
                 "required": cap in page.get("requires", []), "state": state, "page": path.stem,
-                "selected": chosen, "source": selected.id if selected else "builtin" if builtin and allowed else None,
+                "selected": self.choices.get(path.stem + ":" + cap, ""), "source": selected.id if selected else "builtin" if builtin and allowed else None,
                 "candidates": [s.id for s in candidates],
             })
         return plan
 
     def describe(self):
         pages, sources = self.snapshot
-        builtins = [p for p in library.widgets().values() if feeds.is_builtin_page(p)]
         dependencies = {}
-        for path in [*builtins, *pages]:
+        for path in pages:
             plan = self.resolve(library.Widget(path))
             if plan.dependencies:
                 dependencies[path.stem] = plan.dependencies
         result = []
-        keys = set(contracts.BUILTINS) | sources.keys() | {d["id"] for deps in dependencies.values() for d in deps}
+        keys = self.engine.providers.owners.keys() | sources.keys() | {d["id"] for deps in dependencies.values() for d in deps}
         for key in sorted(keys):
             contract = contracts.BUILTINS.get(key)
             providers = []
             topic = contract.topic if contract else None
             control = self.engine.capabilities.get(topic) if contract else None
-            if contract:
-                providers.append({"id": "builtin", "name": contract.title, "plugin": "builtin",
+            system_owner = self.engine.providers.owners.get(key)
+            if system_owner:
+                providers.append({"id": "builtin", "name": contract.title, "plugin": system_owner,
                                   "enabled": control.enabled if control else True, "fields": contract.fields.split()})
             providers.extend({"id": s.id, "name": s.title, "plugin": s.plugin, "enabled": s.running,
                               "fields": list(s.fields)} for s in sources.get(key, ()))
@@ -183,7 +192,7 @@ class Registry:
                            "transport": contract.transport if contract else "worker",
                            "host_only": bool(contract and contract.host_only),
                            "strategy": contract.strategy if contract else "single",
-                           "replaceable": bool(contract and contract.replaceable),
+                           "replaceable": bool(system_owner and contract.replaceable),
                            "configurable": bool(control), "consumers": consumers,
                            "selected": self.choices.get("builtin:" + key, "")})
         return result, dependencies

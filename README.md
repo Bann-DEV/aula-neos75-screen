@@ -80,7 +80,7 @@ irm https://raw.githubusercontent.com/Tsukumi233/aula-neos75-screen/main/tools/b
 
 - 在 **「屏幕页面」** 拖动排序，或直接把图片、动图、视频与 480×360 HTML 拖进窗口，1 秒内热更新上屏（也支持将动图/视频持久化写入原厂离线 **Page 5**）。
 - 在「屏幕页面」的页面库点击 **「复制 AI 提示词」**，粘贴给能读取本机文件并执行命令的 AI 工具，再说想显示什么或调整哪些设置。
-- 可以单独发布页面、数据源，也可以一起做成[页面插件](docs/PAGE_PLUGINS.md)。在侧栏「插件」中试用[磁盘空间示例](examples/storage/plugin.json)，两张页面共用一个程序。授权后，应用会自动启动和停止托管服务，无需打开终端或手动配对。
+- 可以单独发布页面、数据源，也可以一起做成[页面插件](docs/PAGE_PLUGINS.md)。在侧栏「插件」中试用[磁盘空间示例](examples/storage/plugin.json)，两张页面共用一个程序。授权后，应用会自动启动和停止托管服务，无需打开终端或手动配对。随应用安装的插件也可以[整包复制到兼容的应用中](docs/PAGE_PLUGINS.md)。
 - **显示 AI 订阅额度**时，可以直接说「把我的 Codex 订阅用量放到键盘小屏上」。智能体会按 [Skill 接入指南](.claude/skills/neos75-screen/references/agent-usage.md) 查询用量，复用或添加内置「任务与额度」页，无需自己写 HTML。可用数据和自动更新方式取决于所用工具。
 
 ---

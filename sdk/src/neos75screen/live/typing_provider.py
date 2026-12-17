@@ -287,3 +287,7 @@ class TypingProvider(FeedProvider):
                 publish_payload = self._track_publish_locked(self._evaluate_locked(float(self._now())))
             if publish_payload is not None:
                 self.hub.publish_provider(self.topic_prefix, publish_payload, state="ready")
+
+
+def apply(ctx):
+    return ctx.create(TypingProvider)

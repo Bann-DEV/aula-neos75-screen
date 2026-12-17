@@ -601,3 +601,7 @@ class TimerProvider(FeedProvider):
             link_action=link_action,
         )
         return payload
+
+
+def apply(ctx):
+    return ctx.create(TimerProvider, persistent=True, cycle_scoped=True, on_status_link=ctx.status_link)

@@ -26,11 +26,12 @@ from urllib.parse import parse_qsl
 
 from .. import knobmap, knobpress
 from ..live import actions as actions_mod, capabilities as capabilities_mod, feeds as feeds_mod, library, render
-from ..live import contracts, runner as runner_module, state_provider, timer_provider
+from ..live import contracts, runner as runner_module
 from ..live.platform_mac import helper_path
 from ..live.providers import ExternalMedia
 from ..live.runner import WidgetRunner
 from .companions import Companions
+from .provider_runtime import ProviderRuntime
 from .registry import Registry
 from .standby import Standby
 from . import API_VERSION, catalog
@@ -318,7 +319,7 @@ class Engine:
         self.capabilities = capabilities_mod.ProviderManager(
             self.feeds, cache_root=cache_dir(), log=self.log, cycle_scoped=True
         )
-        self._register_builtin_providers()
+        self.providers = ProviderRuntime(self)
         self.registry = Registry(self)
         self.feed_policy.registry = self.registry
         self._visible_widget = None
@@ -376,10 +377,6 @@ class Engine:
         self._bind_key_pulse_hook(True)
         self.kb.set_on_summary_change(lambda _snap: self._refresh_keymap_feed())
         self._refresh_keymap_feed()
-
-    def _register_builtin_providers(self) -> None:
-        from ..live.contracts import register_providers
-        register_providers(self)
 
     def radio_provider(self):  # noqa: ANN201
         return self.capabilities.get("radio")
@@ -576,6 +573,10 @@ class Engine:
         return catalog.selection(self.pages(), self.settings.dirs)
 
     def routes_changed(self):
+        if self.previewer is not None and hasattr(self.previewer, "set_sensitive_topics"):
+            self.previewer.set_sensitive_topics(self.capabilities.privacy_sensitive_topics())
+        if self._runner is not None:
+            self._runner.pip_provider = self.pip_provider()
         if self._runner is not None:
             self._runner.invalidate_feeds()
         elif self._visible_widget:
@@ -1376,9 +1377,9 @@ class Engine:
         self.bus.publish("capability", {"name": name, "capability": result["capability"]})
         return result
 
-    def _state_provider(self, *, require_enabled: bool = False) -> state_provider.StateStoreProvider:
+    def _state_provider(self, *, require_enabled: bool = False):
         prov = self.capabilities.get("state")
-        if not isinstance(prov, state_provider.StateStoreProvider):
+        if prov is None:
             raise RuntimeError("状态存储能力未注册")
         if require_enabled and not prov.enabled:
             raise ValueError("能力 state 当前未启用")

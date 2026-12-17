@@ -10,7 +10,7 @@ A page describes itself with meta tags in its <head> (the skill teaches agents t
 
 Option types: `text`, `number`, `file` (a local file path; `accept` lists extensions), `select` (`choices`:
 [[value, label], ...]), `bool` (`on` / `off`: the values written for checked / unchecked; "" leaves the key
-out). Pages written before these tags get their description from `BUILTIN` below.
+out). Titles, credits, presentation options and category travel with the page.
 """
 from __future__ import annotations
 
@@ -39,77 +39,6 @@ CATEGORIES: tuple[tuple[str, str], ...] = (
 CATEGORY_LABELS: dict[str, str] = dict(CATEGORIES)
 CATEGORY_ORDER: dict[str, int] = {key: i for i, (key, _) in enumerate(CATEGORIES)}
 
-# Built-in functional category and curated display order within each category.
-# Classic pages share functional categories and are ordered after Néos pages.
-BUILTIN_CATEGORY: dict[str, tuple[str, int]] = {
-    # 音乐音频
-    "neos_player": ("music", 10),
-    "neos_hifi_player": ("music", 20),
-    "neos_cassette": ("music", 30),
-    "neos_cover": ("music", 40),
-    "neos_lyrics": ("music", 50),
-    "neos_vu": ("music", 60),
-    "neos_radio": ("music", 70),
-    "hifi_player": ("music", 110),
-    "retro_player": ("music", 120),
-    # 时钟天气
-    "neos_clock": ("clock", 10),
-    "neos_hifi_clock": ("clock", 20),
-    "neos_nixie": ("clock", 30),
-    "neos_worldclock": ("clock", 40),
-    "neos_weather": ("clock", 50),
-    "hifi_clock": ("clock", 110),
-    "retro_clock": ("clock", 120),
-    # 系统与键盘
-    "neos_system": ("system", 10),
-    "neos_hifi_meters": ("system", 20),
-    "neos_network": ("system", 30),
-    "neos_keymap": ("system", 40),
-    "neos_typing": ("system", 50),
-    "hifi_system": ("system", 110),
-    # 效率状态
-    "neos_pomodoro": ("focus", 10),
-    "neos_calendar": ("focus", 20),
-    "neos_meeting": ("focus", 30),
-    "neos_onair": ("focus", 40),
-    "neos_agent": ("focus", 50),
-    # 图片视频
-    "neos_media": ("media", 10),
-    "neos_photo": ("media", 20),
-    "neos_pip": ("media", 25),
-    "neos_aquarium": ("media", 30),
-    "neos_rain": ("media", 40),
-}
-
-_CREDIT_MSH: dict[str, str] = {"label": "原版视觉", "text": "致谢设计师 MSH"}
-_CREDIT_COOLMANMAN: dict[str, str] = {"label": "灵感来源", "text": "致谢社区用户 coolmanman"}
-_CREDIT_CASSETTE: dict[str, str] = {
-    "label": "作品改编",
-    "text": "Tom Hazledine《CSS Cassette》（CodePen · MIT）",
-    "url": "https://codepen.io/tomhazledine/pen/RwxeVw",
-}
-_CREDIT_HIFI_CLOCK: dict[str, str] = {
-    "label": "作品改编",
-    "text": "Paul Noble《CSS Clock》（CodePen · MIT）",
-    "url": "https://codepen.io/paulnoble/pen/gbPGMZZ",
-}
-_CREDIT_HIFI_SYSTEM: dict[str, str] = {
-    "label": "作品改编",
-    "text": "J Lopes《Skeuomorphic boombox》（CodePen · MIT）",
-    "url": "https://codepen.io/offeringofpie/pen/ogveLjq",
-}
-_CREDIT_NIXIE: dict[str, str] = {
-    "label": "作品改编",
-    "text": "K Rajtilak《nixie-tube-clock》（GitHub · MIT）",
-    "url": "https://github.com/rajtilak-2020/nixie-tube-clock",
-}
-_CREDIT_WEBAMP: dict[str, str] = {
-    "label": "开源项目",
-    "text": "Jordan Eldredge 等《Webamp》（GitHub · MIT）",
-    "url": "https://github.com/captbaritone/webamp",
-}
-
-
 def _editor_options(editor: str) -> list[dict]:
     """Default form for the standard crop editor, unless the page supplies its own."""
     if editor not in ("image", "media"):
@@ -131,87 +60,6 @@ def _editor_options(editor: str) -> list[dict]:
     options.append({"key": "pill", "type": "bool", "label": "显示页码", "on": "", "off": "0", "default": True})
     return options
 
-
-BUILTIN: dict[str, dict] = {
-    "neos_clock": {
-        "title": "时钟",
-        "description": "星期、日期、周数，下方大字时间（原厂 Page 3 计时器底图）",
-        "credits": [_CREDIT_MSH],
-    },
-    "neos_system": {
-        "title": "系统监控",
-        "description": "CPU、GPU、内存、GPU 温度、磁盘与下载速度（原厂 Page 1 底图）",
-        "credits": [_CREDIT_MSH],
-    },
-    "neos_player": {
-        "title": "正在播放",
-        "description": "保留键盘状态栏，显示曲目信息、旋转的黑胶和播放进度",
-        "credits": [_CREDIT_MSH],
-        "options": [
-            {"key": "cover", "type": "select", "label": "封面样式", "quick": True, "default": "vinyl",
-             "choices": [["vinyl", "半出黑胶"], ["card", "精装方封"], ["off", "原版"]]},
-        ],
-    },
-    "neos_hifi_clock": {
-        "title": "Hi-Fi 表盘",
-        "description": "镀铬表圈指针时钟，红色秒针与日期窗",
-        "credits": [
-            _CREDIT_MSH,
-            {"label": "表盘改编", "text": _CREDIT_HIFI_CLOCK["text"], "url": _CREDIT_HIFI_CLOCK["url"]},
-        ],
-    },
-    "neos_hifi_meters": {
-        "title": "Hi-Fi 电平表",
-        "description": "CPU/GPU 指针 VU 表，内存、温度、磁盘、网络推子",
-        "credits": [
-            _CREDIT_MSH,
-            {"label": "仪表改编", "text": _CREDIT_HIFI_SYSTEM["text"], "url": _CREDIT_HIFI_SYSTEM["url"]},
-        ],
-    },
-    "neos_hifi_player": {
-        "title": "Hi-Fi 播放器",
-        "description": "专辑封面、曲目信息与 24 段实时频谱",
-        "credits": [_CREDIT_MSH],
-        "options": [
-            {"key": "cover", "type": "bool", "label": "显示封面", "quick": True, "on": "", "off": "0", "default": True},
-        ],
-        "variants": [
-            {"label": "显示封面", "options": {"cover": ""}},
-            {"label": "原版", "options": {"cover": "0"}},
-        ],
-    },
-    "neos_nixie": {
-        "title": "数码管时钟",
-        "description": "玻璃舱里的段码时钟，银蓝色辉光",
-        "credits": [
-            _CREDIT_MSH,
-            {"label": "辉光管改编", "text": _CREDIT_NIXIE["text"], "url": _CREDIT_NIXIE["url"]},
-        ],
-    },
-    "neos_cover": {
-        "title": "沉浸封面",
-        "description": "选择封面流、大封套或黑胶唱盘，背景随专辑变色。",
-        "credits": [{"label": "灵感来源", "text": "封面流样式致谢社区用户 coolmanman"}],
-        "options": [
-            {"key": "style", "type": "select", "label": "唱机样式", "quick": True, "default": "coverflow",
-             "choices": [["coverflow", "封面流"], ["stage", "大封套"], ["platter", "黑胶唱盘"]]},
-        ],
-    },
-    "neos_photo": {
-        "title": "图片", "description": "你的图片，像原厂自定义图片页；可选全屏",
-        "credits": [_CREDIT_MSH],
-    },
-    "neos_media": {
-        "title": "图片 / 动图 / 视频",
-        "description": "支持静图、GIF / WebP / APNG 动图与 MP4 / WebM / MOV 短视频；本地素材内存直推流畅播放，也可一键持久存入键盘 Page 5 离线显示",
-        "credits": [_CREDIT_MSH],
-    },
-    "hifi_clock": {"title": "经典 · Hi-Fi 时钟", "description": "Braun 风格表盘", "credits": [_CREDIT_HIFI_CLOCK]},
-    "hifi_system": {"title": "经典 · Hi-Fi 系统", "description": "VU 表与推子", "credits": [_CREDIT_HIFI_SYSTEM]},
-    "hifi_player": {"title": "经典 · Webamp", "description": "Webamp 播放器与皮肤", "credits": [_CREDIT_WEBAMP],
-                    "options": [{"key": "skin", "type": "text", "label": "皮肤（.wsz 路径或 URL）"}]},
-    "retro_clock": {"title": "经典 · 辉光管座钟", "description": "复古辉光管时钟", "credits": [_CREDIT_NIXIE]},
-}
 
 _META = re.compile(r"<meta\s+name=[\"'](?:screen|neos75):(title|description|category|options|variants|actions|credit|credits)[\"']\s+content=(\"[^\"]*\"|'[^']*')", re.I)
 _TITLE = re.compile(r"<title>([^<]+)</title>", re.I)
@@ -473,22 +321,15 @@ def _group(path: Path, dirs: Sequence[Path]) -> str:
                 ("custom", _norm(roots[1])),
             ),
         )
+    from ..live import plugins
+    pkg = plugins.page_package(path)
+    if pkg and pkg["verified"]:
+        return "classic" if library.page_attributes(path).get("data-collection") == "classic" else "neos"
     parent = _norm(path.parent)
     for key, folder in _GROUPS_CACHE[2]:
         if parent == folder:
             return key
     return "extra"
-
-
-def _resolve_category(name: str, raw_category: object, group: str) -> str:
-    if isinstance(raw_category, str):
-        cand = raw_category.strip().lower()
-        if cand in CATEGORY_LABELS:
-            return cand
-    builtin = BUILTIN_CATEGORY.get(name)
-    if builtin is not None:
-        return builtin[0]
-    return "custom"
 
 
 def describe(name: str, path: Path, dirs: Sequence[Path] = ()) -> dict:
@@ -505,7 +346,7 @@ def describe(name: str, path: Path, dirs: Sequence[Path] = ()) -> dict:
             out["path"] = str(path)
             out["group"] = _group(path, dirs)
             return out
-    info = dict(BUILTIN.get(name, {}))
+    info = {}
     try:
         with path.open("r", encoding="utf-8", errors="replace") as fh:
             head = fh.read(65536)
@@ -558,7 +399,9 @@ def describe(name: str, path: Path, dirs: Sequence[Path] = ()) -> dict:
     actions_list = info.get("actions", [])
     control_val = attrs.get("data-control", "").strip().lower() or None
     group = _group(path, dirs)
-    category = _resolve_category(name, info.get("category"), group)
+    category = info.get("category", "").strip().lower()
+    if category not in CATEGORY_LABELS:
+        category = "custom"
     entry = {
         "name": name,
         "title": info["title"],
@@ -566,6 +409,7 @@ def describe(name: str, path: Path, dirs: Sequence[Path] = ()) -> dict:
         "credits": _normalize_credits(info.get("credits")),
         "group": group,
         "category": category,
+        "order": int(attrs["data-order"]) if re.fullmatch(r"[0-9]{1,3}", attrs.get("data-order", "")) else 999,
         "category_label": CATEGORY_LABELS[category],
         "options": options_list,
         "variants": variants_list,
@@ -580,7 +424,7 @@ def describe(name: str, path: Path, dirs: Sequence[Path] = ()) -> dict:
         "path": str(path),
         "mtime": st.st_mtime if st is not None else 0,
     }
-    if group == "neos":
+    if group in ("neos", "classic"):
         from ..live import contracts
         for topic, contract in contracts.DESKTOP_CONTROLS.items():
             if contracts.uses(path, contract.id):
@@ -611,7 +455,7 @@ def widgets(dirs: Sequence[Path] = ()) -> list[dict]:
         key=lambda e: (
             CATEGORY_ORDER.get(e["category"], 99),
             group_order.get(e["group"], 9),
-            BUILTIN_CATEGORY.get(e["name"], ("", 999))[1],
+            e["order"],
             e["name"],
         ),
     )

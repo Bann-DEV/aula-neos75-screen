@@ -14,7 +14,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..live import feeds, plugins
+from ..live import contracts, feeds, plugins
 from ..live._provider_util import read_json_file, write_json_atomic
 from ..processes import close_job, end_with_parent
 
@@ -56,6 +56,7 @@ class PluginHost:
         self.grants = {k: v for k, v in saved.items() if isinstance(v, dict)} if isinstance(saved, dict) else {}
 
     def refresh_routes(self):
+        self.engine.providers.sync()
         active = {child.key: child.exports for run in self.runs.values() if run.ready for child in run.children}
         self.engine.registry.refresh(active)
         self.engine.routes_changed()
@@ -68,7 +69,8 @@ class PluginHost:
     def remove(self, uid):
         with plugins.LOCK:
             def revoke(key):
-                self.control(key, "revoke")
+                if key in self.grants or key in self.runs:
+                    self.control(key, "revoke")
                 self.engine.registry.forget(key)
             result = plugins.remove(uid, self.engine, before_remove=revoke)
             self.history.pop(uid, None)
@@ -98,8 +100,16 @@ class PluginHost:
                 or abs(time.time() - grant["at"]) > 120):
             raise ValueError("插件内容已变更或授权已过期，请重新确认")
 
+    def _system_contracts(self, uid):
+        return [contracts.BUILTINS[cap] for cap, owner in self.engine.providers.owners.items() if owner == uid]
+
     def status(self, uid):
         with plugins.LOCK:
+            system = self._system_contracts(uid)
+            if system:
+                enabled = any(not c.configurable or self.engine.capabilities.get(c.topic).enabled for c in system)
+                return {"state": "enabled" if enabled else "stopped", "enabled": enabled,
+                        "authorized": True, "error": None}
             run = self.runs.get(uid)
             error = self.errors.get(uid)
             state = "error" if error else ("running" if run.ready else "starting") if run else "stopped"
@@ -120,9 +130,12 @@ class PluginHost:
                     if dep["provider"]:
                         consumers.setdefault(dep["provider"], set()).add(dep["page"])
             installed = []
-            for pkg in plugins.installed():
+            for pkg in plugins.discover():
                 uid = pkg["id"]
-                installed.append({**pkg, "host": self.status(uid), "dependencies": needs.get(uid, []),
+                host = self.status(uid)
+                if error := self.engine.providers.errors.get(uid):
+                    host.update(state="error", error=error)
+                installed.append({**pkg, "host": host, "dependencies": needs.get(uid, []),
                                   "consumers": sorted(consumers.get(uid, ()))})
             return {"plugins": installed, "contracts": contracts}
 
@@ -131,6 +144,17 @@ class PluginHost:
             if self.closed.is_set():
                 raise ValueError("后台服务正在退出")
             plugins.identifier(uid)
+            system = self._system_contracts(uid)
+            if system:
+                controls = [c for c in system if c.configurable]
+                if not controls or action not in ("start", "stop", "restart"):
+                    raise ValueError("此服务由宿主按需管理")
+                for c in controls:
+                    if action == "restart":
+                        self.engine.update_capability(c.topic, {"enabled": False})
+                    self.engine.update_capability(c.topic, {"enabled": action != "stop"})
+                self._record(uid, action)
+                return self.status(uid)
             if action in ("stop", "revoke"):
                 self._record(uid, action)
                 self._stop(uid)
@@ -148,7 +172,7 @@ class PluginHost:
                 if uid in self.grants:
                     self.control(uid, "revoke")
                 raise
-            services = [s for s in spec["services"] if s.get("runtime")]
+            services = [s for s in spec["services"] if s.get("runtime") == "python"]
             if not services:
                 raise ValueError("没有需要托管的服务")
             if action == "authorize":
@@ -164,13 +188,13 @@ class PluginHost:
             self.diagnostics.pop(uid, None)
             try:
                 self._record(uid, action)
-                self._launch(uid, services, data)
+                self._launch(uid, services, data, Path(spec["folder"]))
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 self._fail(uid, str(exc) if isinstance(exc, ValueError) else "启动失败，请检查运行环境")
             self.refresh_routes()
             return self.status(uid)
 
-    def _launch(self, uid, services, data):
+    def _launch(self, uid, services, data, installed):
         run = self.runs[uid] = Run(tempfile.TemporaryDirectory(prefix="neos75-plugin-"))
         folder = Path(run.files.name)
         # The installed directory may have been edited since approval. Execute only the
@@ -181,7 +205,7 @@ class PluginHost:
                    "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL"}
         env = {k: v for k, v in os.environ.items() if k.upper() in allowed}
         for svc in services:
-            key = feeds.service_id(plugins.root() / uid, svc["id"])
+            key = feeds.service_id(installed, svc["id"])
             proc = subprocess.Popen([sys.executable, "-I", "-B", "-u", str(WORKER)],
                                     cwd=folder, env=env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL, start_new_session=os.name == "posix",

@@ -5,6 +5,11 @@
      so below it a display panel in the skin's cream-on-silver style shows title, artist and time with a
      CJK-capable font (ours). Override the skin with ?skin=<md5>. -->
 <html><head><meta charset="utf-8">
+<meta name="screen:title" content='经典 · Webamp'>
+<meta name="screen:description" content='Webamp 播放器与皮肤'>
+<meta name="screen:credits" content='[{"label":"开源项目","text":"Jordan Eldredge 等《Webamp》（GitHub · MIT）","url":"https://github.com/captbaritone/webamp"}]'>
+<meta name="screen:options" content='[{"key":"skin","type":"text","label":"皮肤（.wsz 路径或 URL）"}]'>
+<meta name="screen:category" content='music'>
 <link rel="stylesheet" href="../vendor/misans/Normal/MiSans.min.css">
 <style>
 html, body { margin: 0; width: 480px; height: 360px; overflow: hidden; }
@@ -24,7 +29,7 @@ body { position: relative; background:
 .track i { display: block; height: 100%; border-radius: 3px; background: #2b2a22; }
 .state { font-size: 11px; letter-spacing: .14em; color: #6b6450; }
 #webamp-host { position: absolute; left: 0; top: 0; }
-</style></head><body data-requires="media.now-playing@1" data-optional="media.artwork@1 audio.spectrum@1">
+</style></head><body data-requires="media.now-playing@1" data-optional="media.artwork@1 audio.spectrum@1" data-order="110" data-collection="classic">
 <div class="panel"><div class="title" id="title"></div><div class="artist" id="artist"></div>
   <div class="row"><span class="state" id="state"></span><span id="pos"></span><span class="track" id="track"><i id="prog"></i></span><span id="dur"></span></div></div>
 <script src="data.js"></script>

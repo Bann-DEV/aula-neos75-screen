@@ -884,3 +884,7 @@ class CalendarProvider(PollingFeedProvider):
             self.hub.publish_provider(
                 "calendar", value, state=state, stale=(state == "stale"), updated_at=updated_at, error=error
             )
+
+
+def apply(ctx):
+    return ctx.create(CalendarProvider)

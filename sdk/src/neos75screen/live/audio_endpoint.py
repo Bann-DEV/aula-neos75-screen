@@ -423,3 +423,7 @@ class AudioEndpointProvider(FeedProvider):
             self._poll_done.set()
             if session is not None:
                 session.close()
+
+
+def apply(ctx):
+    return ctx.create(AudioEndpointProvider)

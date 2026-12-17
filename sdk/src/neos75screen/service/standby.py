@@ -383,8 +383,10 @@ class Standby:
             cfg = self.policy.config
             if browser is None:
                 self.own_browser = browser = render.launch()
+            path = library.widgets().get(f"neos_{self.stage}")
+            if path is None:
+                return self.black.copy()
             self.page = browser.new_page()
-            path = library.ROOT / "design" / "neos" / f"neos_{self.stage}.html"
             query = urlencode({"water": cfg["water"], "ink": cfg["ink"], "clock": int(cfg["clock"])})
             render.open_widget(self.page, library.Widget(path, query).url)
         dt = min(150, (now - self.frame_time) * 1000) if self.frame_time else 0

@@ -162,9 +162,10 @@ def _dir_mtime(folder: Path) -> int | None:
 
 def widgets(dirs: Sequence[Path] = ()) -> dict[str, Path]:
     """name -> HTML file for every widget in the library folders (later folders win on a name clash)."""
-    from . import plugins
-    folders = [*LIBRARY_DIRS, *dirs]
-    roots = [*folders, plugins.root()]
+    from . import distribution, plugins
+    sources = {ROOT / "design" / group for group in ("neos", "widgets")}
+    folders = [folder for folder in LIBRARY_DIRS if folder not in sources] + list(dirs)
+    roots = [*folders, plugins.root(), distribution.bundled_root()]
     key = tuple(os.path.normcase(os.path.abspath(f)) for f in roots)
     stamps = tuple(_dir_mtime(f) for f in roots)
     cached = _WIDGETS_CACHE.get(key)

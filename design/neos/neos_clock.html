@@ -1,7 +1,12 @@
 <!doctype html>
 <!-- Néos clock on the stock "Page 3" (timer) background: the chrome ring and both panels are the official
      artwork; the "Timer Mode" pill is replaced by "Clock", date beside the ring, live time in the lower panel. -->
-<html><head><meta charset="utf-8"><link rel="stylesheet" href="neos.css"></head><body data-optional="keyboard.status@1" data-requires="clock.time@1" data-preview-fields="">
+<html><head><meta charset="utf-8">
+<meta name="screen:title" content='时钟'>
+<meta name="screen:description" content='星期、日期、周数，下方大字时间（原厂 Page 3 计时器底图）'>
+<meta name="screen:credits" content='[{"label":"原版视觉","text":"致谢设计师 MSH"}]'>
+<meta name="screen:category" content='clock'>
+<link rel="stylesheet" href="neos.css"></head><body data-optional="keyboard.status@1" data-requires="clock.time@1" data-preview-fields="" data-order="10">
 <img class="bg" src="../official/jpg/page3_bg.jpg">
 <!-- cover the baked "Timer Mode" pill, then draw ours in the same style -->
 <div class="abs" style="left:322px;top:96px;width:136px;height:36px;background:url(../official/jpg/page3_bg.jpg) -180px -96px"></div>

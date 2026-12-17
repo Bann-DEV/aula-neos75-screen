@@ -1,0 +1,384 @@
+[
+  {
+    "id": "screen-weather",
+    "name": "天气",
+    "services": [
+      {
+        "id": "weather",
+        "name": "天气",
+        "provides": [
+          "weather.forecast@1"
+        ],
+        "runtime": "provider",
+        "entry": "weather_provider.py"
+      }
+    ],
+    "pages": [
+      "neos/neos_weather.html"
+    ]
+  },
+  {
+    "id": "screen-calendar",
+    "name": "日程日历",
+    "services": [
+      {
+        "id": "calendar",
+        "name": "日程日历",
+        "provides": [
+          "calendar.events@1"
+        ],
+        "runtime": "provider",
+        "entry": "calendar_provider.py"
+      }
+    ],
+    "pages": [
+      "neos/neos_calendar.html"
+    ]
+  },
+  {
+    "id": "screen-radio",
+    "name": "网络电台",
+    "services": [
+      {
+        "id": "radio",
+        "name": "网络电台",
+        "provides": [
+          "radio.playback@1"
+        ],
+        "runtime": "provider",
+        "entry": "radio_provider.py"
+      }
+    ],
+    "pages": [
+      "neos/neos_radio.html"
+    ]
+  },
+  {
+    "id": "screen-pip",
+    "name": "画中画投屏",
+    "services": [
+      {
+        "id": "pip",
+        "name": "画中画投屏",
+        "provides": [
+          "screen.pip@1"
+        ],
+        "runtime": "provider",
+        "entry": "pip_provider.py"
+      }
+    ],
+    "pages": [
+      "neos/neos_pip.html"
+    ]
+  },
+  {
+    "id": "screen-typing",
+    "name": "打字统计",
+    "services": [
+      {
+        "id": "typing",
+        "name": "打字统计",
+        "provides": [
+          "typing.stats@1"
+        ],
+        "runtime": "provider",
+        "entry": "typing_provider.py"
+      }
+    ],
+    "pages": [
+      "neos/neos_typing.html"
+    ]
+  },
+  {
+    "id": "screen-lyrics",
+    "name": "同步歌词",
+    "services": [
+      {
+        "id": "lyrics",
+        "name": "同步歌词",
+        "provides": [
+          "media.lyrics@1"
+        ],
+        "runtime": "provider",
+        "entry": "lyrics_provider.py"
+      }
+    ],
+    "pages": [
+      "neos/neos_lyrics.html"
+    ]
+  },
+  {
+    "id": "screen-audio",
+    "name": "音频设备",
+    "services": [
+      {
+        "id": "audio",
+        "name": "音频设备",
+        "provides": [
+          "audio.endpoint@1"
+        ],
+        "runtime": "provider",
+        "entry": "audio_endpoint.py"
+      }
+    ],
+    "pages": [
+      "neos/neos_meeting.html"
+    ]
+  },
+  {
+    "id": "screen-state",
+    "name": "页面状态",
+    "services": [
+      {
+        "id": "state",
+        "name": "页面状态",
+        "provides": [
+          "page.state@1"
+        ],
+        "runtime": "provider",
+        "entry": "state_provider.py"
+      }
+    ]
+  },
+  {
+    "id": "screen-timer",
+    "name": "专注计时",
+    "services": [
+      {
+        "id": "timer",
+        "name": "专注计时",
+        "provides": [
+          "focus.timer@1"
+        ],
+        "runtime": "provider",
+        "entry": "timer_provider.py"
+      }
+    ],
+    "pages": [
+      "neos/neos_pomodoro.html"
+    ]
+  },
+  {
+    "id": "screen-media-history",
+    "name": "播放历史",
+    "services": [
+      {
+        "id": "media_history",
+        "name": "播放历史",
+        "provides": [
+          "media.history@1"
+        ],
+        "runtime": "provider",
+        "entry": "media_history_provider.py"
+      }
+    ],
+    "pages": [
+      "neos/neos_cover.html"
+    ]
+  },
+  {
+    "id": "screen-clock",
+    "name": "本地时间",
+    "services": [
+      {
+        "id": "clock",
+        "name": "本地时间",
+        "provides": [
+          "clock.time@1"
+        ],
+        "runtime": "host"
+      }
+    ],
+    "pages": [
+      "neos/neos_clock.html",
+      "neos/neos_hifi_clock.html",
+      "neos/neos_worldclock.html",
+      "neos/neos_nixie.html",
+      "widgets/hifi_clock.html",
+      "widgets/retro_clock.html"
+    ]
+  },
+  {
+    "id": "screen-keyboard",
+    "name": "键盘状态",
+    "services": [
+      {
+        "id": "keyboard",
+        "name": "键盘状态",
+        "provides": [
+          "keyboard.status@1"
+        ],
+        "runtime": "host"
+      }
+    ]
+  },
+  {
+    "id": "screen-keymap",
+    "name": "按键布局",
+    "services": [
+      {
+        "id": "keymap",
+        "name": "按键布局",
+        "provides": [
+          "keyboard.layout@1"
+        ],
+        "runtime": "host"
+      }
+    ],
+    "pages": [
+      "neos/neos_keymap.html"
+    ]
+  },
+  {
+    "id": "screen-system",
+    "name": "系统监控",
+    "services": [
+      {
+        "id": "system",
+        "name": "系统监控",
+        "provides": [
+          "system.stats@1"
+        ],
+        "runtime": "host"
+      }
+    ],
+    "pages": [
+      "neos/neos_system.html",
+      "neos/neos_hifi_meters.html",
+      "widgets/hifi_system.html"
+    ]
+  },
+  {
+    "id": "screen-traffic",
+    "name": "网络流量",
+    "services": [
+      {
+        "id": "traffic",
+        "name": "网络流量",
+        "provides": [
+          "network.traffic@1"
+        ],
+        "runtime": "host"
+      }
+    ],
+    "pages": [
+      "neos/neos_network.html"
+    ]
+  },
+  {
+    "id": "screen-player",
+    "name": "正在播放",
+    "services": [
+      {
+        "id": "media",
+        "name": "正在播放",
+        "provides": [
+          "media.now-playing@1"
+        ],
+        "runtime": "host"
+      }
+    ],
+    "pages": [
+      "neos/neos_player.html",
+      "neos/neos_hifi_player.html",
+      "neos/neos_cassette.html",
+      "widgets/hifi_player.html",
+      "widgets/retro_player.html"
+    ]
+  },
+  {
+    "id": "screen-artwork",
+    "name": "歌曲封面",
+    "services": [
+      {
+        "id": "artwork",
+        "name": "歌曲封面",
+        "provides": [
+          "media.artwork@1"
+        ],
+        "runtime": "host"
+      }
+    ]
+  },
+  {
+    "id": "screen-spectrum",
+    "name": "音频频谱",
+    "services": [
+      {
+        "id": "spectrum",
+        "name": "音频频谱",
+        "provides": [
+          "audio.spectrum@1"
+        ],
+        "runtime": "host"
+      }
+    ],
+    "pages": [
+      "neos/neos_vu.html"
+    ]
+  },
+  {
+    "id": "screen-agent",
+    "name": "任务与额度",
+    "services": [
+      {
+        "id": "agent",
+        "name": "任务与额度",
+        "provides": [
+          "agent.progress@1"
+        ],
+        "runtime": "host"
+      }
+    ],
+    "pages": [
+      "neos/neos_agent.html"
+    ]
+  },
+  {
+    "id": "screen-status",
+    "name": "在线状态",
+    "services": [
+      {
+        "id": "status",
+        "name": "在线状态",
+        "provides": [
+          "status.presence@1"
+        ],
+        "runtime": "host"
+      }
+    ],
+    "pages": [
+      "neos/neos_onair.html"
+    ]
+  },
+  {
+    "id": "screen-custom-data",
+    "name": "自定义数据",
+    "services": [
+      {
+        "id": "custom",
+        "name": "自定义数据",
+        "provides": [
+          "custom.data@1"
+        ],
+        "runtime": "host"
+      }
+    ]
+  },
+  {
+    "id": "screen-gallery",
+    "name": "照片与视频",
+    "pages": [
+      "neos/neos_photo.html",
+      "neos/neos_media.html"
+    ]
+  },
+  {
+    "id": "screen-savers",
+    "name": "屏保",
+    "pages": [
+      "neos/neos_rain.html",
+      "neos/neos_aquarium.html"
+    ]
+  }
+]

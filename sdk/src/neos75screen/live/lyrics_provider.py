@@ -650,3 +650,7 @@ class LyricsProvider(FeedProvider):
         finally:
             with self._lock:
                 self._threads.discard(threading.current_thread())
+
+
+def apply(ctx):
+    return ctx.create(LyricsProvider)

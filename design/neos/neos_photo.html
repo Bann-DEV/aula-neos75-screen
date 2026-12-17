@@ -6,13 +6,18 @@
        fit=cover|contain        default cover
        pill=0                   no page number pill
      One widget, as many pages as pictures: `neos75 pages neos_photo?src=D:/a.jpg "neos_photo?src=D:/b.png&full=1"`. -->
-<html><head><meta charset="utf-8"><link rel="stylesheet" href="neos.css">
+<html><head><meta charset="utf-8">
+<meta name="screen:title" content='图片'>
+<meta name="screen:description" content='你的图片，像原厂自定义图片页；可选全屏'>
+<meta name="screen:credits" content='[{"label":"原版视觉","text":"致谢设计师 MSH"}]'>
+<meta name="screen:category" content='media'>
+<link rel="stylesheet" href="neos.css">
 <style>
 #stage { position: absolute; overflow: hidden; background: #000; }
 #pic { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
 .empty { position: absolute; display: flex; align-items: center; justify-content: center; box-sizing: border-box;
   border: 1px dashed rgba(255,255,255,.25); border-radius: 8px; color: #8c8c8c; font-size: 13px; text-align: center; }
-</style></head><body data-preview-fields="" data-status="off" data-media-editor="image" data-watch="../official/jpg/page5_bg.jpg">
+</style></head><body data-preview-fields="" data-status="off" data-media-editor="image" data-watch="../official/jpg/page5_bg.jpg" data-order="20">
 <script>
 const P = new URLSearchParams(location.search), full = P.get("full") === "1";
 const fit = P.get("fit") === "contain" ? "contain" : "cover";

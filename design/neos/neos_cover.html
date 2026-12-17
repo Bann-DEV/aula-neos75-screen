@@ -1,6 +1,11 @@
 <!doctype html>
 <!-- A centred, uncropped sleeve or turntable. Keep the artwork clear of text. -->
 <html><head><meta charset="utf-8">
+<meta name="screen:title" content='沉浸封面'>
+<meta name="screen:description" content='选择封面流、大封套或黑胶唱盘，背景随专辑变色。'>
+<meta name="screen:credits" content='[{"label":"灵感来源","text":"封面流样式致谢社区用户 coolmanman"}]'>
+<meta name="screen:options" content='[{"key":"style","type":"select","label":"唱机样式","quick":true,"default":"coverflow","choices":[["coverflow","封面流"],["stage","大封套"],["platter","黑胶唱盘"]]}]'>
+<meta name="screen:category" content='music'>
 <link rel="stylesheet" href="neos.css">
 <style>
 body { background: #101218; }
@@ -79,7 +84,7 @@ time { position: absolute; top: 314px; font-size: 14px; line-height: 20px; color
 .flow #art-frame { z-index: var(--z, 3); }
 .flow #art-out { z-index: var(--z, 2); }
 </style></head><body data-requires="media.now-playing@1" data-optional="media.history@1 media.artwork@1 audio.spectrum@1" class="music" data-status="off" data-fps="30" data-quality="84" data-feeds="media_history" data-live-options
-  data-watch="../widgets/coastlines.jpg">
+  data-watch="../widgets/coastlines.jpg" data-order="40">
 <img id="backdrop" alt="">
 <div class="shade"></div>
 <div id="wings"></div>

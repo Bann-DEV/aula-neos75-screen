@@ -117,9 +117,13 @@ def _is_relative(path: Path, folder: Path) -> bool:
 
 
 def is_builtin_page(path: Path) -> bool:
-    """True only when `path` resolves inside the shipped built-in page folders, never by filename."""
-    root = library.ROOT
-    return _is_relative(path, root / "design" / "neos") or _is_relative(path, root / "design" / "widgets")
+    """Trust follows the verified package, including an independently installed copy."""
+    from . import plugins
+    package = plugins.page_package(path)
+    if package:
+        return package["verified"]
+    # Legacy SDK callers can still pass an original source path directly.
+    return path.parent in (library.ROOT / "design/neos", library.ROOT / "design/widgets") and not path.is_symlink()
 
 
 def service_id(folder: Path, service: str) -> str:

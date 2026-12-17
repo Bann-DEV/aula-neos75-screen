@@ -280,6 +280,8 @@ function serviceEnv() {
     env.NEOS75_RENDER_BRIDGE_TOKEN = renderBridge.token;
   }
   if ((FAKE || SHOTS) && !env.NEOS75_HOME) env.NEOS75_HOME = dataDir();
+  // Portable plugin pages share the same artwork and font URLs in both installation roots.
+  if (!PACKAGED) packagedCustomDir();
   if (PACKAGED) {
     env.NEOS75_ROOT = ROOT;
     if (MAC) env.PYTHONNOUSERSITE = "1";

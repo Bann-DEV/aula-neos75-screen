@@ -390,6 +390,8 @@ class RadioProvider(FeedProvider):
     """Persistent background internet radio state & station catalog provider (`radio`)."""
 
     name = "radio"
+    search_radio_browser = staticmethod(search_radio_browser)
+    probe_stream_url = staticmethod(probe_stream_url)
     title = "网络收音机"
     description = "后台持续播放国内与国际网络电台，切页不断流，支持旋钮调台与自定义 M3U。"
     topic_prefix = "radio"
@@ -846,3 +848,7 @@ class RadioProvider(FeedProvider):
             payload = self._payload_locked()
         if pause_needed:
             self._publish(payload, notify_bus=True)
+
+
+def apply(ctx):
+    return ctx.create(RadioProvider, persistent=True, on_change=ctx.changed)
