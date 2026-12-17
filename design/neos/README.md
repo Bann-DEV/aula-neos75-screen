@@ -81,7 +81,7 @@ has the status bar; `<body data-status="off">` for pages without it), or none of
 | `neos_weather` | whole screen, page pill | 逐时天气（`city` 留空使用应用默认城市，`unit=c\|f`），定时拉取 Open-Meteo 实况与未来 6 小时温度曲线，断网自动回退带时间戳缓存 |
 | `neos_calendar` | whole screen, page pill | 日程与月历（`view=agenda\|month`），优先读取本机系统日历并支持 ICS 订阅链接或本地 `.ics` 文件，显示当月圆点与下一场倒计时 |
 | `neos_meeting` | whole screen, page pill | 会议状态（`view=both\|net\|audio`），同屏显示系统麦克风静音状态、输出音量、设备名与最近 60 秒双向网速波动 |
-| `neos_lyrics` | whole screen, no pill | 随歌双语歌词（`align=center\|left`，`trans=0` 隐藏译文），随播放进度同步滚动，支持本地 LRC、TTML 和联网查词，无词时保留曲目与封面 |
+| `neos_lyrics` | whole screen, no pill | 随歌双语歌词（`align=center\|left`，`trans=0` 隐藏译文），连续播放时逐行上移，跳转进度时直接定位，支持本地 LRC、TTML 和联网查词，无词时保留曲目与封面 |
 | `neos_typing` | whole screen, page pill | 打字节奏（`scale=100\|150\|200`），实时显示 WPM 速度表盘、今日峰值、敲击总数与连续输入时长；默认关闭，需在应用设置中手动开启 |
 | `neos_radio` | whole screen | 网络收音机（`style=tuner\|vfd\|list`），支持国内与国际电台、M3U 导入、旋钮调台与可选的后台播放 |
 | `neos_pip` | whole screen | 视频画中画投屏（`fit=cover\|contain`，`fps=12\|16\|20\|24`），手动开始后，仅前台采集画中画小窗、所选窗口或屏幕 |

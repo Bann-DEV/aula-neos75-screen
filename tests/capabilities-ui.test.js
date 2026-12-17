@@ -478,7 +478,7 @@ test("graduated design/neos pages meet production contract and design/extended p
     "neos_weather.html": { feeds: "weather:{city}", fps: "1", options: ["city", "unit"] },
     "neos_calendar.html": { feeds: "calendar", fps: "2", options: ["view"] },
     "neos_meeting.html": { feeds: "audio traffic", fps: "3", options: ["view"] },
-    "neos_lyrics.html": { feeds: "lyrics", fps: "6", options: ["align", "trans"] },
+    "neos_lyrics.html": { feeds: "lyrics", fps: null, options: ["align", "trans"] },
     "neos_typing.html": { feeds: "typing", fps: "8", options: ["scale"] },
     "neos_onair.html": { feeds: "status", fps: "4", options: ["mode", "sub"] },
   };
@@ -493,7 +493,11 @@ test("graduated design/neos pages meet production contract and design/extended p
     assert.match(html, /<meta\s+name="neos75:description"\s+content="[^"]+">/, `${name} needs description meta`);
     assert.match(html, new RegExp(`data-feeds="${spec.feeds.replace(/[{}]/g, "\\$&")}"`), `${name} data-feeds mismatch`);
     assert.match(html, /data-live-options/, `${name} needs data-live-options`);
-    assert.match(html, new RegExp(`data-max-fps="${spec.fps}"`), `${name} data-max-fps mismatch`);
+    if (spec.fps === null) {
+      assert.doesNotMatch(html, /data-(?:max-)?fps\b/, `${name} should use adaptive pacing`);
+    } else {
+      assert.match(html, new RegExp(`data-max-fps="${spec.fps}"`), `${name} data-max-fps mismatch`);
+    }
     assert.match(html, /widgetFeed\(/, `${name} must read feeds via widgetFeed()`);
 
     const optMatch = html.match(/<meta\s+name="neos75:options"\s+content='([\s\S]*?)'>/);
