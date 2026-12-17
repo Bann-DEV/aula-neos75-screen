@@ -282,6 +282,7 @@ class TimerProvider(FeedProvider):
             "state": self._timer_state,
             "stage_index": idx,
             "phase": stage.phase,
+            "focusing": self._timer_state == "running" and stage.phase == "work",
             "phase_label": stage.label,
             "round": (idx // 2) + 1,
             "rounds": int(self._config["rounds"]),

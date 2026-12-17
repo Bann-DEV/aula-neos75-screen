@@ -1,11 +1,12 @@
 // Local preview never changes the device, its current slot, or the saved policy.
 "use strict";
 const standbyPanel = (() => {
-  let draft, original, preview = "", timer;
+  let draft, preview = "", timer;
   const panel = () => $("#standby-panel");
   const form = () => $("#standby-form");
   const field = key => form().elements.namedItem(key);
-  const visible = () => !panel().classList.contains("hidden");
+  const visible = () => !$("#rules-panel").classList.contains("hidden") && panel().open;
+  const entry = () => draft.scene.startsWith("page:") ? draft.scene.slice(5) : field("scene").selectedOptions[0]?.dataset.page;
   const animated = () => ["rain", "aquarium"].includes(draft.scene);
   const drawing = (canvas, scene) => createScreenScene(canvas, scene, scene === "rain" ? draft.ink : draft.water, draft.clock);
 
@@ -25,7 +26,7 @@ const standbyPanel = (() => {
     if (!kind) return;
     if (kind === "off") return;
     if (!animated()) {
-      img.src = previewUrl("neos_" + draft.scene, "Page 7");
+      img.src = previewUrl(entry(), "Page 7");
       img.classList.remove("hidden");
       return;
     }
@@ -44,17 +45,17 @@ const standbyPanel = (() => {
 
   function updateStatus() {
     const s = S.status;
-    $("#standby-open").classList.toggle("enabled", !!s?.settings?.standby?.enabled);
+    $("#rules-open").classList.toggle("enabled", !!s?.settings?.automation?.enabled);
     if (!visible()) return;
     const runner = s?.runner;
     const errors = runner?.standby?.errors || [];
-    const notices = {session:"等待桌面会话连接", display:"无法获取显示器状态，可改用电脑锁定或无操作时间。",
+    const notices = {missing:"页面已移除，请重新选择。", session:"等待桌面会话连接", display:"无法获取显示器状态，可改用电脑锁定或无操作时间。",
       brightness:"调光失败，请检查屏幕连接。", render:"屏保加载失败，正在重试。"};
     const supported = s?.device?.capabilities?.live_backlight;
     $("#standby-state").textContent = errors.length ? notices[errors[0]] :
       supported === false && draft.mode !== "saver" ? "当前固件不支持调光，息屏时将显示黑色画面。" :
       runner?.visible === false ? "回到实时页面后生效。" : "";
-    const added = S.pages.some(p => splitEntry(p.entry).name === "neos_" + draft.scene);
+    const added = S.pages.some(p => p.entry === entry() || (!draft.scene.startsWith("page:") && p.name === entry()));
     const full = S.pages.length >= 8;
     $("#standby-pin").disabled = added || full;
     $("#standby-pin").textContent = added ? "已加入循环" : full ? "循环已满" : "加入旋钮循环";
@@ -62,6 +63,9 @@ const standbyPanel = (() => {
 
   function draw() {
     const idle = draft.trigger === "idle";
+    const trigger = {idle:"空闲", display:"显示器熄灭", lock:"电脑锁定", either:"锁定或熄屏"}[draft.trigger];
+    const action = {saver:"显示屏保", off:"息屏", both:"先屏保再息屏"}[draft.mode];
+    $("#standby-brief").textContent = draft.enabled ? trigger + " · " + action : "未启用";
     const saver = draft.mode !== "off", off = draft.mode !== "saver";
     if (idle && saver && off && draft.off_minutes <= draft.minutes) {
       draft.off_minutes = Math.min(60, draft.minutes + 5);
@@ -83,7 +87,8 @@ const standbyPanel = (() => {
     show("water", draft.scene === "aquarium");
     show("ink", draft.scene === "rain");
     $("#standby-art").classList.toggle("hidden", !saver);
-    $("#standby-pin").classList.toggle("hidden", !saver || !animated());
+    $(".standby-gallery").classList.toggle("hidden", !animated());
+    $("#standby-pin").classList.toggle("hidden", !saver);
     $("#standby-preview").classList.toggle("hidden", !saver);
     $("#standby-dark").classList.toggle("hidden", !off);
     const hints = {
@@ -93,7 +98,7 @@ const standbyPanel = (() => {
       idle: saver && off ? "从最后一次操作起算，屏保播放 " + (draft.off_minutes - draft.minutes) + " 分钟后息屏。" :
         "按键、移动鼠标或转动旋钮即可恢复。"
     };
-    $("#standby-hint").textContent = hints[draft.trigger] + (saver && !animated() ? "锁定期间隐藏时钟页，改为息屏。" : "");
+    $("#standby-hint").textContent = hints[draft.trigger] + (saver && !animated() ? "锁定期间隐藏此页，改为息屏。" : "");
     if (saver) for (const tile of $$(".standby-gallery button")) {
       tile.setAttribute("aria-pressed", String(tile.dataset.scene === draft.scene));
       drawing(tile.querySelector("canvas"), tile.dataset.scene);
@@ -103,28 +108,33 @@ const standbyPanel = (() => {
   }
 
   function open(show) {
-    if (show === visible()) return;
+    const rulesPanel = $("#rules-panel");
+    if (show === !rulesPanel.classList.contains("hidden")) return;
     if (show) {
       const current = S.status?.settings?.standby;
-      if (!current) { toast("请先连接支持屏保的屏幕服务", true); return; }
-      // Keep local edits when switching tabs. Re-read the service after a save or leaving this view.
-      if (!draft || Object.keys(draft).every(key => draft[key] === original[key])) {
-        original = {...current};
-        draft = {...current};
-      }
+      if (!current) { toast("请先连接屏幕服务", true); return; }
+      draft ||= {...current};
+      const picker = field("scene");
+      for (const group of picker.querySelectorAll("optgroup")) group.remove();
+      addPageChoices(picker, "page:", draft.scene);
     }
     sample("");
     $("#screen-add-menu").hidePopover();
-    panel().classList.toggle("hidden", !show);
-    panel().closest(".view").classList.toggle("configuring-standby", show);
+    const view = panel().closest(".view");
+    view.classList.toggle("configuring-standby", show);
+    rulesPanel.classList.toggle("hidden", !show);
     $("#screen-add").hidden = show;
     $("#standby-save").hidden = !show;
+    if (show) {
+      draw();
+      void screenRules.open(draft);
+    }
     for (const tab of $$(".screen-tabs [role=tab]")) {
-      const active = (tab.id === "standby-open") === show;
+      const active = (tab.id === "rules-open") === show;
       tab.setAttribute("aria-selected", String(active));
       tab.tabIndex = active ? 0 : -1;
+      if (active && document.activeElement?.closest(".screen-tabs")) tab.focus({preventScroll:true});
     }
-    if (show) draw();
     $("#views").scrollTop = 0;
   }
 
@@ -132,13 +142,22 @@ const standbyPanel = (() => {
     for (const key of ["minutes","off_minutes","duration"]) {
       for (let n = 1; n <= 60; n++) field(key).add(new Option(n + " 分钟", String(n)));
     }
-    $("#standby-open").onclick = () => open(true);
+    panel().ontoggle = () => {
+      panel().closest(".view").classList.toggle("previewing-saver", panel().open);
+      if (panel().open && draft) draw();
+      else sample("");
+    };
     $("#cycle-tab").onclick = () => open(false);
+    $("#rules-open").onclick = () => open(true);
     $(".screen-tabs").onkeydown = e => {
       if (!["ArrowLeft","ArrowRight","Home","End"].includes(e.key)) return;
       e.preventDefault();
-      open(e.key === "End" || (e.key !== "Home" && !visible()));
-      $(".screen-tabs [aria-selected=true]").focus();
+      const tabs = $$(".screen-tabs [role=tab]");
+      const index = tabs.findIndex(t => t.getAttribute("aria-selected") === "true");
+      const next = e.key === "End" ? tabs.length - 1 : e.key === "Home" ? 0 :
+        (index + (e.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+      tabs[next].click();
+      tabs[next].focus();
     };
     $("#standby-stop").onclick = () => {
       const last = preview;
@@ -157,27 +176,15 @@ const standbyPanel = (() => {
       const input = e.target;
       draft[input.name] = input.type === "checkbox" ? input.checked :
         ["minutes","off_minutes","duration"].includes(input.name) ? +input.value : input.value;
+      if (input.name === "enabled" && draft.enabled) screenRules.enable();
       if (draft.mode === "both" && draft.minutes >= 60) draft.minutes = 59;
       draw();
     };
-    form().onsubmit = async e => {
-      e.preventDefault();
-      $("#standby-save").disabled = true;
-      try {
-        const settings = await act(() => api("PUT", "/api/settings", {standby:{...draft}}), "已保存屏保与息屏设置");
-        if (settings) {
-          S.status.settings = settings;
-          original = {...settings.standby};
-          sample("");
-          updateStatus();
-        }
-      } finally { $("#standby-save").disabled = false; }
-    };
     $("#standby-pin").onclick = async () => {
       const options = draft.scene === "aquarium" ? {water:draft.water,clock:draft.clock ? "1" : "0"} : {ink:draft.ink};
-      const entry = joinEntry("neos_" + draft.scene, options);
+      const target = animated() ? joinEntry(entry(), options) : entry();
       $("#standby-pin").disabled = true;
-      await setPagesFrom(api("POST","/api/pages/add",{entry}), "已加入旋钮循环");
+      await setPagesFrom(api("POST","/api/pages/add",{entry:target}), "已加入旋钮循环");
       updateStatus();
     };
     document.addEventListener("visibilitychange", () => {
@@ -185,5 +192,5 @@ const standbyPanel = (() => {
       else if (preview) sample(preview);
     });
   }
-  return {wire,updateStatus,close:() => { if (visible()) open(false); draft = original = undefined; }};
+  return {wire,updateStatus,close:() => { open(false); screenRules.close(); draft = undefined; panel().open = false; }};
 })();

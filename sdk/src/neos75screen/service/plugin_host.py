@@ -137,7 +137,8 @@ class PluginHost:
                     host.update(state="error", error=error)
                 installed.append({**pkg, "host": host, "dependencies": needs.get(uid, []),
                                   "consumers": sorted(consumers.get(uid, ()))})
-            return {"plugins": installed, "contracts": contracts}
+            from .automation import INPUTS
+            return {"plugins": installed, "contracts": contracts, "inputs": INPUTS}
 
     def control(self, uid, action, ticket=None):
         with plugins.LOCK:

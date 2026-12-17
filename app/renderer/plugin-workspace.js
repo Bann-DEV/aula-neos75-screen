@@ -90,8 +90,9 @@ function createPluginWorkspace({ showPlugin, showSource, showLinks, installExamp
     for (const [label, items] of entryGroups()) {
       const matches = items.filter(item => [item.name, item.id, ...item.keywords]
         .some(text => text.toLowerCase().includes(query)));
-      const example = label === "自行安装" && !query && S.info?.examplePlugin && !data.plugins.some(p => p.id === "storage");
-      if (!matches.length && !example) continue;
+      const examples = label === "自行安装" ? (S.info?.examplePlugins || []).filter(example =>
+        !data.plugins.some(p => p.id === example.id) && example.name.toLowerCase().includes(query)) : [];
+      if (!matches.length && !examples.length) continue;
       const title = el("h3", "", label);
       if (matches.length) title.append(el("span", "", matches.length));
       content.append(title);
@@ -113,10 +114,10 @@ function createPluginWorkspace({ showPlugin, showSource, showLinks, installExamp
         list.push(item);
         content.append(node);
       }
-      if (example) {
-        const add = el("button", "plugin-entry plugin-example", "安装磁盘空间示例");
+      for (const example of examples) {
+        const add = el("button", "plugin-entry plugin-example", "安装" + example.name + "示例");
         add.prepend(icon("M12 5v14M5 12h14"));
-        add.onclick = () => act(installExample);
+        add.onclick = () => act(() => installExample(example.folder));
         content.append(add);
       }
     }

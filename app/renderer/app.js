@@ -477,7 +477,9 @@ function renderStatus() {
 
   const running = r.state === "running";
   const page = running && r.visible !== false && S.pages[r.page_index];
-  const temporary = {aquarium:"赛博鱼缸 · 屏保", rain:"字符雨 · 屏保", clock:"时钟 · 屏保",
+  const target = r.standby?.page;
+  const temporary = target ? (widget(target)?.title || target) + (r.standby.state === "focus" ? " · 联动" : " · 屏保") :
+    {aquarium:"赛博鱼缸 · 屏保", rain:"字符雨 · 屏保", clock:"时钟 · 屏保",
     hifi_clock:"Hi-Fi 时钟 · 屏保", off:"已自动息屏", mask:"已锁定", manual:"已手动息屏"}[r.standby?.state];
   $("#mirror-title").textContent = page ? temporary || page.title : running && r.visible === false ? "原厂页面" : "实时预览";
   standbyPanel.updateStatus();

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from ..live import library
-from . import standby
+from . import automation, standby
 
 
 def data_dir() -> Path:
@@ -84,6 +84,7 @@ class Settings:
     extra_dirs: list[str] = field(default_factory=list)   # more widget folders (shown in the library)
     feed_grants: dict[str, list[str]] = field(default_factory=dict)  # explicit feed permissions for custom pages
     capabilities: dict[str, dict[str, Any]] = field(default_factory=dict)  # per-capability provider configs
+    automation: dict[str, Any] = field(default_factory=lambda: automation.validate({}))
     standby: dict[str, Any] = field(default_factory=lambda: dict(standby.DEFAULTS))
 
     @classmethod
@@ -112,6 +113,8 @@ class Settings:
             elif isinstance(current, list):
                 if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
                     raise ValueError(f"{key} must be a list of strings")
+            elif key == "automation":
+                value = automation.validate(value, current)
             elif key == "standby":
                 value = standby.validate(value, current)
             elif key == "capabilities":
@@ -128,6 +131,10 @@ class Settings:
                     raise ValueError(f"{key} must map strings to lists of strings")
                 value = {k: list(v) for k, v in value.items()}
             setattr(self, key, value)
+        # Existing settings and older clients only had the screen saver switch.
+        if "automation" not in changes and "standby" in changes and "enabled" in changes["standby"]:
+            if self.standby["enabled"] or not self.automation["rules"]:
+                self.automation = {**self.automation, "enabled": self.standby["enabled"]}
         if not 0.05 <= self.interval <= 60:
             raise ValueError("interval must be 0.05..60 seconds")
         if not 30 <= self.quality <= 95:

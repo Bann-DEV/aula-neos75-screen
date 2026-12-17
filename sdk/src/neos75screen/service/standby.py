@@ -9,7 +9,8 @@ from urllib.parse import urlencode
 
 from PIL import Image
 
-from ..live import library, render
+from ..live import feeds, library, render
+from . import automation
 from .display_events import watch_displays
 
 
@@ -21,7 +22,6 @@ DEFAULTS = {
 CHOICES = {
     "trigger": ("lock", "display", "either", "idle"),
     "mode": ("off", "saver", "both"),
-    "scene": ("aquarium", "rain", "clock", "hifi_clock"),
     "water": ("coral", "blue", "jade", "amber"),
     "ink": ("green", "ice", "amber"),
 }
@@ -37,6 +37,10 @@ def validate(values, current=None) -> dict:
                 or (key in CHOICES and value not in CHOICES[key])
                 or (type(value) is int and not 1 <= value <= 60)):
             raise ValueError(f"屏保与息屏选项无效：{key}")
+    if config["scene"] not in (*ANIMATIONS, "clock", "hifi_clock"):
+        if not config["scene"].startswith("page:"):
+            raise ValueError("请选择屏保页面")
+        automation.check_entry(config["scene"][5:])
     if config["mode"] == "both" and config["trigger"] == "idle" and config["off_minutes"] <= config["minutes"]:
         raise ValueError("息屏时间应晚于屏保开始时间")
     return config
@@ -168,6 +172,7 @@ class Standby:
         self.policy = Policy(dict(DEFAULTS), time.monotonic())
         self.inputs = None
         self.source_key = None
+        self.watched = set()
         self.errors = set()
         self.ready = False
         self.stage = None
@@ -180,6 +185,34 @@ class Standby:
         self.black = None
         self.light_retry = 0
         self.status = {"state": "disabled"}
+        self.rules = automation.Rules(engine)
+        self.temporary = None
+        self.banner = self.presence = None
+        self._lookup = None
+        self._binding = None
+        self._notice = None
+        self._sequence = 0
+        self._settings_ref = None
+        self._subscriptions_changed = False
+
+    def notify(self, source, text):
+        with self.lock:
+            if (not self.ready or self.protected or self.runner._hidden or
+                    not any(s and s.topic == "desktop.notification@1" and r["value"] in ("*", source)
+                            for r, s, _ in self.rules.bindings)):
+                return False
+            self._sequence += 1
+            self._notice = {"id": self._sequence, "source": source, "text": text}
+            self.rules.next_sample = 0
+            self.runner._wake.set()
+            return True
+
+    def invalidate(self):
+        self._binding = self._lookup = None
+
+    def subscriptions_changed(self):
+        changed, self._subscriptions_changed = self._subscriptions_changed, False
+        return changed
 
     def signal(self, source, **changes):
         with self.lock:
@@ -197,7 +230,8 @@ class Standby:
             p.update(now, **changes)
             if not p.locked:
                 self.scrubbed = None
-            if p.locked != was_locked or p.stage(now) != self.stage or self.dirty or was_ready != self.ready:
+            self.rules.next_sample = 0
+            if self.watched or p.locked != was_locked or p.stage(now) != self.stage or self.dirty or was_ready != self.ready:
                 self.runner._wake.set()
 
     def unavailable(self, source, kind, exc):
@@ -218,8 +252,10 @@ class Standby:
         with self.lock:
             if manual:
                 self.saved = None
-            self.policy.activity(time.monotonic())
-            if self.stage:
+            now = time.monotonic()
+            self.policy.activity(now)
+            self.rules.activity(now)
+            if self.stage or self.presence:
                 self.runner._wake.set()
 
     def left_slot(self):
@@ -227,8 +263,13 @@ class Standby:
             self.saved = None  # the firmware restored stock brightness
             self.scrubbed = None
 
-    def _configure(self, cfg, now):
-        key = (cfg["enabled"], cfg["trigger"], render.generation())
+    def _configure(self, cfg, now, automate):
+        options = self.engine.settings.automation
+        if options is not self._settings_ref:
+            self._settings_ref = options
+            self.watched = {r["field"] for r in options["rules"] if automate and r["enabled"]
+                            and r["source"] == "builtin" and r["contract"] == "desktop.session@1"}
+        key = (cfg["enabled"], cfg["trigger"], render.generation(), automate, self.watched)
         if self.source_key != key:
             if self.inputs:
                 self.inputs.stopped.set()
@@ -238,10 +279,12 @@ class Standby:
             self.ready = False
             self.policy = Policy(cfg, now)
             self.scrubbed = None
-            if cfg["enabled"]:
+            if cfg["enabled"] or automate:
                 info = render.bridge_info()
                 if info:
-                    self.inputs = Inputs(self, info, cfg["trigger"])
+                    self.inputs = Inputs(self, info, cfg["trigger"] if cfg["enabled"] else None)
+                    self.inputs.idle |= "idle" in self.watched
+                    self.inputs.display |= "display_off" in self.watched
                     self.inputs.start()
                 else:
                     self.errors.add("session")
@@ -297,7 +340,7 @@ class Standby:
         tag = frame.info.get("neos_standby")
         if tag != (self.epoch if self.stage else None):
             return False
-        if self.protected and self.stage not in (*ANIMATIONS, "off", "mask", "manual"):
+        if self.protected and (self.temporary or self.stage not in (*ANIMATIONS, "off", "mask", "manual")):
             return False
         return True
 
@@ -307,31 +350,103 @@ class Standby:
 
     def _publish(self):
         status = {"state": self.stage or ("active" if self.policy.config["enabled"] else "disabled"),
-                  "locked": self.policy.locked, "errors": sorted(self.errors)}
+                  "locked": self.policy.locked, "errors": sorted(self.errors),
+                  "page": self.temporary.stem if self.temporary else None, "banner": bool(self.banner),
+                  "presence": self.presence}
         if self.status != status:
             self.status = status
             self.engine.bus.publish("standby", status)
 
-    def prepare(self, hidden, playing):
+    def _page(self, entry, now):
+        if not self._lookup or self._lookup[0] != entry or now >= self._lookup[1]:
+            self._lookup = (entry, now + 1, automation.resolve_page(entry, self.engine.settings.dirs))
+        return self._lookup[2]
+
+    def _decide(self, cfg, hidden, now, frames):
+        options = self.engine.settings.automation
+        available = not hidden and self.ready
+        key = (id(options), available, self.protected, id(self.engine.registry.snapshot))
+        if key != self._binding or self.dirty:
+            self._binding = key
+            previous = self.rules.topics
+            self.rules.configure(options, available and options["enabled"], self.protected)
+            self._subscriptions_changed |= self.rules.topics != previous
+        p = self.policy
+        frames["desktop.session@1"] = {"locked": p.locked, "display_off": p.display_off,
+                                        "idle": min(p.seconds, now - p.last_input)}
+        frames["desktop.notification@1"] = {"event": self._notice}
+        effects = self.rules.sample(now, frames)
+        self._notice = None
+        stage = self.policy.stage(now)
+        if (cfg["enabled"] or options["enabled"]) and not self.ready:
+            stage = "mask" if self.inputs else None
+        if self.protected and stage is None:
+            stage = "mask"
+        if (cfg["enabled"] or options["enabled"]) and self.saved is None and (self.engine.backlight or {}).get("percent") == 0:
+            stage = "manual"
+        if hidden:
+            self.saved = None
+            self.policy.last_input = now
+            self.policy.idle_off = False
+            return None, None, None, None
+        display = effects.get("display")
+        if self.protected and display and display[0] == "off" and stage != "manual":
+            stage = "off"
+        if not available or self.protected or stage == "manual":
+            return stage, None, None, None
+        if cfg["trigger"] == "idle" and (display or "hold" in effects):
+            # Suppressing the idle preset must not mutate the very signal a rule is watching.
+            stage = None
+        page = None
+        if stage and stage not in ("off", "mask"):
+            if stage.startswith("page:"):
+                page = self._page(stage[5:], now)
+                stage = "saver" if page else "off"
+                if not page:
+                    self.errors.add("missing")
+            else:
+                query = urlencode({"water": cfg["water"], "ink": cfg["ink"], "clock": int(cfg["clock"])})
+                page = self._page(f"neos_{stage}?{query}", now)
+                if not page:
+                    stage = "off"
+        elif not stage and display:
+            effect, target = display
+            if effect == "off":
+                stage = "off"
+            else:
+                page = self._page(target, now)
+                if page:
+                    stage = "focus" if effect == "page" else "saver"
+                else:
+                    self.errors.add("missing")
+        banner = effects.get("banner") if stage in (None, "focus") else None
+        return stage, page, banner, effects.get("status")
+
+    def compose(self, frame):
+        if self.banner:
+            frame = automation.banner(frame, self.banner)
+        elif self.temporary:
+            frame = frame.copy()
+        if self.temporary:
+            frame.info["neos_standby"] = self.epoch
+        return frame
+
+    def prepare(self, hidden, frames):
         """Called before the HTML and native media branches; the sender thread remains alive."""
         now = time.monotonic()
         cfg = self.engine.settings.standby
-        if not cfg["enabled"] and self.source_key is None:
-            return False
+        automate = self.engine.settings.automation["enabled"]
+        if not automate:
+            if self.source_key is None:
+                return False
+            cfg = {**cfg, "enabled": False}
         with self.lock:
-            self._configure(cfg, now)
-            self.policy.update(now, playing=playing)
-            next_stage = self.policy.stage(now)
-            if cfg["enabled"] and not self.ready:
-                next_stage = "mask" if self.inputs else None
-            if cfg["enabled"] and self.saved is None and (self.engine.backlight or {}).get("percent") == 0:
-                next_stage = "manual"
-            if hidden:
-                next_stage = None
-                self.saved = None
-                self.policy.last_input = now
-                self.policy.idle_off = False
-            changed = self.dirty or next_stage != self.stage
+            self._configure(cfg, now, automate)
+            self.policy.update(now, playing=bool(frames["media"].get("playing")))
+            self.errors.discard("missing")
+            next_stage, page, banner, presence = self._decide(cfg, hidden, now, frames)
+            changed = self.dirty or next_stage != self.stage or page != self.temporary
+            self.temporary, self.banner, self.presence = page, banner, presence
             if changed:
                 self.dirty = False
                 self.light_retry = 0
@@ -355,7 +470,7 @@ class Standby:
             self._publish()
         if changed:
             self._close_page()
-        return next_stage is not None
+        return next_stage is not None and page is None
 
     def _protect_cache(self):
         r = self.runner
@@ -384,7 +499,7 @@ class Standby:
             if browser is None:
                 self.own_browser = browser = render.launch()
             path = library.widgets().get(f"neos_{self.stage}")
-            if path is None:
+            if path is None or not feeds.is_builtin_page(path):
                 return self.black.copy()
             self.page = browser.new_page()
             query = urlencode({"water": cfg["water"], "ink": cfg["ink"], "clock": int(cfg["clock"])})
@@ -430,6 +545,7 @@ class Standby:
         r._wake.wait(max(0, interval - (time.monotonic() - now)))
 
     def close(self):
+        self.engine.companions.watch(set())
         if self.inputs:
             self.inputs.stopped.set()
             self.inputs = None

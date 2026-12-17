@@ -580,6 +580,54 @@ def test_standby_preserves_real_slot_cache_and_brightness(service, monkeypatch):
 
 
 @browser
+def test_non_cycle_page_and_automation_share_rendering(service, home, monkeypatch):
+    from neos75screen.service import standby
+
+    svc, api = service
+    engine = svc.engine
+    api.put("/api/pages", {"pages": ["neos_clock", "neos_system"]})
+    api.post("/api/runner/start")
+    wait_for(lambda: engine._runner and engine._runner.frames, timeout=60)
+    r = engine._runner
+    controller = r.standby
+    monkeypatch.setattr(standby.render, "bridge_info", lambda: {"test": True})
+    monkeypatch.setattr(standby.Inputs, "start", lambda self: self.owner.signal(self, locked=False))
+    original = (home / "pages.json").read_bytes()
+    rule = dict(contract="agent.progress@1", field="state", value="waiting", enter=0, exit=0)
+    api.put("/api/settings", {
+        "standby": {"enabled": True, "trigger": "idle", "mode": "saver", "scene": "page:neos_calendar"},
+        "automation": {"enabled": True, "rules": [
+            {**rule, "target": "neos_hifi_clock"},
+            {**rule, "effect": "banner", "target": "请确认"},
+            {**rule, "effect": "status", "target": "meeting"},
+        ]},
+    })
+    source = wait_for(lambda: controller.ready and controller.inputs)
+    with controller.lock:
+        controller.policy.last_input -= 301
+    controller.signal(source, locked=False, seconds=301)
+    wait_for(lambda: controller.stage == "saver" and r.last_frame is not None, timeout=10)
+    assert r.temporary.stem == "neos_calendar" and "calendar" in r._authorized_source_keys()
+    assert r._visit is None
+    controller.signal(source, locked=True)
+    wait_for(lambda: controller.stage == "mask" and r.last_frame is not None, timeout=10)
+    assert not r.last_frame.getbbox() and not r.temporary
+    controller.signal(source, locked=False, seconds=0)
+    engine.feeds.push_external("agent", {"source": "demo", "state": "waiting", "title": "Test"})
+    wait_for(lambda: controller.stage == "focus" and r.last_frame is not None, timeout=10)
+    assert r.temporary.stem == "neos_hifi_clock" and controller.banner == "请确认"
+    assert controller.presence == "meeting" and engine.feeds.get("status")["state"] == "empty"
+    assert r.index == 0 and not r._visit and svc.engine._fake_device.pages == 2
+    api.post("/api/knob", {"direction": 1})
+    wait_for(lambda: controller.stage is None and r.index == 1 and r.last_frame is not None, timeout=10)
+    assert not r.temporary and not controller.presence and controller.banner
+    api.put("/api/settings", {"automation": {"enabled": False}})
+    wait_for(lambda: not controller.banner and not controller.rules.topics)
+    assert (home / "pages.json").read_bytes() == original
+    api.post("/api/runner/stop")
+
+
+@browser
 def test_runner_on_the_fake_screen(service) -> None:  # noqa: ANN001
     """Start the real runner (headless Chrome) on the fake screen: frames, keyboard, knob, mirror, stop."""
     svc, api = service
@@ -2542,3 +2590,40 @@ def test_catalog_custom_credits_parsing_and_url_sanitization(tmp_path: Path) -> 
         {"label": "bad3", "text": "File URL"},
         {"label": "bad4", "text": "Cred URL"},
     ]
+
+
+@browser
+def test_session_and_notifications_use_same_rules_and_respect_lock(service, monkeypatch):
+    from neos75screen.service import standby
+
+    svc, api = service
+    api.put("/api/pages", {"pages": ["neos_clock"]})
+    api.post("/api/runner/start")
+    wait_for(lambda: svc.engine._runner and svc.engine._runner.frames, timeout=60)
+    r = svc.engine._runner
+    controller = r.standby
+    monkeypatch.setattr(standby.render, "bridge_info", lambda: {"test": True})
+    monkeypatch.setattr(standby.Inputs, "start", lambda self: self.owner.signal(self, locked=False))
+    cfg = {"enabled": True, "rules": [
+        dict(contract="desktop.notification@1", field="event", op="event", value="tests", effect="banner",
+             target="{text}", duration=1),
+        dict(contract="desktop.session@1", field="display_off", value="true", effect="saver",
+             target="neos_hifi_clock", enter=0, exit=0),
+        dict(contract="desktop.session@1", field="locked", value="true", effect="off", enter=0, exit=0),
+    ]}
+    api.put("/api/settings", {"automation": cfg})
+    source = wait_for(lambda: controller.ready and controller.rules.bindings and controller.inputs)
+    assert source.display
+    assert not api.post("/api/notify", {"text": "ignored"})["accepted"]
+    assert api.post("/api/notify", {"source": "tests", "text": "完成"})["accepted"]
+    wait_for(lambda: controller.banner == "完成" and r._banner)
+    wait_for(lambda: not controller.banner and not r._banner)
+    controller.signal(source, display_off=True)
+    wait_for(lambda: r.temporary and r.temporary.stem == "neos_hifi_clock")
+    controller.signal(source, locked=True)
+    wait_for(lambda: controller.stage == "off" and not r.temporary)
+    assert not api.post("/api/notify", {"source": "tests", "text": "private"})["accepted"]
+    controller.signal(source, locked=False, display_off=False)
+    wait_for(lambda: controller.stage is None and r.last_frame is not None)
+    assert not controller.banner and not controller.errors
+    api.post("/api/runner/stop")

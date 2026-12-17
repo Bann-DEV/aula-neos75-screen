@@ -330,7 +330,7 @@ interface AppInfo {
   skillFile: string;
   apiDoc: string;
   customDir: string;
-  examplePlugin?: string;
+  examplePlugins?: {id: string; name: string; folder: string}[];
   autostartSupported: boolean;
   shots: boolean;
   justUpdated?: boolean;

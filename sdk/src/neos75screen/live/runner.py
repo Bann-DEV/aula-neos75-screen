@@ -359,6 +359,8 @@ class WidgetRunner:
             raise ValueError("give either a screen or an out_dir")
         self.external_media = external_media
         self.standby = None  # optional service-owned temporary display, outside the knob cycle
+        self.temporary = None
+        self._banner = None
         self.feeds = feeds
         self.feed_policy = feed_policy or feeds_mod.FeedPolicy()
         self.on_subscriptions_changed = on_subscriptions_changed
@@ -594,7 +596,7 @@ class WidgetRunner:
             pages, index = self.pages, self.index
             if (self._hidden or self._target is not None or self._step or self._force.is_set()
                     or self._foreground not in self._input_pages or not 0 <= index < len(pages)
-                    or self._foreground != pages[index] or not self._still_on(index)):
+                    or self._foreground != (self.temporary or pages[index]) or not self._still_on(index)):
                 return False
             self._inputs.append({"knob": knob, "gesture": gesture})
             if self._wake_for_input:
@@ -651,7 +653,7 @@ class WidgetRunner:
 
     def wake_for_feed(self, topic: str) -> None:
         """Wake the render loop when a subscribed feed topic changes or expires."""
-        foreground = self.pages[self.index] if not self._hidden and self.index < len(self.pages) else None
+        foreground = (self.temporary or self.pages[self.index]) if not self._hidden and self.index < len(self.pages) else None
         for widget, subs in list(self._feed_subs.items()):
             policy = self._preview_policy.get(widget, _DEFAULT_PREVIEW)
             if any(auth and src == topic and (widget == foreground or policy.watches(alias, src))
@@ -680,9 +682,26 @@ class WidgetRunner:
         else:
             self._feed_subs.pop(widget, None)
 
+    def _render_pages(self):
+        if self.temporary and self.temporary not in self.pages:
+            return [*self.pages, self.temporary]
+        return self.pages
+
+    def _compose(self, frame, changed):
+        banner = self.standby.banner if self.standby else None
+        if self._banner != banner:
+            changed = True
+            self._banner = banner
+            self._visit = None
+        if self.standby and (changed or self._sender.shown is None or self.temporary or banner):
+            frame = self.standby.compose(frame)
+        return frame, changed
+
     def _authorized_source_keys(self) -> set[str]:
         keys: set[str] = set()
-        for widget in self.pages:
+        if self.standby:
+            keys.update(self.standby.rules.topics)
+        for widget in self._render_pages():
             subs = self._feed_subs.get(widget)
             if not subs:
                 continue
@@ -776,6 +795,8 @@ class WidgetRunner:
         return tuple(parts)
 
     def _feed_wait_cap(self, wait_s: float) -> float:
+        if self.standby and self.standby.rules.bindings:
+            wait_s = min(wait_s, .2)
         if self.feeds is None:
             return wait_s
         exp = self.feeds.next_expiry()
@@ -914,9 +935,11 @@ class WidgetRunner:
                     self.feeds.expire_due()
                 if self._feeds_dirty.is_set():
                     self._feeds_dirty.clear()
+                    if self.standby:
+                        self.standby.invalidate()
                     with self._fg_lock:
                         self._last_reported_fg = None
-                    for i, w in enumerate(self.pages):
+                    for i, w in enumerate(self._render_pages()):
                         had_subs = w in self._feed_subs
                         if w in self._feed_specs:
                             self._resolve_widget_feeds(w, self._feed_specs[w])
@@ -924,14 +947,15 @@ class WidgetRunner:
                             if (tab := tabs.get(w)) is not None:
                                 self._tab_feed_revs.pop(tab, None)
                                 self._tab_feeds_reset.add(tab)
-                            self._reset_preview(i)
+                            if i < len(self.pages):
+                                self._reset_preview(i)
                     self._notify_subscriptions_changed()
                     self._last_capture = None
                     self._last_frame = None
                     self._force.set()
                 changed = self._config_changed()
                 if changed is not None:
-                    if self._can_update_options_inplace(self.pages, changed, tabs, sources):
+                    if self.temporary is None and self._can_update_options_inplace(self.pages, changed, tabs, sources):
                         self._apply_inplace_option_updates(changed, tabs)
                     else:
                         current = self.pages[self.index]
@@ -948,7 +972,7 @@ class WidgetRunner:
                         self._target = None
                         self._force.set()
                 elif self._reload_edited_tabs(tabs, sources):
-                    if any(w not in tabs and w not in sources for w in self.pages):
+                    if any(w not in tabs and w not in sources for w in self._render_pages()):
                         browser = self._sync_tabs(browser, tabs, sources, browser_args)
                     with self._fg_lock:
                         self._last_reported_fg = None
@@ -967,7 +991,16 @@ class WidgetRunner:
                 widget = self.pages[self.index]
                 hidden = self._hidden and self.screen is not None
                 media_data = media.snapshot()
-                standby = self.standby and self.standby.prepare(hidden, bool(media_data.get("playing")))
+                system_data = system.snapshot()
+                standby = self.standby and self.standby.prepare(hidden, {"media": media_data, "system": system_data})
+                if self.standby:
+                    if self.temporary != self.standby.temporary:
+                        self.temporary = self.standby.temporary
+                        browser = self._sync_tabs(browser, tabs, sources, browser_args)
+                        pacing = idle = None
+                    elif self.standby.subscriptions_changed():
+                        self._notify_subscriptions_changed()
+                    widget = self.temporary or widget
                 self._notify_foreground_change(widget, not hidden and not standby)
                 audio = widget in self._audio and not hidden and not standby
                 retry = self._retry_audio.is_set()
@@ -979,7 +1012,7 @@ class WidgetRunner:
                     self._leave_page()
                     self.standby.draw(browser)
                     continue
-                data = {"now": time.time() * 1000, **system.snapshot(), **media_data,
+                data = {"now": time.time() * 1000, **system_data, **media_data,
                         **(spectrum.snapshot() if spectrum is not None else {"spec": [], "lvl_l": 0, "lvl_r": 0}),
                         **self._keyboard_status(), "page_label": library.page_label(self.index)}
                 self._notify_media_change(data)
@@ -1005,6 +1038,7 @@ class WidgetRunner:
                         self._last_frame = frame
                     if self._target is not None:
                         continue
+                    frame, frame_changed = self._compose(frame, frame_changed)
                     if frame_changed or self._sender.shown is None:
                         self._sender.post(frame, force, self.index if self.paged else None,
                                           visit=self._frame_visit(force))
@@ -1015,7 +1049,7 @@ class WidgetRunner:
                                  f"{b / dt / 1000:.1f} KB/s")
                         stats_at, stats = now, (self.frames, self.regions, self.bytes)
                     self._refresh_cache(tabs, data, wait_s, sources=sources)
-                    self._wake.wait(max(0.0, wait_s - (time.monotonic() - started)))
+                    self._wake.wait(self._feed_wait_cap(max(0.0, wait_s - (time.monotonic() - started))))
                     continue
                 # Backpressure: keep 1 frame pre-rendered ahead of USB send, but do not advance
                 # page animations and discard intermediate frames while a heavy frame is still on the wire.
@@ -1090,6 +1124,7 @@ class WidgetRunner:
                     period = 1.0 / rate
                 self._wake_for_input = idle is not None or rate < DEFAULT_FPS
                 cur_page = self.index if self.paged else None
+                frame, frame_changed = self._compose(frame, frame_changed)
                 if frame_changed or self._sender.shown is None:
                     refine_due = (
                         not force
@@ -1153,7 +1188,7 @@ class WidgetRunner:
                     self.log(f"reset pages: {exc}")
 
     def _frame_visit(self, force: bool, data: dict | None = None) -> _Visit | None:
-        if self.pages[self.index] in self._native_pip:
+        if self.temporary or self._banner or self.pages[self.index] in self._native_pip:
             self._visit = None
             return None
         if not self.paged or not self.screen.capabilities.page_cache or not self.screen.cache_slot_bytes:
@@ -1301,7 +1336,7 @@ class WidgetRunner:
                        *, animating: bool = False) -> None:
         """Fill the device slots, refresh changed content promptly and maintain the rest in quiet gaps."""
         screen = self.screen
-        if not (self.paged and screen.capabilities.page_cache and screen.cache_slot_bytes):
+        if self.temporary or self._banner or not (self.paged and screen.capabilities.page_cache and screen.cache_slot_bytes):
             return
         now = time.monotonic()
         sources = sources or {}
@@ -1371,6 +1406,10 @@ class WidgetRunner:
             else:
                 env = self.feeds.get(source_key)
                 token = (source_key, int(env["rev"]))
+                if source_key == "status" and self.standby and self.standby.presence and env["state"] == "empty":
+                    mode = self.standby.presence
+                    token = ("status/" + mode, int(env["rev"]))
+                    env = {**env, "state": "ready", "value": {"mode": mode, "sub": ""}}
                 fallback = subs.get("/" + alias)
                 if fallback and fallback[0] and fallback[1]:
                     base = self.feeds.get(fallback[0])
@@ -1562,7 +1601,7 @@ class WidgetRunner:
         self._file_check_at = now
         sources = {} if sources is None else sources
         edited = set()
-        for widget in dict.fromkeys(self.pages):
+        for widget in dict.fromkeys(self._render_pages()):
             stamp = self._file_stamp(widget.path, widget.query)
             if stamp is None:
                 continue
@@ -1607,7 +1646,7 @@ class WidgetRunner:
         """Open declared raster templates in RAM and browser tabs for the rest."""
         if sources is None:
             sources = {}
-        wanted = set(self.pages)
+        wanted = set(self._render_pages())
         sources_changed = False
         for path in [p for p in sources if p not in wanted]:
             sources.pop(path, None)
@@ -1616,7 +1655,7 @@ class WidgetRunner:
         for path in [p for p in tabs if p not in wanted]:
             self._close_tab(tabs, path)
         need_browser: list[library.Widget] = []
-        for path in self.pages:
+        for path in self._render_pages():
             if path in sources:
                 continue
             src_path = media_source.resolve_local_src(path)
@@ -1710,7 +1749,7 @@ class WidgetRunner:
         fill_ok = bool(region_ok and getattr(caps, "solid_fill", False) and hasattr(self.screen, "fill_rects"))
         max_pixels = int(getattr(caps, "max_region_pixels", REGION_MAX_PIXELS) or REGION_MAX_PIXELS) if region_ok else REGION_MAX_PIXELS
         max_regions = c.MAX_BATCH_REGIONS if batch_ok else REGION_MAX_COUNT
-        quality = self._quality.get(self.pages[self.index], self.quality)
+        quality = self._quality.get(self.temporary or self.pages[self.index], self.quality)
         curr_key = frame.info.get("neos_media_key")
         prev_key = shown.info.get("neos_media_key") if shown is not None else None
         cache_key = (

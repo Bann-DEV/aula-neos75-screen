@@ -20,6 +20,7 @@ class Contract:
     replaceable: bool = False
     parameter: str | None = None
     desktop_control: bool = False
+    signals: str = ""
 
     @property
     def configurable(self):
@@ -47,24 +48,24 @@ class Contract:
 BUILTINS = {c.id: c for c in (
     Contract("clock.time@1", "本地时间", "clock", "now", "frame"),
     Contract("keyboard.status@1", "键盘状态", "keyboard", "kb_battery kb_charging kb_link", "frame"),
-    Contract("system.stats@1", "系统监控", "system", "cpu mem gpu disk net net_up temp gpu_temp_c soc_temp_c temp_source thermal_state", "frame"),
-    Contract("network.traffic@1", "网络流量", "traffic", "down up unit history", "system"),
-    Contract("media.now-playing@1", "正在播放", "media", "title artist album pos dur playing has_media app source", "frame"),
+    Contract("system.stats@1", "系统监控", "system", "cpu mem gpu disk net net_up temp gpu_temp_c soc_temp_c temp_source thermal_state", "frame", signals="cpu mem gpu temp"),
+    Contract("network.traffic@1", "网络流量", "traffic", "down up unit history", "system", signals="down up"),
+    Contract("media.now-playing@1", "正在播放", "media", "title artist album pos dur playing has_media app source", "frame", signals="playing app title artist"),
     Contract("media.artwork@1", "歌曲封面", "artwork", "artwork artwork_id artwork_color", "frame", "fallback", True),
     Contract("audio.spectrum@1", "音频频谱", "spectrum", "spec lvl_l lvl_r", "frame"),
     Contract("keyboard.layout@1", "按键布局", "keymap", "layers macros volumeTurn screenTurn", "system"),
-    Contract("audio.endpoint@1", "音频设备", "audio", "output muted volume"),
+    Contract("audio.endpoint@1", "音频设备", "audio", "output muted volume", signals="muted volume"),
     Contract("media.lyrics@1", "同步歌词", "lyrics", "lines title artist", strategy="fallback", replaceable=True),
     Contract("media.history@1", "播放历史", "media_history", "items"),
     Contract("typing.stats@1", "打字统计", "typing", "wpm peak count streak_s"),
-    Contract("calendar.events@1", "日程日历", "calendar", "items days source", strategy="aggregate", replaceable=True),
+    Contract("calendar.events@1", "日程日历", "calendar", "items days source", strategy="aggregate", replaceable=True, signals="items"),
     Contract("weather.forecast@1", "天气", "weather", "city condition temp hours", strategy="instance", replaceable=True, parameter="city"),
-    Contract("focus.timer@1", "专注计时", "timer", "phase remaining_ms"),
+    Contract("focus.timer@1", "专注计时", "timer", "phase remaining_ms focusing", signals="focusing phase"),
     Contract("page.state@1", "页面状态", "state", "namespace data", strategy="instance", parameter="namespace"),
-    Contract("radio.playback@1", "网络电台", "radio", "playing station", desktop_control=True),
+    Contract("radio.playback@1", "网络电台", "radio", "playing station", desktop_control=True, signals="playing"),
     Contract("screen.pip@1", "画中画投屏", "pip", "armed mode fit", "native", desktop_control=True),
-    Contract("agent.progress@1", "任务与额度", "agent", "source project state title progress windows", "push", "instance", parameter="channel"),
-    Contract("status.presence@1", "在线状态", "status", "mode sub", "push", "instance", parameter="channel"),
+    Contract("agent.progress@1", "任务与额度", "agent", "source project state title progress windows", "push", "instance", parameter="channel", signals="state title project"),
+    Contract("status.presence@1", "在线状态", "status", "mode sub", "push", "instance", parameter="channel", signals="mode"),
     Contract("custom.data@1", "自定义数据", "custom", "", "push", "instance", parameter="channel"),
 )}
 TOPICS = {c.topic: c for c in BUILTINS.values()}

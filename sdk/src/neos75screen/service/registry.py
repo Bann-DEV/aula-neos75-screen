@@ -182,9 +182,9 @@ class Registry:
             system_owner = self.engine.providers.owners.get(key)
             if system_owner:
                 providers.append({"id": "builtin", "name": contract.title, "plugin": system_owner,
-                                  "enabled": control.enabled if control else True, "fields": contract.fields.split()})
+                                  "enabled": control.enabled if control else True, "fields": contract.fields.split(), "signals": contract.signals.split()})
             providers.extend({"id": s.id, "name": s.title, "plugin": s.plugin, "enabled": s.running,
-                              "fields": list(s.fields)} for s in sources.get(key, ()))
+                              "fields": list(s.fields), "signals": list(s.fields)} for s in sources.get(key, ()))
             consumers = [d for deps in dependencies.values() for d in deps if d["id"] == key]
             title = contract.title if contract else consumers[0]["title"] if consumers else sources[key][0].label
             result.append({"id": key, "title": title,

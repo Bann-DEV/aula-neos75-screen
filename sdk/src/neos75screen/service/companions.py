@@ -52,6 +52,7 @@ class Companions:
         self.pending: dict[str, tuple[str, str, float]] = {}
         self.visible: str | None = None
         self.readers: set[str] = set()
+        self.watchers: set[str] = set()
         self.options: dict[str, str] = {}
         saved = read_json_file(path)
         if isinstance(saved, dict):
@@ -151,6 +152,11 @@ class Companions:
                                "visible": k == self.visible}
                               for k, v in self.links.items() if not v.managed]}
 
+    def watch(self, readers):
+        """A rule is another consumer. It never receives the foreground page's options or actions."""
+        with self.lock:
+            self.watchers = set(readers)
+
     def foreground(self, key: str | None, options: dict[str, str], page: str | None = None, *, readers=()) -> None:
         with self.lock:
             self.visible = key
@@ -206,6 +212,6 @@ class Companions:
                 self.on_change()
             link.seen = self.now()
             visible = self.visible == key
-            return {"v": 1, "epoch": link.epoch, "visible": visible or key in self.readers,
+            return {"v": 1, "epoch": link.epoch, "visible": visible or key in self.readers or key in self.watchers,
                     "page": self.page if visible else None,
                     "options": self.options if visible else {}, "actions": list(link.events)}

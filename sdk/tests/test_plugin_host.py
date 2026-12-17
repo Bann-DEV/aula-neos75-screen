@@ -501,3 +501,26 @@ def test_package_identity_cannot_grant_host_execution(tmp_path, monkeypatch):
     assert not feeds.is_builtin_page(page)
     with pytest.raises(ValueError, match="审核"):
         plugins.bundle(folder)
+
+
+def test_rule_is_an_independent_consumer_of_an_authorized_worker(app):
+    from neos75screen.service.automation import Rules, validate
+    svc, api = app()
+    spec = install(api)
+    cfg = validate({"enabled": True, "rules": [
+        dict(contract="storage.disk@1", source="storage/disk", field="unit", value="GiB",
+             enter=0, effect="page", target="storage_meter"),
+    ]})
+    runtime = Rules(svc.engine)
+    runtime.configure(cfg, True)
+    assert not runtime.bindings[0][1]
+    api.post("/api/plugins/storage/authorize", receipt(svc, spec))
+    wait_for(lambda: svc.plugins.status("storage")["state"] == "running")
+    runtime.configure(cfg, True)
+    wait_for(lambda: runtime.sample(time.monotonic(), {}).get("display") == ("page", "storage_meter"))
+    assert not svc.engine.companions.visible
+    runtime.configure(cfg, False)
+    assert not svc.engine.companions.watchers
+    api.post("/api/plugins/storage/stop")
+    runtime.configure(cfg, True)
+    assert not runtime.sample(time.monotonic(), {})

@@ -303,6 +303,19 @@ class Service:
             action = path.rsplit("/", 1)[1]
             getattr(e, action)()
             return {"ok": True, "runner": e.status(self.port)["runner"]}
+        if (method, path) == ("POST", "/api/notify"):
+            if not isinstance(body, dict) or body.keys() - {"text", "source"}:
+                raise ApiError(400, "通知仅支持来源和内容")
+            source, text = body.get("source", "local"), body.get("text")
+            if not all(isinstance(v, str) and v.strip() and v.isprintable() and len(v) <= size
+                       for v, size in ((source, 48), (text, 100))):
+                raise ApiError(400, "通知来源或内容无效")
+            try:
+                e.feeds.check_rate("notification")
+            except feeds_mod.FeedError as exc:
+                raise ApiError(exc.status, str(exc)) from exc
+            display = getattr(e._runner, "standby", None)
+            return {"accepted": bool(display and display.notify(source, text))}
         if (method, path) == ("GET", "/api/settings"):
             return e.settings.to_dict()
         if (method, path) == ("PUT", "/api/settings"):
@@ -701,7 +714,7 @@ def _handler(service: Service) -> type[BaseHTTPRequestHandler]:
                     return
                 token = self.headers.get("X-Neos75-Token", "")
                 if (not token
-                        and url.path not in ("/api/system/power", "/api/media/now-playing",
+                        and url.path not in ("/api/notify", "/api/system/power", "/api/media/now-playing",
                                              "/api/screen/action", "/api/screen/backlight", "/api/screen/verify")
                         and not url.path.startswith("/api/widget/feeds")
                         and not url.path.startswith("/api/widget/state")

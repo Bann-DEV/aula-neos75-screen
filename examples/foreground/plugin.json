@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "id": "foreground",
+  "name": "前台应用",
+  "version": "1.0.0",
+  "services": [
+    {
+      "id": "active",
+      "name": "前台应用标识",
+      "runtime": "python",
+      "entry": "foreground.py",
+      "provides": ["desktop.foreground@1"],
+      "fields": {"desktop.foreground@1": ["app"]}
+    }
+  ]
+}

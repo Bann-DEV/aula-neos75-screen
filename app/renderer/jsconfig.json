@@ -16,6 +16,7 @@
     "troubleshoot.js",
     "keyboard.js",
     "bindings.js",
+    "automation.js",
     "standby.js",
     "plugin-workspace.js",
     "page-services.js",

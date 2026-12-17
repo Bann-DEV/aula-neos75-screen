@@ -145,7 +145,34 @@ Labels: index 0 is "Page 7" (the stock pages are 1-6).
 15 秒到期或主动删除后，小组件恢复显示 Windows SMTC 或 macOS Apple Music / Spotify 的最新状态。
 macOS 服务凭据位于 `~/Library/Application Support/neos75screen/service.json`。
 
-## 屏保与息屏
+## 智能联动
+
+`GET /api/plugins` 返回 `inputs`（宿主输入）和 `contracts[].providers[].signals`（插件可选信号）。`PUT /api/settings` 的 `automation` 支持部分更新，传入 `rules` 时整体替换规则列表。总开关默认关闭，转动旋钮后的冷却时间 `cooldown` 为 0–600 秒，默认 60 秒。原有 `standby` 是同一总开关下的屏保预设。老客户端单独启用预设时会自动开启总开关。
+
+```json
+{
+  "automation": {
+    "enabled": true,
+    "rules": [
+      {"contract":"desktop.notification@1","field":"event","op":"event","value":"build","effect":"banner","target":"{text}","duration":5},
+      {"contract":"desktop.session@1","field":"idle","op":"gte","value":"300","effect":"saver","target":"neos_clock","enter":0,"exit":0}
+    ]
+  }
+}
+```
+
+| 规则字段 | 约定 |
+| --- | --- |
+| `contract`、`source`、`field` | 能力 ID、提供方 ID（默认 `builtin`，托管插件填 `插件ID/服务ID`）、已声明的字段。停用或移除后暂停，不自动换源 |
+| `op`、`value` | `eq` 相等、`in` 逗号分隔的候选值、`gte` / `lte` 数值比较、`soon` 日程开始前分钟数、`event` 新事件。比较值是字符串。电脑空闲值为秒 |
+| `effect`、`target` | `page`/`saver` 传页面库条目，可带选项。`off` 息屏、`hold` 抑制空闲预设，均省略目标。`banner` 提醒文字。`status` 临时在线状态，可选 `onair`、`meeting`、`focus`、`away` |
+| `enabled`、`enter`、`exit`、`duration` | 单条默认启用。状态进入和退出延迟 0–600 秒，默认 2/5 秒。事件直接生效。事件和提醒持续 1–60 秒，默认 5 秒 |
+
+`POST /api/notify` 必须使用服务令牌请求头。提交 `{"source":"build","text":"构建完成"}`，来源默认 `local`，最长 48 字符，单行正文最长 100 字符。只有匹配通知规则的运行会话才接受。`accepted` 表示收到输入，实际画面仍受优先级、息屏和锁定保护约束。`value` 可按来源过滤，`*` 接受任意来源。提醒中可用 `{text}` 显示原文。通知只在内存中短暂保留，同一渲染周期只取最新一条，不提供可靠消息队列。插件子进程请通过自身声明的字段发送事件，无需服务令牌。
+
+每组输出取列表中首个符合条件的规则，最多 32 条。临时页与息屏共用一组，短提醒和状态各自独立。手动调暗到零、锁定保护和原厂页优先。触发屏保预设的锁定或显示器熄灭优先于普通切页，空闲预设可由临时页面或保持亮屏抑制。状态输出只为已获授权的 `status` 订阅提供临时值，已有推送优先，不改写原状态。
+
+### 屏保与息屏
 
 `PUT /api/settings` 支持局部更新，例 `{"standby":{"enabled":true,"trigger":"either","mode":"both","scene":"aquarium","duration":5}}`。切换配置不会改写旋钮循环。自动联动需要桌面应用的会话事件。
 
@@ -157,11 +184,11 @@ macOS 服务凭据位于 `~/Library/Application Support/neos75screen/service.jso
 | `minutes`、`off_minutes` | 5、15 | 无操作模式下开始屏保与息屏的累计分钟数，整数 1–60。两者都启用时后者须更大 |
 | `duration` | 5 | 锁定或熄灭触发 `both` 时屏保播放的分钟数，整数 1–60，重叠事件不续时 |
 | `keep_media` | `true` | 仅无操作模式下，媒体播放时推迟触发 |
-| `scene` | `aquarium` | `aquarium`、`rain`、`clock`、`hifi_clock`。锁定时两种时钟均改为息屏 |
+| `scene` | `aquarium` | `aquarium`、`rain`、`clock`、`hifi_clock`，也可填 `page:页面条目`。锁定时仅允许通过审核的离线动画，其他页面改为息屏 |
 | `water`、`clock` | `coral`、`true` | 鱼缸配色 `coral`、`blue`、`jade`、`amber` 和是否显示时钟 |
 | `ink` | `green` | 字符雨配色 `green`、`ice`、`amber` |
 
-`GET /api/status` 的 `runner.standby.state` 取值为 `disabled`、`active`、四种画面名、`off`（自动息屏）、`manual`（手动息屏）或 `mask`（隐藏个人画面）。`locked` 为最近确认的锁定状态，`errors` 可包含 `session`、`display`、`brightness`、`render`。无运行实例时仅返回 `{"state":"disabled"}`。
+`GET /api/status` 的 `runner.standby.state` 取值为 `disabled`、`active`、四种预设名、`saver`（页面屏保）、`focus`（联动页面）、`off`（自动息屏）、`manual`（手动息屏）或 `mask`（隐藏个人画面）。`locked` 为最近确认的锁定状态，`errors` 可包含 `session`、`display`、`brightness`、`render`。无运行实例时仅返回 `{"state":"disabled"}`。
 
 ## Status
 

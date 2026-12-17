@@ -719,8 +719,9 @@ def design(res_dir: Path | None = None, *, sync_fonts: bool = True) -> None:
     fake.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / "sdk" / "tests" / "fake_device.py", fake / "fake_device.py")
     copy_skill(base / "skill")
-    shutil.copytree(ROOT / "examples" / "storage", base / "examples" / "storage", dirs_exist_ok=True,
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".*"))
+    for manifest in (ROOT / "examples").glob("*/plugin.json"):
+        shutil.copytree(manifest.parent, base / "examples" / manifest.parent.name, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".*"))
 
 
 def copy_skill(target: Path) -> None:

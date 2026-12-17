@@ -302,6 +302,7 @@ class Engine:
         self._interrupt = threading.Event()   # set by stop(): ends the waits between connection attempts
         self._thread: threading.Thread | None = None
         self._runner: ServiceRunner | None = None
+        self._display_topics: set[str] = set()
         self._screen = None
         self._fake_device = None
         self._fake_module = None
@@ -540,6 +541,8 @@ class Engine:
         publish_events: bool = True,
     ) -> set[str]:
         topics = self._resolve_cycle_topics(entries)
+        # An active temporary page or rule is also a consumer, without taking a physical slot.
+        topics.update(self._display_topics)
         changed = self.capabilities.sync_cycle_topics(topics)
         if publish_events and changed:
             for name in changed:
@@ -549,9 +552,8 @@ class Engine:
         return topics
 
     def _on_runner_subscriptions_changed(self, active_keys: set[str]) -> None:
-        if active_keys:
-            # Refresh cycle topics from disk so hot-edited pages immediately reflect added/removed feeds.
-            self._sync_cycle_topics()
+        self._display_topics = set(active_keys)
+        self._sync_cycle_topics()
         self.capabilities.sync_demand(active_keys)
 
     def set_pages(self, entries: list[str]) -> list[dict]:
@@ -616,7 +618,7 @@ class Engine:
         caps_changed = updated.capabilities != self.settings.capabilities
         self.settings = updated
         updated.save(self.settings_path)
-        if "standby" in changes and self._runner is not None:
+        if changes.keys() & {"standby", "automation"} and self._runner is not None:
             self._runner.request_repaint()
         if grants_changed:
             self.feed_policy.set_grants(updated.feed_grants)

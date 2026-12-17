@@ -597,7 +597,7 @@ const pageServices = (() => {
       return;
     }
     workspace ||= createPluginWorkspace({ showPlugin, showSource, showLinks,
-      installExample: () => install(S.info.examplePlugin) });
+      installExample: install });
     mounted.set("plugin-list", { type: "plugins", paint: refreshCatalog });
     mounted.set("companion-list", { type: "companions", paint: refreshCatalog });
     refreshCatalog();

@@ -694,6 +694,18 @@ function isMainWindowFrame(e) {
 }
 
 // --- IPC -------------------------------------------------------------------------------------------------
+function pluginExamples() {
+  const root = path.join(ROOT, "examples");
+  if (!fs.existsSync(root)) return [];
+  return fs.readdirSync(root).flatMap(dir => {
+    try {
+      const folder = path.join(root, dir);
+      const { id, name } = JSON.parse(fs.readFileSync(path.join(folder, "plugin.json"), "utf8"));
+      return [{ id, name, folder }];
+    } catch { return []; }
+  });
+}
+
 ipcMain.handle("info", async () => {
   if (!service && serviceReady) { try { await serviceReady; } catch { /* reported in main */ } }
   const { skillFile, apiDoc, customDir } = resolveSkillPaths();
@@ -704,7 +716,7 @@ ipcMain.handle("info", async () => {
            version: app.getVersion(), isPrerelease: isPrereleaseVersion(app.getVersion()),
            updateChannel: appSettings.updateChannel, updateSource: appSettings.updateSource, mirrorHost: MIRROR_HOST,
            dataDir: dataDir(), skillFile, apiDoc, customDir,
-           examplePlugin: path.join(ROOT, "examples", "storage"),
+           examplePlugins: pluginExamples(),
            autostartSupported: platform.autostartSupported, shots: !!SHOTS, justUpdated, updateInfo: getUpdateCache(),
            updateProgress: snapshotUpdateJob(),
            latestFirmwarePatchVersion: LATEST_PATCH_VERSION, latestFirmwareFlags: LATEST_FLAGS,
@@ -983,20 +995,29 @@ async function takeShots() {
   await shot("04-library.png");
   await run('document.querySelector("#back-to-cycle").click()');
   await wait(900);
-  await run(`document.querySelector("#standby-open").click();
+  await run(`document.querySelector("#rules-open").click(); document.querySelector("#standby-open").click();
     const action = document.querySelector("#standby-form [name=mode]");
     action.value = "both"; action.dispatchEvent(new Event("change", { bubbles: true }));
     document.querySelector("#standby-preview").click();`);
   await wait(700);
   await shot("01-standby.png");
-  await run('document.querySelector("#standby-open").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }))');
+  await run('document.querySelector("#standby-open").click(); document.activeElement.blur()');
+  await wait(500);
+  await shot("01-rules.png");
+  await run('document.querySelector(".rule-presets button")?.click()');
+  await shot("01-rule-edit.png");
+  await run('document.querySelector("#rules-open").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }))');
   const [originalWidth, originalHeight] = win.getSize();
   win.setSize(1120, 720);
   await run('window.__shots.setTheme("athena")');
   await wait(500);
   await shot("01-screen-compact.png");
-  await run('document.querySelector("#standby-open").click()');
+  await run('document.querySelector("#rules-open").click(); document.querySelector("#standby-open").click()');
+  await wait(300);
   await shot("01-standby-compact.png");
+  await run('document.querySelector("#standby-open").click()');
+  await wait(400);
+  await shot("01-rules-compact.png");
   await run('document.querySelector("#cycle-tab").click()');
   win.setSize(originalWidth, originalHeight);
   await run('window.__shots.setTheme("hades")');
