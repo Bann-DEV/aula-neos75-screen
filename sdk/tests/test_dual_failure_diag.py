@@ -13,6 +13,12 @@ from neos75screen.live.runner import _frame_error
 from neos75screen.transport import MockTransport
 
 
+@pytest.fixture(autouse=True)
+def windows_policy(monkeypatch):
+    # These failure stages use the concurrent split and simulated WinError 31.
+    monkeypatch.setattr("neos75screen.screen.platform", "win32")
+
+
 def _show(screen):
     # 4233 stream bytes split into two Features and four Side packets.
     return screen.show_rgb565(bytes(32 * 66 * 2), width=32, height=66)
@@ -74,7 +80,8 @@ class _FaultTransport(MockTransport):
                 self._fail("EP2")
         elif sub == c.RT_DUAL_COMMIT:
             self._fail("commit")
-            self.inject(p.build_realtime(c.RT_EVENT_FRAME_DONE, struct.pack("<BHH", 3, 1, 0) + report[6:10]))
+            status = 3 if self.fault == "bad_crc" else c.FRAME_SHOWN
+            self.inject(p.build_realtime(c.RT_EVENT_FRAME_DONE, struct.pack("<BHH", status, 1, 0) + report[6:10]))
         elif sub == c.RT_DUAL_ABORT:
             self.abort_ns = time.time_ns()
             self.steps.append("ABORT")
@@ -193,11 +200,11 @@ def test_serialized_write_failure_aborts_and_replays_once(monkeypatch, fault, st
         assert screen.display_trace()["first_error"]["winerror"] == 31
 
 
-@pytest.mark.parametrize("build,normalized,stage", [
-    ("V1.0.3 Sep  6 2026 20:47:09", "V1.0.3 Sep 6 2026 20:47:09", "EP0 Feature 2/3"),
-    ("V1.0.3 Sep  6 2026 23:18:16", "V1.0.3 Sep 6 2026 23:18:16", "EP0 Feature 2/2"),
+@pytest.mark.parametrize("build,serial,stage", [
+    ("V1.0.3 Sep  6 2026 20:47:09", True, "EP0 Feature 2/3"),
+    ("V1.0.3 Sep  6 2026 23:18:16", False, "EP0 Feature 2/2"),
 ])
-def test_feature_loss_reconnect_and_runner_restart_keep_ba_for_same_build(tmp_path, monkeypatch, build, normalized, stage):
+def test_feature_loss_reconnect_and_runner_restart_keep_fallback_for_same_build(tmp_path, monkeypatch, build, serial, stage):
     import fake_device
     from neos75screen.errors import DeviceLost
     from neos75screen.service import engine as service
@@ -211,14 +218,14 @@ def test_feature_loss_reconnect_and_runner_restart_keep_ba_for_same_build(tmp_pa
     errors = []
 
     def open_screen():
-        t = _FaultTransport("EP0", reader_lost=True)
+        t = _FaultTransport("EP0" if not attempts else None, reader_lost=True)
         t.ba_error = None
         return Screen.open(t, keepalive=False)
 
     def run(runner, seconds):
         screen = runner.screen
-        assert engine.status()["device"]["dual_hid"]["serialized"] == (fake_device.BUILD.endswith("20:47:09"))
-        attempts.append(screen.dual_hid_active)
+        mode = engine.status()["device"]["dual_hid"]
+        attempts.append((mode["active"], mode["serialized"]))
         if len(attempts) == 1:
             try:
                 _show(screen)
@@ -226,7 +233,7 @@ def test_feature_loss_reconnect_and_runner_restart_keep_ba_for_same_build(tmp_pa
                 errors.append((exc.winerror, exc.dual_hid_stage))
                 raise DeviceLost(screen.lost) from exc
         elif len(attempts) in (2, 3):
-            _show(screen)
+            assert _show(screen).shown
         raise service._Stop
 
     monkeypatch.setattr(engine, "_open_screen", open_screen)
@@ -236,16 +243,18 @@ def test_feature_loss_reconnect_and_runner_restart_keep_ba_for_same_build(tmp_pa
         engine._want_run = True
         engine._run_loop()
         assert errors == [(31, stage)]
-        assert attempts == [True, False]
-        for banner in (normalized, "V1.0.3 Nov 11 2026 00:21:02"):
+        fallback = (not serial, True)  # concurrent -> serialized, serialized -> BA
+        assert attempts == [(True, serial), fallback]
+        for banner in (" ".join(build.split()), "V1.0.3 Nov 11 2026 00:21:02"):
             monkeypatch.setattr(fake_device, "BUILD", banner)
             engine._run_loop()
-        assert attempts == [True, False, False, True]
+        assert attempts == [(True, serial), fallback, fallback, (True, False)]
         history = [json.loads(row) for row in (tmp_path / "screen-history.jsonl").read_text().splitlines()]
         assert next(row for row in history if row["event"] == "lost")["trace"]["first_error"]["winerror"] == 31
         closed = [row["trace"] for row in history if row["event"] == "closed"]
         assert len(closed) == 3
         for trace in closed[:2]:
-            assert trace["channel"] == "ba" and trace["confirmed"] == 1 and trace["first_error"] is None
+            assert trace["channel"] == ("ba" if serial else "dual")
+            assert trace["confirmed"] == 1 and trace["first_error"] is None
     finally:
         engine.close()

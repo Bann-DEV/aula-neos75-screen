@@ -165,10 +165,13 @@ def transfer(t: Transport, frame: DualFrame, reply_s: float, frame_s: float, *,
             # Keep the writer's more specific packet number and the native exception (including winerror).
             if stage != "data" or not hasattr(exc, "dual_hid_stage"):
                 _mark_failure(exc, stage)
+            # Only a completed request or an acknowledged cancellation leaves
+            # the receiver ready for a new dual START on this handle.
+            exc.dual_hid_retry_ready = committed and isinstance(exc, ProtocolError)
             if not committed and t.lost is None:
                 try:
                     t.write(frame.abort)
-                    wait(c.RT_DUAL_ABORT, reply_s)
+                    exc.dual_hid_retry_ready = wait(c.RT_DUAL_ABORT, reply_s)[6] == 0
                 except Exception:
                     # A new realtime BA start also invalidates any uncommitted dual frame.
                     pass

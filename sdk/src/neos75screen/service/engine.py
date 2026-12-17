@@ -289,6 +289,7 @@ class Engine:
         self._uploading = False
         self._want_run = False
         self._early_loss_at: float | None = None  # pending retry, including a manual restart
+        self._serial_builds: set[tuple[int, str]] = set()  # concurrent V6 failed in this service
         self._ba_builds: set[tuple[int, str]] = set()  # failed dual transfers followed by a startup disconnect
         self._last_display_trace: dict | None = None
         self._history_lock = threading.Lock()
@@ -846,8 +847,11 @@ class Engine:
                     if build_key in self._ba_builds:
                         screen.use_dual_hid = False
                         self.log("此前双通道传输失败后屏幕断开，本次使用常规 HID。")
-                    elif screen.dual_hid_active and screen.dual_hid_serialized:
-                        self.log("双通道 HID 兼容模式，先发送高速数据，再发送尾包。")
+                    elif screen.dual_hid_active:
+                        if build_key in self._serial_builds:
+                            screen.dual_hid_serialized = True
+                        if screen.dual_hid_serialized:
+                            self.log("双通道 HID 兼容模式，先发送高速数据，再发送尾包。")
                 else:
                     previous_early_loss = False
                 self._early_loss_at = None
@@ -931,14 +935,19 @@ class Engine:
                                  f"双通道错误={getattr(screen, 'dual_hid_error', None) or '无'}")
                         # A new Screen forgets the per-connection fallback. Keep it
                         # for this build across reconnects and manual runner restarts.
-                        if screen.dual_hid_error:
+                        retry_serial = (getattr(screen, "dual_hid_concurrent_error", None)
+                                        and not screen.dual_hid_serialized)
+                        if screen.dual_hid_error and not retry_serial:
                             self._ba_builds.add(build_key)
                         if previous_early_loss:
                             unstable = True
                             self.log(UNSTABLE_HINT)
                             break
-                        self.log("等待屏幕重新启动，重连后使用常规 HID。" if not screen.dual_hid_active
-                                 else "等待屏幕重新启动，重连后重新验证显示。")
+                        if retry_serial:
+                            self.log("并发传输失败，等待屏幕重新启动，重连后使用双通道 HID 兼容模式。")
+                        else:
+                            self.log("等待屏幕重新启动，重连后使用常规 HID。" if not screen.dual_hid_active
+                                     else "等待屏幕重新启动，重连后重新验证显示。")
                     previous_early_loss = elapsed < EARLY_LOSS_S
                 self._set_runner("waiting", "键盘屏幕已断开", "DEVICE_LOST")
             except DeviceNotFound as exc:
@@ -976,6 +985,8 @@ class Engine:
                     self._set_device("connected")
                 self._set_runner("waiting" if self._want_run else "error", str(exc), code)
             finally:
+                if dual_connected_at is not None and getattr(screen, "dual_hid_concurrent_error", None):
+                    self._serial_builds.add(build_key)
                 with self._lock:
                     self._runner = None
                     self._update_verification()

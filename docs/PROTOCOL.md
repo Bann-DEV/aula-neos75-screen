@@ -345,7 +345,7 @@ flags2 u32 LE | max_region_bytes u32 LE | cache_pool_bytes u32 LE | rx_ring_slot
 
 ### 5.3i 双通道 HID 图像
 
-沿用单个 HID 接口，无报告 ID。主机先验证 HELLO 和系统报告描述符。V6 还按[原厂构建选择写入顺序](USB_HID.md)。
+沿用单个 HID 接口，无报告 ID。主机先验证 HELLO 和系统报告描述符。V6 还按[操作系统和原厂构建选择写入顺序](USB_HID.md)。
 兼容模式下只保留一个 EP2 尾包，等最后一份 EP0 Feature 完成后再提交尾包。帧格式和确认规则保持不变。
 以下命令均使用原 `A5 3B`
 封装、校验和及 64 字节补零，只有 Feature 数据使用独立格式。控制字段均为小端，图像内容沿用 BA 的原字节序。

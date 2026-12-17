@@ -70,6 +70,7 @@ def _dual(connect, monkeypatch, *, feature=None, control=None):
         if control:
             control(sub)
         if sub == c.RT_DUAL_START:
+            wire.written.append(report)
             wire.inject(p.build_realtime(sub, b"\0" + report[10:14]))
         elif sub == c.RT_DUAL_COMMIT:
             done = struct.pack("<BHH", c.FRAME_SHOWN, 7, 3) + report[6:10]
@@ -87,11 +88,18 @@ def _dual(connect, monkeypatch, *, feature=None, control=None):
     return screen, wire
 
 
-@pytest.mark.parametrize("build", ["V1.0.3 Sep  6 2026 20:47:09", "V1.0.3 Sep 6 2026 20:47:09", None])
-def test_v6_serializes_high_speed_reports_from_first_cache_fill(connect, monkeypatch, build):
+@pytest.mark.parametrize("platform,build", [
+    ("darwin", "V1.0.3 Nov 11 2026 00:21:02"),
+    ("darwin", "V1.0.3 Sep  6 2026 23:18:16"),
+    ("win32", "V1.0.3 Sep  6 2026 20:47:09"),
+    ("win32", "V1.0.3 Sep 6 2026 20:47:09"),
+    ("win32", None),
+])
+def test_v6_serializes_high_speed_reports_from_first_cache_fill(connect, monkeypatch, platform, build):
     import fake_device
     import threading
 
+    monkeypatch.setattr("neos75screen.screen.platform", platform)
     monkeypatch.setattr(fake_device, "BUILD", build)
     writes = []
     owner = threading.get_ident()
@@ -116,6 +124,43 @@ def test_v6_serializes_high_speed_reports_from_first_cache_fill(connect, monkeyp
     assert screen.dual_hid_frames == 3 and trace["cache_confirmed"] == 1
     assert trace["dual_confirmed"] == trace["confirmed"] == 2 and trace["first_error"] is None
     assert not any(r[0] == c.BA for r in wire.written)
+
+
+@pytest.mark.parametrize("fail_serial", [False, True])
+def test_windows_concurrent_failure_replays_once_serialized(connect, monkeypatch, fail_serial):
+    import fake_device
+
+    monkeypatch.setattr("neos75screen.screen.platform", "win32")
+    monkeypatch.setattr(fake_device, "BUILD", "V1.0.3 Nov 11 2026 00:21:02")
+    writes = []
+
+    def feature(report):
+        writes.append("feature")
+        if writes.count(c.RT_DUAL_START) == 1 or fail_serial:
+            raise OSError("simulated Feature failure")
+
+    screen, wire = _dual(connect, monkeypatch, feature=feature, control=writes.append)
+    assert not screen.dual_hid_serialized
+    screen.frame_page = 2
+    assert _frame(screen).shown
+    starts = [r for r in wire.written if r[:2] == b"\xa5\x3b" and r[5] == c.RT_DUAL_START]
+    assert len(starts) == 2 and starts[0][10:14] != starts[1][10:14]
+    assert starts[0][14:28] == starts[1][14:28] and starts[1][27] == 3
+    assert writes.index(c.RT_DUAL_ABORT) < writes.index(c.RT_DUAL_START, writes.index(c.RT_DUAL_START) + 1)
+    assert screen.dual_hid_serialized and screen.dual_hid_concurrent_error
+    assert screen.dual_hid_active == (not fail_serial)
+    assert screen.hello().dual_hid and screen.dual_hid_serialized
+    assert _frame(screen).shown
+    if fail_serial:
+        assert writes.count(c.RT_DUAL_START) == writes.count(c.RT_DUAL_ABORT) == 2
+        assert screen.display_trace()["first_error"]["stage"] == "EP0 Feature 1/1"
+        assert screen.dual_hid_error and screen.dual_hid_frames == 0
+        assert sum(p.looks_like_ba_start(r) for r in wire.written) == 2
+    else:
+        assert writes.count(c.RT_DUAL_START) == 3 and writes.count(c.RT_DUAL_ABORT) == 1
+        assert screen.dual_hid_error is None and screen.dual_hid_frames == 2
+        assert screen.display_trace()["first_error"] is None
+        assert not any(r[0] == c.BA for r in wire.written)
 
 
 def test_read_during_commit_and_count_only_confirmed_foreground_frames(connect, monkeypatch):

@@ -7,6 +7,7 @@ even when the SDK sends concurrently.
 import os
 from pathlib import Path
 import struct
+import sys
 import threading
 import zlib
 
@@ -456,7 +457,8 @@ def test_default_channel_for_installed_build_including_page_cache(device, jpeg):
     transport = DualTransport(device)
     m = device.m
     with Screen.open(transport, keepalive=False) as screen:
-        serial = m.meta["variant"] == "release" and m.meta["target"] == "cloud_20260906_2047"
+        serial = m.meta["variant"] == "release" and (
+            sys.platform == "darwin" or m.meta["target"] == "cloud_20260906_2047")
         assert screen.capabilities.dual_hid and screen.dual_hid_active
         assert screen.dual_hid_serialized == serial
         screen.ack_window = 3
@@ -524,7 +526,9 @@ def test_screen_retries_the_same_frame_over_ba_after_feature_failure(device, jpe
         assert bytes(m.uc.mem_read(ptr, size)) == jpeg
         assert screen.show_rgb565(bytes(1024), width=32, height=16).shown
         commands = [r[5] for r in transport.written if r[:2] == b"\xA5\x3B"]
-        assert commands.count(c.RT_DUAL_START) == commands.count(c.RT_DUAL_ABORT) == 1
+        retries = int(sys.platform == "win32" and m.meta["variant"] == "release"
+                      and m.meta["target"] != "cloud_20260906_2047")
+        assert commands.count(c.RT_DUAL_START) == commands.count(c.RT_DUAL_ABORT) == 1 + retries
         assert c.RT_DUAL_COMMIT not in commands
         assert sum(p.looks_like_ba_start(r) for r in transport.written) == 2
         assert len(m.decode_calls) == 1 and m.state().ok == 2 and not m.state().errors

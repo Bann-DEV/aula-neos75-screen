@@ -11,6 +11,7 @@ from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from sys import platform
 from types import TracebackType
 from typing import Union
 
@@ -34,8 +35,8 @@ _KEEPALIVE_TICK_MAX_S = 0.5
 _KNOB_RETRIES = 3            # show(): resend a frame the knob interrupted while the slot is visible
 _STALE_EVENT_GRACE_S = 0.5  # how long a start's ACK may trail a stale frame-done
 _HIDDEN_EVENT_WAIT_S = 0.25  # a 05 frame-done precedes the device's hidden event by one report
-# Keep concurrent OUT writes on these bases. September public (20:47:09)
-# and unidentified V6 builds use the same fast reports without overlap.
+# Windows can overlap OUT writes on these bases. macOS stalls on the first
+# Feature even on the November build, so keep both lanes but serialize them.
 _V6_CONCURRENT_BUILDS = {"V1.0.3 Sep 6 2026 23:18:16", "V1.0.3 Nov 11 2026 00:21:02"}
 
 
@@ -185,6 +186,7 @@ class Screen:
         self.frame_page: int | None = None
         self.use_dual_hid = True
         self.dual_hid_serialized = False
+        self.dual_hid_concurrent_error: str | None = None
         self.dual_hid_frames = 0
         self.dual_hid_error: str | None = None
         self._dual_supported = False
@@ -353,7 +355,8 @@ class Screen:
                 build = self.version().build
             except OSError:  # optional stock query timed out or failed
                 build = ""
-            self.dual_hid_serialized = " ".join(build.split()) not in _V6_CONCURRENT_BUILDS
+            self.dual_hid_serialized = (platform == "darwin" or self.dual_hid_serialized
+                                        or " ".join(build.split()) not in _V6_CONCURRENT_BUILDS)
         else:
             self.dual_hid_serialized = False
         self._dual_supported = dual_supported
@@ -666,6 +669,34 @@ class Screen:
             raise ValueError(f"frame of {len(stream)} bytes exceeds max_frame_bytes {hello.max_frame_bytes}")
         return stream
 
+    def _transfer_dual(self, stream_type: int, stream: bytes, tag: int, trace: _FrameAttempt | None) -> FrameDone:
+        def send(serialized: bool) -> FrameDone:
+            # Rebuild from the original bytes with a fresh cookie and the same page tag.
+            frame = dual.build_frame(stream_type, stream, tag, serialized=serialized)
+            self._drain()
+            return dual.transfer(self._t, frame, self._timeouts.reply, self._timeouts.frame_done,
+                                 on_stage=(lambda stage: self._trace.mark(trace, stage, "dual")) if trace else None)
+
+        try:
+            return send(self.dual_hid_serialized)
+        except (OSError, ProtocolError) as first:
+            if platform != "win32" or self.capabilities.patch_version != 6 or self.dual_hid_serialized:
+                raise
+            stage = getattr(first, "dual_hid_stage", "session")
+            self.dual_hid_concurrent_error = f"{stage}: {first}"
+            if self._t.lost is not None or not getattr(first, "dual_hid_retry_ready", False):
+                # A disconnect can precede the reader's error. Retry serialized
+                # on the next connection instead of starting another transfer here.
+                raise
+            _log.warning("Concurrent HID failed, retrying serialized: %s", self.dual_hid_concurrent_error)
+            self.dual_hid_serialized = True
+            try:
+                return send(True)
+            except (OSError, ProtocolError) as retry:
+                if trace is not None:
+                    self._trace.fail(trace, first, stage)
+                raise retry from first
+
     def _send_stream(self, stream_type: int, stream: bytes, persistent: bool = False,
                      on_progress: Callable[[int, int], None] | None = None,
                      ack_timeout: float | None = None, *, frame_errors: list[Exception] | None = None,
@@ -681,12 +712,8 @@ class Screen:
                 page = self.frame_page if self.capabilities.page_tag and stream[:2] != c.CACHE_STREAM_MAGIC else None
                 if page is not None and not 0 <= page < c.MAX_HOST_PAGES:
                     raise ValueError("invalid host page")
-                frame = dual.build_frame(stream_type, stream, 0 if page is None else page + 1,
-                                         serialized=self.dual_hid_serialized)
-                self._drain()
                 try:
-                    done = dual.transfer(self._t, frame, self._timeouts.reply, self._timeouts.frame_done,
-                                         on_stage=(lambda stage: self._trace.mark(trace, stage, "dual")) if trace else None)
+                    done = self._transfer_dual(stream_type, stream, 0 if page is None else page + 1, trace)
                 except (OSError, ProtocolError) as exc:
                     stage = getattr(exc, "dual_hid_stage", "session")
                     if trace is not None:
