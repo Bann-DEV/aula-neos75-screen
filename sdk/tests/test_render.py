@@ -280,6 +280,19 @@ def test_live_socket_never_shared_in_flight_or_returned_after_close(live_page, c
         assert len(sockets) == 2 and sockets[1].makefile.call_count == 2
 
 
+def test_cdp_retries_only_missing_screenshot_once():
+    page = Mock()
+    missing = cdp.CDPError("Unable to capture screenshot")
+    page.send.side_effect = [missing, {"data": "YWJj"}]
+    assert cdp.Page.screenshot(page) == b"abc"
+    page.send.side_effect = [missing, missing]
+    with pytest.raises(cdp.CDPError, match="Unable to capture"):
+        cdp.Page.screenshot(page)
+    page.send.side_effect = [cdp.CDPError("Target crashed")]
+    with pytest.raises(cdp.CDPError, match="Target crashed"):
+        cdp.Page.screenshot(page)
+
+
 def test_cdp_evaluate_forwards_timeout():
     page = Mock()
     page.send.return_value = {"result": {"value": False}}

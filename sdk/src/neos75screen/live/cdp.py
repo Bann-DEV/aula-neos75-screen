@@ -401,9 +401,16 @@ class Page:
     def screenshot(self) -> bytes:
         """The viewport as PNG (still lossless). optimizeForSpeed: Chrome compresses less and encodes about twice as
         fast; measured 2026-11-10 at 12 fps, Chrome's CPU for capturing went from 0.29 to 0.12 of a core."""
-        data = self.send("Page.captureScreenshot", {"format": "png", "captureBeyondViewport": False,
-                                                    "optimizeForSpeed": True})["data"]
-        return base64.b64decode(data)
+        params = {"format": "png", "captureBeyondViewport": False, "optimizeForSpeed": True}
+        try:
+            result = self.send("Page.captureScreenshot", params)
+        except CDPError as exc:
+            if str(exc) != "Unable to capture screenshot":
+                raise
+            # A new background tab can briefly have no compositor surface on Windows.
+            time.sleep(.08)
+            result = self.send("Page.captureScreenshot", params)
+        return base64.b64decode(result["data"])
 
     def close(self) -> None:
         try:
