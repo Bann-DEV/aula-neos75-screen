@@ -30,9 +30,10 @@ from ..live import runner as runner_module, state_provider, timer_provider
 from ..live.platform_mac import helper_path
 from ..live.providers import ExternalMedia
 from ..live.runner import WidgetRunner
+from .companions import Companions
 from .standby import Standby
 from . import API_VERSION, catalog
-from .paths import Settings, cache_dir, data_dir, pages_file, remaining_reboot_silence
+from .paths import Settings, cache_dir, data_dir, pages_file, remaining_reboot_silence, state_dir
 
 RETRY_S = 3.0
 APPEAR_WAIT_S = 20.0  # a re-enumerated MCU may still be in its stock boot animation
@@ -304,6 +305,9 @@ class Engine:
         self._fake_module = None
         self.external_media = ExternalMedia()
         self.feeds = feeds_mod.FeedHub(on_change=self._on_feed_change)
+        self.state_dir = state_dir(self.config.parent, self.log)
+        self.companions = Companions(self.feeds, self.state_dir / "companions.json",
+                                     on_change=lambda: self.bus.publish("companions"))
         self.feed_policy = feeds_mod.FeedPolicy(self.settings.feed_grants)
         self.action_router = actions_mod.ActionRouter(
             on_control=self._dispatch_control_action,
@@ -390,16 +394,16 @@ class Engine:
             media_history_provider.MediaHistoryProvider(self.feeds, cache_root=root, log=self.log),
             typing_provider.TypingProvider(self.feeds, cache_root=root, log=self.log),
             radio_provider.RadioProvider(
-                self.feeds, cache_root=root, log=self.log,
+                self.feeds, cache_root=self.state_dir, log=self.log,
                 on_change=lambda payload: self.bus.publish("radio", payload),
             ),
             pip_provider.PipProvider(
                 self.feeds, cache_root=root, log=self.log,
                 on_change=lambda payload: self.bus.publish("pip", payload),
             ),
-            state_provider.StateStoreProvider(self.feeds, cache_root=root, log=self.log, cycle_scoped=True),
+            state_provider.StateStoreProvider(self.feeds, cache_root=self.state_dir, log=self.log, cycle_scoped=True),
             timer_provider.TimerProvider(
-                self.feeds, cache_root=root, log=self.log, on_status_link=self._on_timer_status_link, cycle_scoped=True
+                self.feeds, cache_root=self.state_dir, log=self.log, on_status_link=self._on_timer_status_link, cycle_scoped=True
             ),
         )
         for provider in providers:
@@ -1274,12 +1278,30 @@ class Engine:
         return token.lower()
 
     def _on_foreground_change(self, widget: library.Widget | None, active: bool) -> None:
+        current = widget if active else None
+        info = catalog.describe(current.stem, current.path, self.settings.dirs) if current else {}
+        companion = info.get("companion")
+        opts = dict(parse_qsl(current.query, keep_blank_values=True)) if current and companion else {}
+        self.companions.foreground(companion, {
+            opt["key"]: opts.get(opt["key"], catalog._option_default(opt))
+            for opt in info.get("options", ()) if companion and opt.get("key")
+        }, current.stem if current and companion else None)
+        builtin = current and feeds_mod.is_builtin_page(current.path)
+        pip = self.pip_provider()
+        if pip:
+            pip.set_foreground(bool(builtin and current.stem == "neos_pip"))
+        radio = self.radio_provider()
+        if radio:
+            radio.set_foreground(bool(builtin and current.stem == "neos_radio"))
         if widget is None or not active:
             self.action_router.set_foreground([], control=None, active=False)
             return
-        info = catalog.describe(widget.stem, widget.path, self.settings.dirs)
         page_actions = info.get("actions") or []
         control = self._resolve_control_target(widget, info.get("control"))
+        if control and control.split(":")[0] == "companion":
+            control = f"companion:{companion}" if companion and control == "companion" else None
+        elif control in ("pip", "radio") and not builtin:
+            control = None
         self.action_router.set_foreground(page_actions, control=control, active=True)
         if control:
             prov_name = control.split(":", 1)[0]
@@ -1326,6 +1348,8 @@ class Engine:
     def _dispatch_control_action(self, control_target: str, action_id: str, meta: dict[str, Any]) -> dict[str, Any]:
         target = (control_target or "").strip().lower()
         params = dict(meta.get("params") or {})
+        if target.startswith("companion:"):
+            return self.companions.dispatch(target.partition(":")[2], action_id)
         if target.startswith("state:"):
             params["namespace"] = target[len("state:"):]
             return self.invoke_capability("state", action_id, params)
@@ -1763,6 +1787,9 @@ class Engine:
                 self._record_display("sample", self._screen)
                 self._update_verification()
                 self.feeds.expire_due()
+                self.companions.expire()
+                if pip := self.pip_provider():
+                    pip.expire()
                 keyboard = self._keyboard()
                 if keyboard != self.keyboard:
                     self.keyboard = keyboard

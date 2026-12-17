@@ -243,4 +243,6 @@ Built-in capability, stateful runtime & feed platform:
 - `PUT/DELETE /api/widget/feeds/{channel}` (header `X-Neos75-Token` required) accepts `agent[:slug]`, `status[:slug]`, and generic JSON `custom:<slug>` (16 KiB max, depth <= 6, optional TTL).
 - Custom HTML pages can subscribe to `traffic`, `weather*`, `timer`, `state:*`, `status*`, and `custom:*` by default (`data-feeds="state:my_app" data-control="state:my_app"` -> `widgetFeed("state:my_app")?.data`). Sensitive topics (`keymap`, `calendar`, `audio`, `lyrics`, `media_history`, `typing`, `agent*`) require explicit `settings.feed_grants` (e.g. `data-feeds="media_history"` -> `widgetFeed("media_history")?.items`).
 
+For a bundle of pages or an independent companion process, read the [page plugin guide](../../../docs/PAGE_PLUGINS.md). Use `neos75.json`, the scoped pairing API and the bundled `examples/storage` sample. Never embed the service token in a plugin or start an untrusted program.
+
 For scripts or custom integrations talking directly to `127.0.0.1:47575` (`X-Neos75-Token` from `service.json`), see [API.md](../../../sdk/src/neos75screen/service/API.md).

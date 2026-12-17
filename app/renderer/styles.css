@@ -1859,3 +1859,33 @@ button.pill.fw-cta:active { opacity: .92; }
   .kb-key.sel, .pill.active { outline: 2px solid Highlight; outline-offset: 1px; }
   .theme-dot, .theme-swatch { forced-color-adjust: none; }
 }
+
+/* Shared controls in the live screen and page drawer. */
+.page-service { display: grid; gap: 10px; min-width: 0; font-size: 13px; }
+.page-service[hidden], .ps-row[hidden], .page-service [hidden] { display: none; }
+#screen-service, #radio-background { margin-top: 14px; padding-block: 12px; border-block: 1px solid var(--line); }
+.ps-row { display: flex; gap: 8px; min-width: 0; align-items: center; }
+.ps-row .pill { flex: none; min-height: 30px; padding-inline: 13px; font-size: 13px; }
+.page-service .field { width: 100%; min-width: 0; height: 34px; font-size: 13px; }
+.page-service textarea.field { height: auto; resize: vertical; padding: 8px 12px; }
+.ps-fill, .ps-status, .ps-row .field { flex: 1; min-width: 0; }
+.ps-fill { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ps-status, .ps-level, .ps-more, .ps-results { color: var(--dim); font-size: 13px; }
+.ps-status { text-align: right; line-height: 1.4; }
+.ps-status.is-error { color: var(--red); }
+.ps-level { min-width: 36px; text-align: right; font-variant-numeric: tabular-nums; }
+.ps-check { display: flex; gap: 7px; align-items: center; }
+.ps-check input { accent-color: var(--accent); }
+.ps-live { width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
+#plugin-list { display: grid; gap: 12px; justify-items: start; }
+#plugin-list .ps-more { width: 100%; }
+#plugin-list summary { font-size: 15px; font-weight: 600; color: var(--text); }
+#plugin-list .ps-row:last-child { margin-top: 16px; }
+.ps-more summary { cursor: pointer; width: fit-content; }
+.ps-more summary:hover { color: var(--text); }
+.ps-more > :not(summary), #companion-list .ps-row + .ps-row { margin-top: 10px; }
+.ps-results:empty { display:none; }
+.ps-results { max-height: 160px; overflow: auto; }
+.ps-results .ps-row { padding-block: 3px; }
+.page-service code { user-select: text; font-size: 14px; }
+.view.configuring-standby :is(#screen-service, #radio-background) { display:none; }

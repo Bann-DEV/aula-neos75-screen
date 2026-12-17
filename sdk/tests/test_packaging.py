@@ -579,3 +579,23 @@ def test_build_app_windows_ebusy_preload_and_io_retry(tmp_path, monkeypatch):
     with pytest.raises(FileNotFoundError):
         mod._retry_win_io(missing, attempts=5, base_delay=0.01)
     assert enoent_calls["n"] == 1
+
+
+def test_state_import_is_one_way_and_retains_legacy_files(tmp_path, monkeypatch):
+    from neos75screen.service.paths import cache_dir, state_dir
+    from neos75screen.live import plugins
+
+    monkeypatch.setenv("NEOS75_HOME", str(tmp_path))
+    cache_dir().mkdir()
+    old = cache_dir() / "widget_state.json"
+    old.write_text('{"tea":42}')
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "timer_state.json").write_text("{}")
+    (cache_dir() / "timer_state.json").write_text('{"stale":true}')
+    assert plugins.root() == tmp_path / "plugins"
+    assert state_dir(tmp_path) == state
+    assert json.loads((state / old.name).read_text()) == {"tea": 42}
+    assert (state / "timer_state.json").read_text() == "{}"
+    (state / old.name).unlink()
+    assert not (state_dir(tmp_path) / old.name).exists() and old.exists()

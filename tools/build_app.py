@@ -714,6 +714,8 @@ def design(res_dir: Path | None = None, *, sync_fonts: bool = True) -> None:
     fake.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / "sdk" / "tests" / "fake_device.py", fake / "fake_device.py")
     copy_skill(base / "skill")
+    shutil.copytree(ROOT / "examples" / "storage", base / "examples" / "storage", dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".*"))
 
 
 def copy_skill(target: Path) -> None:
@@ -721,9 +723,13 @@ def copy_skill(target: Path) -> None:
     shutil.copytree(ROOT / ".claude" / "skills" / "neos75-screen", target, dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     api = "sdk/src/neos75screen/service/API.md"
-    shutil.copy2(ROOT / api, target / "API.md")
+    guide = "docs/PAGE_PLUGINS.md"
+    shutil.copy2(ROOT / guide, target / "PAGE_PLUGINS.md")
+    api_doc = (ROOT / api).read_text(encoding="utf-8").replace(f"](../../../../{guide})", "](PAGE_PLUGINS.md)")
+    (target / "API.md").write_text(api_doc, encoding="utf-8", newline="\n")
     entry = target / "SKILL.md"
     text = entry.read_text(encoding="utf-8").replace(f"](../../../{api})", "](API.md)")
+    text = text.replace(f"](../../../{guide})", "](PAGE_PLUGINS.md)")
     entry.write_text(text, encoding="utf-8", newline="\n")
 
 

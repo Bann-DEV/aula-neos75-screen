@@ -9,31 +9,8 @@
   const cvs = document.getElementById("cvs");
   const ctx = cvs.getContext("2d", { alpha: false });
 
-  let stream = null;
-  let timer = null;
+  let cfg, stream;
   let busy = false;
-  let activeKey = "";
-  let cfg = { base: "", token: "", sourceId: "", sourceName: "", fit: "cover", fps: 20, quality: 74 };
-
-  function stopTracks() {
-    if (timer) { clearInterval(timer); timer = null; }
-    if (stream) {
-      for (const t of stream.getTracks()) t.stop();
-      stream = null;
-    }
-    vid.srcObject = null;
-    activeKey = "";
-    busy = false;
-  }
-
-  function reportError(message) {
-    if (!cfg.base || !cfg.token) return;
-    fetch(`${cfg.base}/api/pip/status`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Neos75-Token": cfg.token },
-      body: JSON.stringify({ error: message || null, stopped: !!message }),
-    }).catch(() => {});
-  }
 
   function drawFrame() {
     const vw = vid.videoWidth || 0;
@@ -72,8 +49,7 @@
         headers: {
           "Content-Type": "image/jpeg",
           "X-Neos75-Token": cfg.token,
-          "X-Pip-Source-Id": encodeURIComponent(cfg.sourceId || ""),
-          "X-Pip-Source-Name": encodeURIComponent(cfg.sourceName || ""),
+          "X-Pip-Capture": cfg.captureId,
         },
         body: buf,
       });
@@ -81,45 +57,30 @@
     finally { busy = false; }
   }
 
-  window.neos75PipStart = async (next) => {
-    if (!next || !next.sourceId) {
-      stopTracks();
-      return;
-    }
-    const key = `${next.sourceId}|${next.fps}`;
-    cfg = { ...cfg, ...next };
-    if (stream && activeKey === key) return;
-    stopTracks();
-    activeKey = key;
-    const fps = Math.max(8, Math.min(30, Number(cfg.fps || 20)));
+  window.neos75PipStart = async next => {
+    cfg = next;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
-        video: {
-          mandatory: {
-            chromeMediaSource: "desktop",
-            chromeMediaSourceId: cfg.sourceId,
-            maxWidth: 640,
-            maxHeight: 480,
-            maxFrameRate: fps,
-          },
-        },
+        video: { mandatory: {
+          chromeMediaSource: "desktop", chromeMediaSourceId: cfg.sourceId,
+          maxWidth: 960, maxHeight: 720, maxFrameRate: cfg.fps,
+        } },
       });
+      const track = stream.getVideoTracks()[0];
+      const ended = new Promise(resolve => track.addEventListener("ended", () => resolve(null), { once: true }));
       vid.srcObject = stream;
       await vid.play();
-      const track = stream.getVideoTracks()[0];
-      if (track) track.addEventListener("ended", () => { stopTracks(); reportError(null); });
-      timer = setInterval(pumpOnce, Math.max(33, Math.round(1000 / fps)));
-    } catch (err) {
-      stopTracks();
-      const raw = err && err.message ? err.message : String(err || "采集启动失败");
-      const msg = /denied|permission/i.test(raw) ? "缺少屏幕录制权限，请在系统设置中授权后重试" : `窗口采集失败：${raw}`;
-      reportError(msg);
+      if (track.readyState === "ended") return null;
+      const timer = setInterval(pumpOnce, Math.round(1000 / cfg.fps));
+      await ended;
+      clearInterval(timer);
+      return null;
+    } catch {
+      return "无法采集，请检查屏幕录制权限后重试";
+    } finally {
+      if (stream) stream.getTracks().forEach(track => track.stop());
     }
-  };
-
-  window.neos75PipStop = () => {
-    stopTracks();
   };
 })();
 </script></body></html>

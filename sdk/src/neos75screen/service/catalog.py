@@ -580,6 +580,13 @@ def describe(name: str, path: Path, dirs: Sequence[Path] = ()) -> dict:
         "path": str(path),
         "mtime": st.st_mtime if st is not None else 0,
     }
+    if group in ("custom", "extra"):
+        from ..live import feeds
+        if feeds.has_companion(path):
+            from ..live import plugins
+            entry["companion"] = feeds.companion_id(path)
+            if service := plugins.binding(path):
+                entry["service"] = service
     if start < limit < MAX_FPS:
         entry["max_fps"] = limit
     if (spec := attrs.get("data-feeds")):

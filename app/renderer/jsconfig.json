@@ -17,6 +17,7 @@
     "keyboard.js",
     "bindings.js",
     "standby.js",
+    "page-services.js",
     "app.js",
     "mac-guide.js"
   ]

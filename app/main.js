@@ -20,7 +20,7 @@ const { createUpdater, isPrereleaseVersion, resolveUpdateChannel, resolveUpdateS
 const { ensurePackagedCustomDir } = require(path.join(__dirname, "main", "custom-dir"));
 const { createMacGuideController } = require(path.join(__dirname, "main", "mac-guide"));
 
-app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
+const { createMediaEvents } = require(path.join(__dirname, "main", "media-events"));
 
 /** @type {typeof import("./main/platform")} */
 const { createPlatformAdapter } = require(path.join(__dirname, "main", "platform"));
@@ -347,6 +347,7 @@ async function ensureService() {
   proc.on("exit", code => {
     if (child !== proc) return;
     child = null;
+    mediaEvents.close();
     renderBridge?.clearPages();
     if (quitting || deliberate) return;
     // died on its own (2026-11-08: a native crash): start it again, unless it keeps dying
@@ -376,69 +377,12 @@ async function ensureService() {
   throw new Error(`屏幕服务没有启动，见 ${logPath}`);
 }
 
-/** @returns {Promise<ServiceInfo>} */
-const radioAudio = createRadioAudioController({ BrowserWindow });
 const pipCapture = createPipCaptureController({ BrowserWindow, desktopCapturer, request });
-/** @type {http.ClientRequest | null} */
-let mediaEventsReq = null;
-/** @type {NodeJS.Timeout | null} */
-let mediaEventsRetry = null;
+const mediaEvents = createMediaEvents({
+  audio: createRadioAudioController({ BrowserWindow }), pip: pipCapture,
+});
 
-function disconnectMediaEvents() {
-  if (mediaEventsRetry) { clearTimeout(mediaEventsRetry); mediaEventsRetry = null; }
-  if (mediaEventsReq) { try { mediaEventsReq.destroy(); } catch { /* ignore */ } mediaEventsReq = null; }
-}
-
-/** @param {ServiceInfo} svc */
-function connectMediaEvents(svc) {
-  disconnectMediaEvents();
-  if (quitting || SHOTS || !svc) return;
-  const base = `http://127.0.0.1:${svc.port}`;
-  request(svc.port, "GET", "/api/radio", svc.token)
-    .then(state => { if (!quitting && state && !state.error) radioAudio.sync({ base, token: svc.token, state }); })
-    .catch(() => {});
-  request(svc.port, "GET", "/api/pip", svc.token)
-    .then(state => { if (!quitting && state && !state.error) pipCapture.sync(svc, state); })
-    .catch(() => {});
-
-  const req = http.get(
-    { host: "127.0.0.1", port: svc.port, path: "/api/events", headers: { "X-Neos75-Token": svc.token } },
-    res => {
-      let buf = "";
-      res.setEncoding("utf8");
-      res.on("data", chunk => {
-        buf += chunk;
-        let idx;
-        while ((idx = buf.indexOf("\n\n")) !== -1) {
-          const block = buf.slice(0, idx);
-          buf = buf.slice(idx + 2);
-          for (const line of block.split("\n")) {
-            if (!line.startsWith("data: ")) continue;
-            try {
-              const evt = JSON.parse(line.slice(6));
-              if (evt.type === "radio") radioAudio.sync({ base, token: svc.token, state: evt });
-              else if (evt.type === "pip") pipCapture.sync(svc, evt);
-            } catch { /* ignore malformed SSE line */ }
-          }
-        }
-      });
-      res.on("end", () => {
-        if (mediaEventsReq === req) mediaEventsReq = null;
-        if (!quitting && service && service.pid === svc.pid) {
-          mediaEventsRetry = setTimeout(() => connectMediaEvents(svc), 2000);
-        }
-      });
-    },
-  );
-  req.on("error", () => {
-    if (mediaEventsReq === req) mediaEventsReq = null;
-    if (!quitting && service && service.pid === svc.pid) {
-      mediaEventsRetry = setTimeout(() => connectMediaEvents(svc), 3000);
-    }
-  });
-  mediaEventsReq = req;
-}
-
+/** @returns {Promise<ServiceInfo>} */
 function recoverService({ resetCrashes = false, notify = false } = {}) {
   if (quitting || installingUpdate || flasherState.active || isFirmwareLockActive()) {
     return Promise.reject(new Error("当前无法重启后台服务"));
@@ -451,7 +395,7 @@ function recoverService({ resetCrashes = false, notify = false } = {}) {
   const task = started.then(next => {
     service = { ...next, spawned: next.spawned || !!(prev && prev.spawned && prev.pid === next.pid) };
     const changed = !prev || prev.pid !== service.pid || prev.port !== service.port || prev.token !== service.token;
-    if (changed) connectMediaEvents(service);
+    if (changed && !SHOTS && desktopCapturer) mediaEvents.connect(service);
     if (notify && changed && win && !win.isDestroyed()) {
       win.webContents.send("service-restarted", { service, code: 0 });
     }
@@ -757,6 +701,7 @@ ipcMain.handle("info", async () => {
            version: app.getVersion(), isPrerelease: isPrereleaseVersion(app.getVersion()),
            updateChannel: appSettings.updateChannel, updateSource: appSettings.updateSource, mirrorHost: MIRROR_HOST,
            dataDir: dataDir(), skillFile, apiDoc, customDir,
+           examplePlugin: path.join(ROOT, "examples", "storage"),
            autostartSupported: platform.autostartSupported, shots: !!SHOTS, justUpdated, updateInfo: getUpdateCache(),
            updateProgress: snapshotUpdateJob(),
            latestFirmwarePatchVersion: LATEST_PATCH_VERSION, latestFirmwareFlags: LATEST_FLAGS,
@@ -985,7 +930,7 @@ ipcMain.handle("restart-service", () => recoverService({ resetCrashes: true }));
 ipcMain.handle("pip-refresh-sources", async e => {
   if (!isMainWindowFrame(e)) return [];
   try {
-    return await pipCapture.refreshSources(service);
+    return await pipCapture.refreshSources();
   } catch {
     return [];
   }
@@ -1050,6 +995,11 @@ async function takeShots() {
   await run("window.__shots.ready(60000)");
   await wait(1200);
   await shot("03-add-page.png");
+  for (const page of ["neos_radio", "neos_pip", ...(process.env.NEOS75_SHOTS_PLUGIN ? ["storage_meter"] : [])]) {
+    await run("window.__shots.closeAll(); window.__shots.openLibraryItem('" + page + "')");
+    await run("window.__shots.ready(60000)");
+    await shot("30-" + page + ".png");
+  }
   const sampleMedia = [path.join(ART, "page2_bg.jpg"), path.join(__dirname, "assets", "ring.png")].find(p => fs.existsSync(p)) || "";
   await run(`window.__shots.closeAll(); window.__shots.openPage5(${JSON.stringify({ path: sampleMedia })})`);
   await wait(800);
@@ -1085,6 +1035,10 @@ async function takeShots() {
     await wait(900);
     await shot(file);
   }
+  await run('document.querySelector("[data-settings=plugins]").click()');
+  await wait(400);
+  await shot("31-plugins.png");
+  await run('document.querySelector("[data-settings=general]").click()');
   for (const [theme, file] of [["selene", "13-theme-selene.png"], ["venus", "14-theme-venus.png"], ["athena", "15-theme-athena.png"]]) {
     await run(`window.__shots.setTheme('${theme}'); window.__shots.view('keys')`);
     await run("window.__shots.keyboardReady()");
@@ -1320,9 +1274,7 @@ if (!app.requestSingleInstanceLock()) {
       return;
     }
     quitting = true;
-    disconnectMediaEvents();
-    radioAudio.close();
-    pipCapture.close();
+    mediaEvents.close();
     macGuide?.close();
     abortActiveUpdate();
     if (autoUpdateTimer) {

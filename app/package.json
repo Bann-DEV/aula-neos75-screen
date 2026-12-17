@@ -48,6 +48,7 @@
     "@fontsource/vt323": "5.3.1",
     "cn-fontsource-yozai-medium-regular": "1.0.9",
     "electron-updater": "^6.8.11",
+    "hls.js": "^1.7.5",
     "misans": "^5.0.0"
   },
   "devDependencies": {

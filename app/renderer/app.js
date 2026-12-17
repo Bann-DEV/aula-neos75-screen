@@ -1365,8 +1365,10 @@ function renderScreenActions() {
   const idx = shown ? r.page_index : -1;
   const page = idx >= 0 ? S.pages[idx] : null;
   const w = page ? widget(page.name) : null;
+  if (typeof pageServices !== "undefined") pageServices.mount("screen-service", w);
   const actions = w && Array.isArray(w.actions)
-    ? w.actions.filter(a => a && typeof a.id === "string" && a.id)
+    ? w.actions.filter(a => a && typeof a.id === "string" && a.id &&
+      !(w.group === "neos" && w.name === "neos_pip" && a.id === "stop"))
     : [];
   if (!page || !actions.length) {
     host.classList.add("hidden");
@@ -1806,6 +1808,7 @@ function closeDrawer() {
   if (!S.drawer) return;
   const { index, name } = S.drawer;
   S.drawer = null;
+  if (typeof pageServices !== "undefined") pageServices.mount("drawer-service", null);
   clearTimeout(drawerPreviewTimer);
   if (drawerCrop) drawerCrop.clear();
   $("#d-crop-stage")?.classList.add("hidden");
@@ -2295,157 +2298,8 @@ function renderOptions() {
       updateDrawerPreview();
     },
   });
-  if (d.name === "neos_radio") rows.push(buildRadioDrawerPanel());
-  else if (d.name === "neos_pip") rows.push(buildPipDrawerPanel());
   form.replaceChildren(...rows);
-}
-
-function buildRadioDrawerPanel() {
-  const wrap = el("div", "field");
-  wrap.style.marginTop = "12px";
-  const statusLine = el("div", "hint", "正在读取电台状态…");
-  const select = el("select");
-  const ctrlRow = el("div", "row");
-  ctrlRow.style.gap = "8px";
-  ctrlRow.style.marginTop = "8px";
-  const prevBtn = el("button", "ghost", "上一台"); prevBtn.type = "button";
-  const playBtn = el("button", "pill primary", "播放"); playBtn.type = "button";
-  const nextBtn = el("button", "ghost", "下一台"); nextBtn.type = "button";
-  ctrlRow.append(prevBtn, playBtn, nextBtn);
-
-  const volRow = el("div", "row");
-  volRow.style.gap = "8px";
-  volRow.style.marginTop = "8px";
-  volRow.style.alignItems = "center";
-  const volLabel = el("span", "hint", "音量 75%");
-  const volInput = el("input");
-  volInput.type = "range"; volInput.min = "0"; volInput.max = "100"; volInput.value = "75";
-  volInput.style.flex = "1";
-  volRow.append(volLabel, volInput);
-
-  const adv = el("details");
-  adv.style.marginTop = "10px";
-  const sum = el("summary", "hint", "导入 M3U / 添加或搜索电台");
-  sum.style.cursor = "pointer";
-  const advBody = el("div");
-  advBody.style.marginTop = "8px";
-  const m3uArea = el("textarea");
-  m3uArea.rows = 3;
-  m3uArea.placeholder = "粘贴 .m3u / .m3u8 内容或直接粘贴电台直链 URL";
-  m3uArea.style.width = "100%";
-  const advBtns = el("div", "row");
-  advBtns.style.gap = "8px";
-  advBtns.style.marginTop = "6px";
-  const importBtn = el("button", "ghost", "导入列表"); importBtn.type = "button";
-  const resetBtn = el("button", "ghost", "恢复内置电台"); resetBtn.type = "button";
-  advBtns.append(importBtn, resetBtn);
-  advBody.append(m3uArea, advBtns);
-  adv.append(sum, advBody);
-
-  wrap.append(el("label", "", "后台电台控制"), statusLine, select, ctrlRow, volRow, adv);
-
-  function paint(r) {
-    if (!r || !r.station) return;
-    const list = r.stations || [];
-    select.replaceChildren(...list.map(s => {
-      const opt = el("option", "", `${s.freq} · ${s.name}（${s.group}）`);
-      opt.value = s.id;
-      if (s.id === r.station.id) opt.selected = true;
-      return opt;
-    }));
-    playBtn.textContent = r.playing ? "暂停" : "播放";
-    volInput.value = String(r.volume ?? 75);
-    volLabel.textContent = r.muted ? "已静音" : `音量 ${r.volume ?? 75}%`;
-    statusLine.textContent = r.error
-      ? `错误：${r.error}`
-      : r.playing
-        ? `正在后台播放：${r.station.name}（切页不断流）`
-        : `待机：${r.station.name}`;
-  }
-
-  async function act(action, params = {}) {
-    try { paint(await api("POST", "/api/radio/action", { action, params })); }
-    catch (e) { toast(e.message || "电台操作失败"); }
-  }
-  prevBtn.onclick = () => act("prev");
-  nextBtn.onclick = () => act("next");
-  playBtn.onclick = () => act("toggle");
-  select.onchange = () => act("select", { id: select.value, play: true });
-  volInput.onchange = () => act("set_volume", { volume: Number(volInput.value) });
-  importBtn.onclick = async () => {
-    const text = m3uArea.value.trim();
-    if (!text) return;
-    try {
-      const res = await api("POST", "/api/radio/import-m3u", { text });
-      m3uArea.value = "";
-      paint(res.radio);
-      toast(`已导入 ${res.added} 个电台`);
-    } catch (e) { toast(e.message || "导入失败"); }
-  };
-  resetBtn.onclick = async () => {
-    try { paint(await api("POST", "/api/radio/stations/reset")); toast("已恢复内置电台"); }
-    catch (e) { toast(e.message || "重置失败"); }
-  };
-  api("GET", "/api/radio").then(paint).catch(() => { statusLine.textContent = "后台服务未连接"; });
-  return wrap;
-}
-
-function buildPipDrawerPanel() {
-  const wrap = el("div", "field");
-  wrap.style.marginTop = "12px";
-  const statusLine = el("div", "hint", "正在读取画中画状态…");
-  const modeSel = el("select");
-  for (const [val, txt] of [["auto_pip", "自动捕捉浏览器画中画小窗"], ["window", "指定桌面窗口"], ["screen", "指定屏幕"]]) {
-    const o = el("option", "", txt); o.value = val; modeSel.append(o);
-  }
-  const winRow = el("div", "row");
-  winRow.style.gap = "8px";
-  winRow.style.marginTop = "8px";
-  const winSel = el("select");
-  winSel.style.flex = "1";
-  const refreshBtn = el("button", "ghost", "刷新窗口"); refreshBtn.type = "button";
-  winRow.append(winSel, refreshBtn);
-
-  wrap.append(el("label", "", "投屏采集源"), statusLine, modeSel, winRow);
-
-  function paint(p) {
-    if (!p) return;
-    modeSel.value = p.mode || "auto_pip";
-    winRow.classList.toggle("hidden", modeSel.value === "auto_pip");
-    const sources = (p.sources || []).filter(s => modeSel.value === "screen" ? s.kind === "screen" : s.kind === "window");
-    winSel.replaceChildren(
-      el("option", "", sources.length ? "请选择采集目标…" : "未检测到可用窗口，请点击刷新"),
-      ...sources.map(s => {
-        const o = el("option", "", s.is_pip ? `[画中画] ${s.name}` : s.name);
-        o.value = s.id;
-        if (s.id === p.source_id) o.selected = true;
-        return o;
-      }),
-    );
-    statusLine.textContent = p.error
-      ? `错误：${p.error}`
-      : p.streaming
-        ? `直推中：${p.active_source_name || "视频画面"} · ${p.actual_fps || p.fps} fps`
-        : "待机：切到此页并开启浏览器画中画即可自动投屏";
-  }
-
-  async function save(patch) {
-    try { paint(await api("PUT", "/api/pip", patch)); }
-    catch (e) { toast(e.message || "保存画中画设置失败"); }
-  }
-  modeSel.onchange = () => save({ mode: modeSel.value });
-  winSel.onchange = () => {
-    const opt = winSel.selectedOptions[0];
-    if (winSel.value) save({ mode: modeSel.value, source_id: winSel.value, source_name: opt ? opt.textContent : "" });
-  };
-  refreshBtn.onclick = async () => {
-    try {
-      if (window.neos?.pipRefreshSources) await window.neos.pipRefreshSources();
-      paint(await api("GET", "/api/pip"));
-    } catch (e) { toast(e.message || "刷新窗口列表失败"); }
-  };
-  api("GET", "/api/pip").then(paint).catch(() => { statusLine.textContent = "后台服务未连接"; });
-  return wrap;
+  if (typeof pageServices !== "undefined") pageServices.mount("drawer-service", d.widget);
 }
 
 let drawerPreviewTimer = null;
@@ -3672,6 +3526,7 @@ function selectSettings(group) {
     if (target) target.hidden = !active;
   }
   if (group === "capabilities" && S.base) void loadCapabilities();
+  if (group === "plugins" && typeof pageServices !== "undefined") pageServices.settings();
 }
 
 function syncHideDockControl() {
@@ -3691,6 +3546,7 @@ function syncHideDockControl() {
 
 async function openSettings() {
   void refreshMacPermissions();
+  if ($("#s-plugins") && !$("#s-plugins").hidden && typeof pageServices !== "undefined") pageServices.settings();
   void loadCapabilities();
   const [settings, appSettings] = await Promise.all([api("GET", "/api/settings"), window.neos.appSettings()]);
   S.appSettings = appSettings;
@@ -5160,6 +5016,7 @@ function connectEvents() {
   S.events = es;
   es.onmessage = msg => {
     const e = JSON.parse(msg.data);
+    if (typeof pageServices !== "undefined") pageServices.event(e);
     const s = S.status;
     switch (e.type) {
       case "status":
@@ -5329,6 +5186,16 @@ function wireScreenAdd() {
     $("#views").scrollTo({ top: 0, behavior: behavior() });
   };
   $("#btn-add-media").onclick = () => addMediaQuick();
+  if (typeof pageServices !== "undefined") {
+    $("#settings-install-plugin").onclick = () => act(pageServices.install);
+    $("#btn-import-plugin").onclick = async () => {
+      const name = await act(pageServices.install);
+      if (name) {
+        setLibraryFilter("custom");
+        openDrawer({ mode: "add", name });
+      }
+    };
+  }
   $("#btn-add-html").onclick = $("#btn-import-html").onclick = () => importHtmlInteractive();
 }
 

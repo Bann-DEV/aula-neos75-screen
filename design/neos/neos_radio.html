@@ -1,11 +1,10 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="neos75:title" content="网络收音机">
-<meta name="neos75:description" content="后台持续播放国内外网络电台，切页不断流，支持旋钮调台与三种经典电台面板。">
+<meta name="neos75:description" content="用旋钮调台，切换页面后也能继续收听。">
 <meta name="neos75:category" content="music">
 <meta name="neos75:options" content='[
-  {"key":"style","type":"select","label":"面板样式","quick":true,"default":"tuner","choices":[["tuner","Braun 调谐盘"],["vfd","车载 VFD"],["list","预设列表"]]},
-  {"key":"pill","type":"bool","label":"显示页码","on":"","off":"0","default":true}
+  {"key":"style","type":"select","label":"面板样式","quick":true,"default":"tuner","choices":[["tuner","Braun 调谐盘"],["vfd","车载 VFD"],["list","预设列表"]]}
 ]'>
 <meta name="neos75:actions" content='[
   {"id":"toggle","label":"播放 / 暂停","triggers":["screen:primary"]},
@@ -35,7 +34,7 @@ body[data-style="list"] #v-list { display: flex; flex-direction: column; }
 }
 .t-top {
   display: flex; align-items: center; justify-content: space-between;
-  padding-left: 92px; height: 28px;
+  height: 28px;
 }
 .t-badges { display: flex; align-items: center; gap: 8px; }
 .chip {
@@ -87,7 +86,6 @@ body[data-style="list"] #v-list { display: flex; flex-direction: column; }
   position: absolute; top: 8px; bottom: 8px; width: 3px; margin-left: -1.5px;
   background: #ff5a22; border-radius: 2px;
   box-shadow: 0 0 10px rgba(255,90,34,.85), 0 0 2px #fff;
-  transition: left .24s cubic-bezier(.22,1,.36,1);
 }
 .needle::before {
   content: ""; position: absolute; top: -2px; left: -4px;
@@ -119,7 +117,7 @@ body[data-style="list"] #v-list { display: flex; flex-direction: column; }
 }
 .vfd-top {
   display: flex; align-items: center; justify-content: space-between;
-  padding-left: 84px; font-size: 12px; letter-spacing: .12em; color: #2ca89a;
+  font-size: 12px; letter-spacing: .12em; color: #2ca89a;
 }
 .vfd-top .on { color: #5efce4; text-shadow: 0 0 8px rgba(94,252,228,.65); }
 .vfd-top .hot { color: #ff7a45; text-shadow: 0 0 8px rgba(255,122,69,.65); }
@@ -156,7 +154,7 @@ body[data-style="list"] #v-list { display: flex; flex-direction: column; }
 }
 .l-head {
   display: flex; align-items: center; justify-content: space-between;
-  padding-left: 90px; height: 28px; margin-bottom: 12px;
+  height: 28px; margin-bottom: 12px;
 }
 .l-title { font-size: 14px; font-weight: 600; color: #dfe3eb; letter-spacing: .04em; }
 .l-rows { flex: 1; display: flex; flex-direction: column; gap: 7px; }
@@ -200,7 +198,7 @@ body[data-style="list"] #v-list { display: flex; flex-direction: column; }
   </div>
   <div id="t-prog" class="t-prog">按旋钮开始收听 · 旋转切换电台</div>
   <div class="dial-box">
-    <svg id="dial-svg" class="dial-svg" viewBox="0 0 432 96" fill="none"></svg>
+    <svg id="dial-svg" class="dial-svg" preserveAspectRatio="none" viewBox="0 0 432 96" fill="none"></svg>
     <div id="needle" class="needle" style="left:50%"></div>
   </div>
   <div class="t-vu">
@@ -279,24 +277,9 @@ const FALLBACK = {
   ],
 };
 
-function audioLevels(playing, muted, now) {
+function audioLevels(playing, muted) {
   if (!playing || muted) return [0, 0];
-  const bands = DATA.audio && Array.isArray(DATA.audio.bands) ? DATA.audio.bands : null;
-  if (bands && bands.length >= 6) {
-    let l = 0, r = 0;
-    for (let i = 0; i < bands.length; i++) {
-      if (i % 2 === 0) l += Number(bands[i]) || 0;
-      else r += Number(bands[i]) || 0;
-    }
-    l = clamp((l / (bands.length / 2)) * 1.35, 0, 1);
-    r = clamp((r / (bands.length / 2)) * 1.35, 0, 1);
-    if (l > 0.02 || r > 0.02) return [l, r];
-  }
-  const t = now / 260;
-  return [
-    clamp(0.45 + 0.25 * Math.sin(t) + 0.14 * Math.sin(t * 2.3), 0.12, 0.92),
-    clamp(0.42 + 0.26 * Math.cos(t * 1.15) + 0.14 * Math.sin(t * 1.9), 0.12, 0.92),
-  ];
+  return [DATA.lvl_l, DATA.lvl_r].map(level => Math.sqrt(clamp(Number(level) || 0, 0, 1)));
 }
 
 function statusBadge(r) {
@@ -314,13 +297,18 @@ window.render = () => {
   const feed = (DATA.feeds && Object.hasOwn(DATA.feeds, "radio")) ? widgetFeed("radio") : null;
   const r = (feed && typeof feed === "object" && feed.station) ? feed : FALLBACK;
   const st = r.station || FALLBACK.station;
-  const freqNum = parseFloat(st.freq) || 98.0;
-  const freqStr = Number.isFinite(freqNum) ? freqNum.toFixed(1) : String(st.freq || "98.0");
-  const pct = clamp(((freqNum - 88.0) / 20.0) * 100, 3, 97);
+  const freqNum = parseFloat(st.freq);
+  const fm = Number.isFinite(freqNum);
+  const channel = String((r.station_index || 0) + 1).padStart(2, "0");
+  const freqStr = fm ? freqNum.toFixed(1) : channel;
+  const pct = fm ? clamp(((freqNum - 88.0) / 20.0) * 100, 0, 100) : 0;
+  widgetDOM.text(document.querySelector(".t-unit"), fm ? "MHz FM" : "CH");
+  widgetDOM.text(document.querySelector(".vfd-mhz"), fm ? "MHz" : "NET");
+  widgetDOM.text($("v-stereo"), fm ? "FM" : "INTERNET");
+  widgetDOM.style($("needle"), "visibility", fm ? "visible" : "hidden");
   const [badgeText, badgeCls] = statusBadge(r);
-  const now = typeof DATA.now === "number" ? DATA.now : Date.now();
-  const [lvL, lvR] = audioLevels(r.playing, r.muted, now);
-  const subText = r.error || r.program || (r.playing ? (r.status === "buffering" ? "正在连接电台音频流…" : "后台持续播放 · 切页不断流") : "按旋钮开始收听 · 旋转切换电台");
+  const [lvL, lvR] = audioLevels(r.status === "playing", r.muted);
+  const subText = r.error || r.program || (r.playing ? (r.status === "buffering" ? "正在连接电台音频流…" : r.keep_playing ? "后台播放 · 切页不断流" : "切换页面后将暂停") : "按旋钮开始收听 · 旋转切换电台");
 
   if (style === "tuner") {
     widgetDOM.text($("t-status"), badgeText);
@@ -331,7 +319,7 @@ window.render = () => {
     widgetDOM.text($("t-name"), st.name || "网络电台");
     widgetDOM.text($("t-meta"), `${st.bitrate || 128}k · ${String(st.format || "mp3").toUpperCase()}`);
     widgetDOM.text($("t-prog"), subText);
-    widgetDOM.style($("needle"), "left", (4.2 + pct * 0.916).toFixed(2) + "%");
+    widgetDOM.style($("needle"), "left", (100 * 18 / 432 + pct * 396 / 432).toFixed(2) + "%");
     const sigBars = $("t-sig").children;
     const sig = r.playing ? clamp(r.signal || 4, 1, 5) : 0;
     for (let i = 0; i < sigBars.length; i++) {
@@ -373,7 +361,7 @@ window.render = () => {
         : "";
       const esc = s => String(s || "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
       return `<div class="l-row${cur ? " cur" : ""}">
-        <div class="l-freq">${esc(item.freq)}</div>
+        <div class="l-freq">${esc(item.freq || "NET")}</div>
         <div class="l-info"><div class="l-name">${esc(item.name)}</div><div class="l-grp">${esc(item.group)} · ${esc(String(item.format || "mp3").toUpperCase())}</div></div>
         ${eq}
       </div>`;

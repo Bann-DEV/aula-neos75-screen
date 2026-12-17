@@ -1,13 +1,11 @@
 """`neos75d`: localhost-only HTTP/JSON API over the engine (see API.md next to this file).
 
-Security: binds 127.0.0.1 only, checks the Host header (no DNS rebinding), and every call except
-`/api/health` needs the token from the discovery file (`X-Neos75-Token` header or `?token=`), so a web page
-in a browser cannot drive the screen.
+Security: local connections only, Host checks, service credentials for management, and separate
+scoped credentials for paired clients and radio playback.
 """
 from __future__ import annotations
 
 import argparse
-import contextlib
 import hashlib
 import json
 import os
@@ -29,6 +27,7 @@ from . import API_VERSION, DEFAULT_PORT
 from .engine import Engine, dumps
 from .paths import Settings, cache_dir, discovery_file
 from .preview import Previewer, thumbnail
+from . import radio_stream
 
 SSE_PING_S = 15.0
 
@@ -56,6 +55,7 @@ class Service:
     def __init__(self, engine: Engine, port: int = DEFAULT_PORT, token: str | None = None,
                  discovery: Path | None = None, poll_interval: float = 0.05) -> None:
         self.engine = engine
+        self.streams = radio_stream.RadioStreams()
         self.token = token or secrets.token_urlsafe(24)
         self.discovery = discovery
         self.poll_interval = poll_interval
@@ -298,6 +298,29 @@ class Service:
             return e.settings.to_dict()
         if (method, path) == ("PUT", "/api/settings"):
             return e.update_settings(body if isinstance(body, dict) else {})
+        if path == "/api/plugins" or path.startswith("/api/plugins/"):
+            from ..live import plugins
+            try:
+                if method == "GET" and path == "/api/plugins":
+                    return {"plugins": plugins.installed()}
+                if method == "POST" and path in ("/api/plugins/inspect", "/api/plugins/install"):
+                    expected = _field(body, "digest", str) if path.endswith("/install") else None
+                    return plugins.inspect(Path(_field(body, "folder", str)), e.settings.dirs, expected=expected)
+                if method == "DELETE":
+                    return plugins.remove(path.removeprefix("/api/plugins/"), e)
+            except OSError as exc:
+                raise ApiError(400, "请检查插件目录、neos75.json 和文件权限") from exc
+            raise ApiError(404, "未知的插件操作")
+        if path == "/api/companions" and method == "GET":
+            return e.companions.status()
+        if path == "/api/companions/pair" and method == "POST":
+            from ..live import library
+            page = library.widgets(e.settings.dirs).get(_field(body, "page", str))
+            if not page:
+                raise ApiError(404, "找不到此页面")
+            return e.companions.begin(page, self.port)
+        if path.startswith("/api/companions/") and method == "DELETE":
+            return e.companions.revoke(path.removeprefix("/api/companions/"))
         if path == "/api/radio" or path.startswith("/api/radio/"):
             return self._radio(method, path[len("/api/radio"):], body, query)
         if path == "/api/pip" or path.startswith("/api/pip/"):
@@ -452,7 +475,9 @@ class Service:
         if prov is None:
             raise ApiError(503, "网络收音机服务未就绪")
         if (method, sub) == ("GET", ""):
-            return prov.snapshot()
+            state = prov.snapshot()
+            state.pop("stations_full", None)
+            return state
         if (method, sub) == ("POST", "/action"):
             if not isinstance(body, dict):
                 raise ApiError(400, "请求体必须是 JSON 对象")
@@ -461,6 +486,8 @@ class Service:
             if params is not None and not isinstance(params, dict):
                 raise ApiError(400, "'params' must be dict")
             return prov.invoke(action, params)
+        if (method, sub) == ("POST", "/playback"):
+            return self.streams.start(prov)
         if (method, sub) == ("GET", "/stations"):
             return {"stations": prov.snapshot()["stations_full"]}
         if (method, sub) == ("PUT", "/stations"):
@@ -534,9 +561,6 @@ class Service:
             if params is not None and not isinstance(params, dict):
                 raise ApiError(400, "'params' must be dict")
             return prov.invoke(action, params)
-        if (method, sub) == ("POST", "/sources"):
-            sources = _field(body, "sources", list)
-            return prov.set_available_sources(sources)
         if (method, sub) == ("POST", "/status"):
             if not isinstance(body, dict):
                 raise ApiError(400, "请求体必须是 JSON 对象")
@@ -588,6 +612,8 @@ def _handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 self.send_header("ETag", etag)
             if length is not None:
                 self.send_header("Content-Length", str(length))
+            else:
+                self.send_header("Connection", "close")
             self.end_headers()
 
         def _send(self, status: int, ctype: str, payload: bytes,
@@ -602,7 +628,7 @@ def _handler(service: Service) -> type[BaseHTTPRequestHandler]:
             self.send_response(204)
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Neos75-Token")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Neos75-Token, X-Pip-Capture")
             self.send_header("Content-Length", "0")
             self.end_headers()
 
@@ -631,21 +657,25 @@ def _handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 if url.path == "/api/health":
                     self._json(200, {"ok": True, "api": API_VERSION, "pid": os.getpid(), "fake": service.engine.fake})
                     return
+                if method == "POST" and url.path in ("/api/companion/v1/connect", "/api/companion/v1/sync"):
+                    self._companion(url.path.endswith("/connect"))
+                    return
+                if method == "GET" and url.path.startswith(radio_stream.PREFIX):
+                    service.streams.serve(self, url.path.removeprefix(radio_stream.PREFIX),
+                                          service.engine.radio_provider(), service.stopping)
+                    return
                 token = self.headers.get("X-Neos75-Token", "")
                 if (not token
                         and url.path not in ("/api/system/power", "/api/media/now-playing",
                                              "/api/screen/action", "/api/screen/backlight", "/api/screen/verify")
                         and not url.path.startswith("/api/widget/feeds")
                         and not url.path.startswith("/api/widget/state")
-                        and not url.path.startswith("/api/capabilities")):
+                        and not url.path.startswith(("/api/capabilities", "/api/companions", "/api/plugins", "/api/pip", "/api/radio"))):
                     token = _q(query, "token")
                 if not secrets.compare_digest(token, service.token):
                     raise ApiError(401, "missing or wrong token (see service.json)")
                 if url.path == "/api/events" and method == "GET":
-                    self._events()
-                    return
-                if url.path == "/api/radio/stream" and method == "GET":
-                    self._radio_stream(query)
+                    self._events(media_only=_q(query, "media") == "1")
                     return
                 body = None
                 try:
@@ -654,6 +684,9 @@ def _handler(service: Service) -> type[BaseHTTPRequestHandler]:
                     raise ApiError(400, "bad Content-Length") from exc
                 if length < 0:
                     raise ApiError(400, "bad Content-Length")
+                if url.path.startswith(("/api/radio", "/api/pip", "/api/companions", "/api/plugins")) and length > 512 * 1024:
+                    self.close_connection = True
+                    raise ApiError(413, "页面数据过大")
                 if url.path == "/api/pip/frame" and method == "POST":
                     from ..live import pip_provider as pp
 
@@ -663,9 +696,7 @@ def _handler(service: Service) -> type[BaseHTTPRequestHandler]:
                     if length <= 0 or length > pp.MAX_FRAME_BYTES:
                         raise ApiError(413, f"画中画帧大小无效（上限 {pp.MAX_FRAME_BYTES} 字节）")
                     raw_frame = self.rfile.read(length)
-                    sid = unquote(self.headers.get("X-Pip-Source-Id") or "") or None
-                    sname = unquote(self.headers.get("X-Pip-Source-Name") or "") or None
-                    self._json(200, prov.ingest_frame(raw_frame, source_id=sid, source_name=sname))
+                    self._json(200, prov.ingest_frame(raw_frame, capture_id=self.headers.get("X-Pip-Capture", "")))
                     return
                 if url.path.startswith("/api/widget/feeds") and length > feeds_mod.MAX_FEED_BODY_BYTES:
                     raise ApiError(413, f"推送内容过大（上限 {feeds_mod.MAX_FEED_BODY_BYTES} 字节）")
@@ -698,57 +729,36 @@ def _handler(service: Service) -> type[BaseHTTPRequestHandler]:
             except Exception as exc:  # noqa: BLE001
                 self._json(500, {"error": repr(exc), "status": 500})
 
-        def _radio_stream(self, query: dict) -> None:
-            """CORS-free local audio proxy for a registered station id, trying fallback_urls if needed."""
-            import urllib.request
-            from ..live import radio_provider as rp
-
-            prov = service.engine.radio_provider()
-            if prov is None:
-                raise ApiError(503, "网络收音机服务未就绪")
-            station = prov.get_station_by_id(_q(query, "id") or None)
-            if station is None:
-                raise ApiError(404, "未找到电台")
-            candidates = [station["url"], *station.get("fallback_urls", ())]
-            upstream = None
-            last_err: Exception | None = None
-            for url in candidates:
-                if not rp.is_safe_stream_url(url):
-                    continue
-                req = urllib.request.Request(
-                    url,
-                    headers={"User-Agent": rp.USER_AGENT, "Icy-MetaData": "0", "Accept": "*/*"},
-                )
-                try:
-                    upstream = urllib.request.urlopen(req, timeout=8.0)
-                    break
-                except Exception as exc:  # noqa: BLE001
-                    last_err = exc
-                    continue
-            if upstream is None:
-                raise ApiError(502, f"电台连接失败：{last_err or '无法打开音频流'}")
+        def _companion(self, connect: bool) -> None:
+            # A companion credential is never accepted by the normal service router.
             self.close_connection = True
-            ctype = (upstream.headers.get("Content-Type") or "audio/mpeg").split(";", 1)[0].strip() or "audio/mpeg"
+            key = self.headers.get("X-Neos75-Companion", "")
+            length = int(self.headers.get("Content-Length") or 0)
+            # Avoid a TCP reset on Windows for small rejected requests with unread bodies.
+            if not 0 < length <= 64 * 1024:
+                raise ApiError(413, "同步内容应在 16 KiB 以内")
+            self.connection.settimeout(5)
+            raw = self.rfile.read(length)
+            if not key or self.headers.get("Origin") is not None:
+                raise ApiError(403, "请从本机配套程序连接")
+            if length > feeds_mod.MAX_FEED_BODY_BYTES:
+                raise ApiError(413, "同步内容应在 16 KiB 以内")
             try:
-                self.send_response(200)
-                self.send_header("Content-Type", ctype)
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("Access-Control-Allow-Origin", "*")
-                self.send_header("Connection", "close")
-                self.end_headers()
-                while not service.stopping.is_set():
-                    chunk = upstream.read(8192)
-                    if not chunk:
-                        break
-                    self.wfile.write(chunk)
-                    self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
-                pass
-            finally:
-                with contextlib.suppress(Exception):
-                    upstream.close()
+                body = json.loads(raw.decode("utf-8"))
+            except RecursionError as exc:
+                raise ApiError(400, "同步内容嵌套过深") from exc
+            if not isinstance(body, dict):
+                raise ApiError(400, "同步内容必须是 JSON 对象")
+            links = service.engine.companions
+            try:
+                result = links.connect(key) if connect else links.sync(key, body)
+            except PermissionError as exc:
+                raise ApiError(401, str(exc)) from exc
+            except feeds_mod.FeedError as exc:
+                raise ApiError(exc.status, str(exc)) from exc
+            self._json(200, result)
 
-        def _events(self) -> None:
+        def _events(self, *, media_only: bool = False) -> None:
             """Server-sent events: one `data: {json}` per event, a status snapshot first."""
             self.close_connection = True
             self.send_response(200)
@@ -759,15 +769,36 @@ def _handler(service: Service) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             sub = service.engine.bus.subscribe()
             try:
-                self._event({"type": "status", "time": time.time(), **service.engine.status(service.port)})
+                if media_only:
+                    for name in ("pip", "radio"):
+                        provider = service.engine.capabilities.get(name)
+                        if provider:
+                            state = provider.snapshot()
+                            state.pop("stations_full", None)
+                            self._event({"type": name, **state})
+                else:
+                    self._event({"type": "status", "time": time.time(), **service.engine.status(service.port)})
+                last = time.monotonic()
                 while not service.stopping.is_set():
                     try:
-                        event = sub.get(timeout=SSE_PING_S)
+                        event = sub.get(timeout=max(0, last + SSE_PING_S - time.monotonic()))
                     except queue.Empty:
+                        event = None
+                    if event is None or time.monotonic() - last >= SSE_PING_S:
+                        last = time.monotonic()
                         self.wfile.write(b": ping\n\n")
                         self.wfile.flush()
+                    if event is None:
                         continue
+                    if media_only:
+                        name = event.get("type")
+                        if name not in ("pip", "radio"):
+                            continue
+                        state = service.engine.capabilities.get(name).snapshot()
+                        state.pop("stations_full", None)
+                        event = {"type": name, **state}
                     self._event(event)
+                    last = time.monotonic()
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
                 pass
             finally:

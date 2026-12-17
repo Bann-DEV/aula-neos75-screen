@@ -1,18 +1,15 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="neos75:title" content="画中画投屏">
-<meta name="neos75:description" content="自动捕捉浏览器画中画小窗或指定桌面窗口，直推键盘副屏观看 B 站、YouTube 等视频。">
+<meta name="neos75:description" content="将画中画小窗、指定窗口或屏幕投到键盘上。">
 <meta name="neos75:category" content="media">
 <meta name="neos75:options" content='[
-  {"key":"fit","type":"select","label":"画面缩放","quick":true,"default":"cover","choices":[["cover","铺满裁切 (4:3)"],["contain","完整显示 (16:9)"]]},
-  {"key":"fps","type":"select","label":"目标帧率","default":"20","choices":[["12","12 fps"],["16","16 fps"],["20","20 fps"],["24","24 fps"]]},
-  {"key":"hud","type":"bool","label":"显示角标提示","on":"1","off":"0","default":true},
-  {"key":"pill","type":"bool","label":"显示页码","on":"","off":"0","default":false}
+  {"key":"fit","type":"select","label":"画面缩放","quick":true,"default":"cover","choices":[["cover","铺满裁切 (4:3)"],["contain","完整显示"]]},
+  {"key":"fps","type":"select","label":"目标帧率","default":"20","choices":[["12","12 fps"],["16","16 fps"],["20","20 fps"],["24","24 fps"]]}
 ]'>
 <meta name="neos75:actions" content='[
-  {"id":"toggle_fit","label":"切换铺满 / 16:9","triggers":["screen:primary"]},
-  {"id":"next_window","label":"切换采集窗口","triggers":["screen:next","screen:right"]},
-  {"id":"cycle_mode","label":"切换自动 / 窗口模式","triggers":["screen:secondary"]}
+  {"id":"toggle_fit","label":"切换画面缩放","triggers":["screen:primary"]},
+  {"id":"stop","label":"停止投屏","triggers":["screen:secondary"]}
 ]'>
 <link rel="stylesheet" href="neos.css">
 <style>
@@ -91,30 +88,33 @@ body {
   <div class="foot">
     <span>缩放 <strong id="fit-val">铺满裁切</strong></span>
     <span>目标 <strong id="fps-val">20 fps</strong></span>
-    <span>可用窗口 <strong id="win-cnt">0</strong></span>
+    <span>切页即停</span>
   </div>
 </div>
 <script src="../widgets/data.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const MODE_LABELS = { auto_pip: "自动捕捉画中画", window: "指定窗口", screen: "屏幕采集" };
-const FIT_LABELS = { cover: "铺满裁切", contain: "16:9 完整" };
+const FIT_LABELS = { cover: "铺满裁切", contain: "完整显示" };
 
 window.render = () => {
   const feed = (DATA.feeds && Object.hasOwn(DATA.feeds, "pip")) ? widgetFeed("pip") : null;
   const p = (feed && typeof feed === "object") ? feed : {};
   const mode = p.mode || "auto_pip";
-  const fit = DATA.options.fit || p.fit || "cover";
+  const fit = p.fit || DATA.options.fit || "cover";
   const fps = DATA.options.fps || p.fps || 20;
-  const sources = Array.isArray(p.sources) ? p.sources : [];
-  const winCount = sources.filter(s => s.kind === "window").length;
 
   widgetDOM.text($("mode-tag"), MODE_LABELS[mode] || "自动捕捉画中画");
   widgetDOM.text($("fit-val"), FIT_LABELS[fit] || "铺满裁切");
   widgetDOM.text($("fps-val"), `${fps} fps`);
-  widgetDOM.text($("win-cnt"), String(winCount));
 
-  if (p.error) {
+  if (!p.armed && !p.error) {
+    widgetDOM.text($("state-txt"), "STANDBY");
+    widgetDOM.text($("headline"), "选择投屏来源");
+    widgetDOM.text($("hint"), "在桌面应用的画中画页面选择窗口或屏幕，开始投屏。");
+    widgetDOM.attr($("hint"), "class", "hint");
+    widgetDOM.attr($("dot"), "class", "dot wait");
+  } else if (p.error) {
     widgetDOM.attr($("dot"), "class", "dot err");
     widgetDOM.text($("state-txt"), "CAPTURE ERROR");
     widgetDOM.text($("headline"), "无法采集画面");
@@ -124,12 +124,12 @@ window.render = () => {
     widgetDOM.attr($("dot"), "class", "dot");
     widgetDOM.text($("state-txt"), `LIVE · ${p.actual_fps || fps} FPS`);
     widgetDOM.text($("headline"), p.active_source_name || "正在直推视频画面");
-    widgetDOM.text($("hint"), "RAM 直推通道运行中 · 按旋钮可切换铺满 / 16:9");
+    widgetDOM.text($("hint"), "按旋钮可切换画面缩放");
     widgetDOM.attr($("hint"), "class", "hint");
-  } else if (mode === "window" && p.source_name) {
+  } else if (mode !== "auto_pip") {
     widgetDOM.attr($("dot"), "class", "dot wait");
     widgetDOM.text($("state-txt"), "WAITING WINDOW");
-    widgetDOM.text($("headline"), `等待窗口：${p.source_name}`);
+    widgetDOM.text($("headline"), "正在连接投屏来源");
     widgetDOM.text($("hint"), "目标窗口未打开或已最小化，可在桌面端重新选择窗口。");
     widgetDOM.attr($("hint"), "class", "hint");
   } else {

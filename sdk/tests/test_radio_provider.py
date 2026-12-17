@@ -79,13 +79,15 @@ https://example.com/jazz.m3u8
         prov = RadioProvider(hub)
         prov.invoke("play")
         # Default keep_playing=True: leaving radio page keeps audio playing
-        prov.sync_subscriptions(set())
+        prov.set_foreground(True)
+        prov.set_foreground(False)
         self.assertTrue(prov.snapshot()["playing"])
 
         # With keep_playing=False: leaving radio page pauses playback
         prov.configure({"enabled": True, "keep_playing": False, "white_noise": True})
         prov.invoke("play")
-        prov.sync_subscriptions(set())
+        prov.set_foreground(True)
+        prov.set_foreground(False)
         self.assertFalse(prov.snapshot()["playing"])
 
     def test_import_and_reset_stations(self) -> None:
@@ -102,3 +104,38 @@ https://example.com/jazz.m3u8
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_audio_urls_stay_private_and_expire_with_playback():
+    from neos75screen.service.radio_stream import RadioStreams, PREFIX
+    hub = FeedHub()
+    radio = RadioProvider(hub)
+    radio.set_stations([{"name": "Test", "url": "https://example.org/live.m3u8?k=private",
+                         "fallback_urls": ["https://example.org/private.mp3"]}])
+    playing = radio.invoke("play")
+    streams = RadioStreams()
+    playback = streams.start(radio)
+    assert "private" not in repr([playing, playback, hub.get("radio")])
+    assert [s["hls"] for s in playback["sources"]] == [True, False]
+    key = playback["sources"][0]["url"].removeprefix(PREFIX)
+    session, base, _ = streams.resources[key]
+    assert radio.is_playing(session)
+    body = b'#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI="key?private"\nchunk.ts?private\n'
+    data = streams._playlist(session, base, body)
+    assert b"private" not in data and data.count(PREFIX.encode()) == 2
+    radio.invoke("pause")
+    assert not radio.is_playing(session)
+    radio.invoke("play")
+    radio.report_player({"session": session, "status": "error"})
+    assert radio.snapshot()["playing"]
+
+
+def test_radio_rejects_nonpublic_resolution(monkeypatch):
+    import pytest
+    from neos75screen.live import radio_network as network
+
+    monkeypatch.setattr(network.socket, "getaddrinfo",
+                        lambda *a, **kw: [(2, 1, 6, "", ("192.168.1.1", 80))])
+    with pytest.raises(ValueError, match="公网"):
+        with network.open_public("http://example.org/demo"):
+            pytest.fail("unexpected connection")

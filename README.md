@@ -80,6 +80,7 @@ irm https://raw.githubusercontent.com/Tsukumi233/aula-neos75-screen/main/tools/b
 
 - 在 **「屏幕页面」** 拖动排序，或直接把图片、动图、视频与 480×360 HTML 拖进窗口，1 秒内热更新上屏（也支持将动图/视频持久化写入原厂离线 **Page 5**）。
 - 在「屏幕页面」的页面库点击 **「复制 AI 提示词」**，粘贴给能读取本机文件并执行命令的 AI 工具，再说想显示什么或调整哪些设置。
+- 多张页面或独立后端可以一起做成[页面插件](docs/PAGE_PLUGINS.md)。在「应用设置 → 页面插件」试用[磁盘空间示例](examples/storage/neos75.json)，两张页面共用一个程序。安装插件不会自动启动配套程序。
 - **显示 AI 订阅额度**时，可以直接说「把我的 Codex 订阅用量放到键盘小屏上」。智能体会按 [Skill 接入指南](.claude/skills/neos75-screen/references/agent-usage.md) 查询用量，复用或添加内置「任务与额度」页，无需自己写 HTML。可用数据和自动更新方式取决于所用工具。
 
 ---
@@ -99,6 +100,8 @@ irm https://raw.githubusercontent.com/Tsukumi233/aula-neos75-screen/main/tools/b
 音乐页优先显示系统封面，找到更清晰的版本后自动替换。网易云音乐在 macOS 上匹配本机图片缓存，在 Windows 上从播放器日志读取专辑图片地址，通过 HTTPS 向网易云请求封面。匹配失败或离线时保留系统封面。
 
 页面库还提供 Hi-Fi 表盘（`neos_hifi_clock`）、数码管时钟（`neos_nixie`）、时钟（`neos_clock`）、系统监控（`neos_system`）和本地图片、动图与视频播放（`neos_media`）。
+
+「网络收音机」可搜索、导入和收藏电台，自选切页后是否继续播放。「画中画投屏」需手动开始，仅在该页显示时采集所选来源，切回后恢复，重启后需重新授权。
 
 也可以选用[专注计时、立体声电平、世界时钟和状态灯牌](design/neos/README.md)，或把「沉浸封面」切换为「大封套」与「黑胶唱盘」。这些选项不会改变默认轮播。
 

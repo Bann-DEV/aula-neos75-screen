@@ -198,6 +198,8 @@
             <button type="button" class="pill bl-btn hidden" id="screen-bl-reset" title="恢复键盘原厂亮度" aria-label="恢复原厂亮度"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2.6 7M3 5v6h6"/></svg></button>
             <button type="button" class="pill bl-btn" id="screen-bl-off" title="关闭小屏背光或恢复亮屏">息屏</button>
           </div>
+          <div id="radio-background" class="ps-row" hidden></div>
+          <div id="screen-service" class="page-service" hidden></div>
           <div class="screen-actions hidden" id="screen-actions" role="group" aria-label="当前页面控制"></div>
           <form class="screen-options hidden" id="screen-options" autocomplete="off" aria-label="当前页面选项"></form>
           <details class="screen-details" id="screen-details">
@@ -281,6 +283,7 @@
               <button type="button" class="pill" id="btn-import-html">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></svg>导入 HTML
               </button>
+              <button type="button" class="pill" id="btn-import-plugin">安装插件</button>
               <button type="button" class="pill" id="back-to-cycle" title="返回旋钮循环" aria-label="返回旋钮循环">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V5m-7 7 7-7 7 7"/></svg>
               </button>
@@ -475,6 +478,7 @@
       <div class="settings-nav" id="settings-nav" role="group" aria-label="设置分类">
         <button data-settings="general" aria-controls="s-general" aria-pressed="true">外观与通用</button>
         <button data-settings="capabilities" aria-controls="s-capabilities" aria-pressed="false">页面数据源</button>
+        <button data-settings="plugins" aria-controls="s-plugins" aria-pressed="false">页面插件</button>
         <button data-settings="permissions" aria-controls="s-mac-panel" aria-pressed="false">系统权限</button>
         <button data-settings="updates" aria-controls="s-updates" aria-pressed="false">更新与关于</button>
         <button data-settings="advanced" aria-controls="s-advanced" aria-pressed="false">高级</button>
@@ -493,6 +497,19 @@
             <label class="switch"><input type="checkbox" id="s-hide-dock" role="switch" aria-describedby="s-hide-dock-desc" checked><i></i></label></div>
           <div class="setting"><div><label for="s-run" class="setting-label">启动后自动开始显示</label><div class="dim">关闭后需在「屏幕页面」手动开启</div></div>
             <label class="switch"><input type="checkbox" id="s-run"><i></i></label></div>
+        </section>
+
+        <section class="panel narrow-panel" id="s-plugins" aria-label="页面插件" hidden>
+          <div class="setting col cap-section">
+            <div class="cap-head"><div class="cap-title">已安装</div>
+              <button class="pill" type="button" id="settings-install-plugin">安装插件</button>
+            </div>
+            <div class="dim" id="plugin-list"></div>
+          </div>
+          <div class="setting col cap-section">
+            <div class="cap-title">已配对的服务</div>
+            <div class="dim" id="companion-list"></div>
+          </div>
         </section>
 
         <section class="panel narrow-panel" id="s-capabilities" aria-label="页面数据源" hidden>
@@ -765,6 +782,7 @@
   <p class="dim" id="d-desc"></p>
   <ul class="d-credits hidden" id="d-credits" role="list" aria-label="灵感来源与致谢"></ul>
   <div class="drawer-variants hidden" id="d-variants"></div>
+  <div class="page-service" id="drawer-service" hidden></div>
   <form class="options" id="d-options" autocomplete="off"></form>
   <details class="screen-details" id="d-details">
     <summary>页面信息</summary>
@@ -885,6 +903,7 @@
 <script src="bindings.js"></script>
 <script src="../../design/neos/screensavers.js"></script>
 <script src="standby.js"></script>
+<script src="page-services.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

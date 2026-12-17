@@ -814,7 +814,7 @@ def test_cycle_removal_kills_stateful_backends_and_prevents_orphan_execution(
         assert engine.feeds.get("status")["state"] == "ready"
         assert engine.feeds.get("status")["value"]["mode"] == "focus"
         assert timer_prov.next_wake_at() is not None
-        timer_file = engine.capabilities.cache_root / timer_provider.STORAGE_FILENAME  # type: ignore[operator]
+        timer_file = engine.state_dir / timer_provider.STORAGE_FILENAME  # type: ignore[operator]
         assert timer_file.is_file()
 
         # Start background countdown on `state:tea`, daily_reset on `state:water`.
@@ -905,7 +905,7 @@ def test_cycle_removal_kills_stateful_backends_and_prevents_orphan_execution(
         assert t2.next_wake_at() is None
         assert engine2.feeds.get("timer")["state"] == "empty"
         assert engine2.feeds.get("status")["state"] == "empty"
-        assert not (engine2.capabilities.cache_root / timer_provider.STORAGE_FILENAME).exists()  # type: ignore[operator]
+        assert not (engine2.state_dir / timer_provider.STORAGE_FILENAME).exists()  # type: ignore[operator]
         assert "countdown" not in engine2.widget_state_get("tea")["rules"]
         assert s2.next_wake_at() is None
     finally:

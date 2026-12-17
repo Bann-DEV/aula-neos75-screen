@@ -330,6 +330,7 @@ interface AppInfo {
   skillFile: string;
   apiDoc: string;
   customDir: string;
+  examplePlugin?: string;
   autostartSupported: boolean;
   shots: boolean;
   justUpdated?: boolean;
@@ -350,6 +351,7 @@ interface NeosBridge {
   info: () => Promise<AppInfo>;
   pickImage: () => Promise<string | null>;
   pickMedia: () => Promise<string | null>;
+  pipRefreshSources(): Promise<Array<{id:string, name:string, kind:string, is_pip:boolean}>>;
   importHtml: (filePath?: string) => Promise<ImportHtmlResult>;
   getPathForFile: (file: File) => string;
   pickFile: (extensions?: string[]) => Promise<string | null>;

@@ -55,6 +55,25 @@ def cache_dir() -> Path:
     return base / "neos75screen" / "previews"
 
 
+def state_dir(home: Path, log=None) -> Path:
+    """Move durable state out of the disposable preview cache once, retaining originals for rollback."""
+    from ..live._provider_util import read_json_file, write_json_atomic
+
+    dest = home / "state"
+    marker = dest / ".imported-v1"
+    if home != data_dir() or marker.exists():
+        return dest
+    for name in ("widget_state.json", "timer_state.json", "radio_state.json"):
+        source, target = cache_dir() / name, dest / name
+        if target.exists() or not source.is_file() or source.is_symlink():
+            continue
+        data = read_json_file(source, log=log, label=name)
+        if data is not None and not write_json_atomic(target, data, log=log, label=name):
+            return dest
+    write_json_atomic(marker, {"version": 1}, log=log)
+    return dest
+
+
 @dataclass
 class Settings:
     """Service settings (`settings.json`); unknown keys are ignored, missing keys take the defaults."""

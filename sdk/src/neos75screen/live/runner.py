@@ -667,11 +667,13 @@ class WidgetRunner:
         self._feed_specs[widget] = spec
         opts = dict(parse_qsl(widget.query, keep_blank_values=True))
         parsed = feeds_mod.parse_feed_specs(spec, opts)
+        if feeds_mod.has_companion(widget.path):
+            parsed["companion"] = "companion:" + feeds_mod.companion_id(widget.path)
         if not parsed:
             self._feed_subs.pop(widget, None)
             return
         self._feed_subs[widget] = {
-            alias: (source_key, self.feed_policy.is_authorized(widget, source_key))
+            alias: (source_key, alias == "companion" or self.feed_policy.is_authorized(widget, source_key))
             for alias, source_key in parsed.items()
         }
 
@@ -1068,6 +1070,8 @@ class WidgetRunner:
                 if frame_changed:
                     self._picture_changed(time.monotonic(), fresh=force or not tick["dt_ms"])
                 rate = self._fps.get(widget, DEFAULT_FPS if self.screen is not None else 1.0 / self.interval)
+                if pip_fast is not None:
+                    rate = _pip_fps
                 if tick["inputs"] or tick.get("actions"):
                     self._motion_at = started
                 # A slow transfer may reduce sustained animation to one change per second.
@@ -1081,7 +1085,7 @@ class WidgetRunner:
                     pacing = None
                 else:
                     idle = None
-                    if widget in self._max_fps:
+                    if widget in self._max_fps and pip_fast is None:
                         pipelined = bool(getattr(self.screen, "dual_hid_active", False))
                         if pacing is None or force or pacing.pipelined != pipelined:
                             # A late completion for a previous page can only adjust its own controller.
@@ -1158,6 +1162,9 @@ class WidgetRunner:
                     self.log(f"reset pages: {exc}")
 
     def _frame_visit(self, force: bool, data: dict | None = None) -> _Visit | None:
+        if self.pages[self.index] in self._native_pip:
+            self._visit = None
+            return None
         if not self.paged or not self.screen.capabilities.page_cache or not self.screen.cache_slot_bytes:
             return None
         fields = self._preview_fields(self.pages[self.index], data) if data is not None else None
@@ -1281,7 +1288,7 @@ class WidgetRunner:
         if widget in sources:
             img, fkey = sources[widget].preview_frame(library.page_label(i))
             capture_key = f"media:{fkey[0]}:{fkey[1]}".encode()
-        elif i == self.index and self._last_capture is not None and self._last_frame is not None:
+        elif widget not in self._native_pip and i == self.index and self._last_capture is not None and self._last_frame is not None:
             capture_key, img = self._last_capture, self._last_frame
         else:
             tab = tabs[widget]
@@ -1430,6 +1437,9 @@ class WidgetRunner:
                 self._fps[new] = self._fps.pop(old)
             if old in self._max_fps:
                 self._max_fps[new] = self._max_fps.pop(old)
+            if old in self._native_pip:
+                self._native_pip.discard(old)
+                self._native_pip.add(new)
             if old in self._input_pages:
                 self._input_pages.discard(old)
                 self._input_pages.add(new)
@@ -1501,7 +1511,8 @@ class WidgetRunner:
             self._audio.add(widget)
         else:
             self._audio.discard(widget)
-        if page.evaluate("() => 'nativePip' in document.body.dataset"):
+        if (widget.path.resolve() == (library.ROOT / "design/neos/neos_pip.html").resolve()
+                and page.evaluate("() => 'nativePip' in document.body.dataset")):
             self._native_pip.add(widget)
         else:
             self._native_pip.discard(widget)

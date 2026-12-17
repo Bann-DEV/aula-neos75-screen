@@ -162,9 +162,11 @@ def _dir_mtime(folder: Path) -> int | None:
 
 def widgets(dirs: Sequence[Path] = ()) -> dict[str, Path]:
     """name -> HTML file for every widget in the library folders (later folders win on a name clash)."""
+    from . import plugins
     folders = [*LIBRARY_DIRS, *dirs]
-    key = tuple(os.path.normcase(os.path.abspath(f)) for f in folders)
-    stamps = tuple(_dir_mtime(f) for f in folders)
+    roots = [*folders, plugins.root()]
+    key = tuple(os.path.normcase(os.path.abspath(f)) for f in roots)
+    stamps = tuple(_dir_mtime(f) for f in roots)
     cached = _WIDGETS_CACHE.get(key)
     if cached is not None and cached[0] == stamps:
         return dict(cached[1])
@@ -173,6 +175,8 @@ def widgets(dirs: Sequence[Path] = ()) -> dict[str, Path]:
         if folder.is_dir():
             for path in sorted(folder.glob("*.html")):
                 found[path.stem] = path.resolve()
+    for path in plugins.pages():
+        found.setdefault(path.stem, path.resolve())
     _WIDGETS_CACHE[key] = (stamps, found)
     return dict(found)
 

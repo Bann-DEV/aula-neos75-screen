@@ -1,16 +1,20 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><title>Neos75 Radio Audio Host</title></head>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Neos75 Radio Audio Host</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; media-src http://127.0.0.1:* blob:; connect-src http://127.0.0.1:*"></head>
 <body>
 <audio id="player" preload="none" crossorigin="anonymous"></audio>
+<script src="../node_modules/hls.js/dist/hls.min.js"></script>
 <script>
 (() => {
   const audio = document.getElementById("player");
   let apiBase = "";
   let apiToken = "";
-  let currentId = "";
+  let session = "";
+  let generation = 0;
+  let hls = null;
+  let timeout;
+  let fallback = () => {};
   let lastTuneSeq = -1;
-  let lastCmdSeq = -1;
-  let wantPlaying = false;
   let audioCtx = null;
 
   function playTuningNoise() {
@@ -46,64 +50,79 @@
       headers: { "Content-Type": "application/json", "X-Neos75-Token": apiToken },
       body: JSON.stringify({
         action: "report_player",
-        params: { status, error: error ? String(error) : null, signal: status === "playing" ? 5 : status === "buffering" ? 3 : 0 },
+        params: { session, status, error: error ? String(error) : null, signal: status === "playing" ? 5 : status === "buffering" ? 3 : 0 },
       }),
     }).catch(() => {});
   }
 
-  audio.addEventListener("playing", () => { if (wantPlaying) report("playing", null); });
-  audio.addEventListener("waiting", () => { if (wantPlaying) report("buffering", null); });
-  audio.addEventListener("stalled", () => { if (wantPlaying) report("buffering", null); });
-  audio.addEventListener("error", () => {
-    if (!wantPlaying) return;
-    const code = audio.error ? audio.error.code : 0;
-    const msg = code === 4 ? "该电台流格式不支持或地址失效" : "电台音频流连接失败";
-    report("error", msg);
+  function reset() {
+    clearTimeout(timeout);
+    fallback = () => {};
+    hls?.destroy();
+    hls = null;
+    audio.pause();
+    audio.removeAttribute("src");
+    audio.load();
+  }
+
+  audio.addEventListener("playing", () => {
+    clearTimeout(timeout);
+    if (session) report("playing");
   });
+  audio.addEventListener("waiting", () => {
+    if (!session) return;
+    report("buffering");
+    clearTimeout(timeout);
+    timeout = setTimeout(fallback, 16000);
+  });
+  audio.addEventListener("error", () => { if (audio.error) fallback(); });
+  audio.addEventListener("ended", () => fallback());
 
-  window.neos75RadioSync = (cfg) => {
-    if (!cfg || typeof cfg !== "object") return;
-    if (cfg.base) apiBase = cfg.base;
-    if (cfg.token) apiToken = cfg.token;
-    const state = cfg.state;
-    if (!state || typeof state !== "object") return;
-
-    const vol = Math.max(0, Math.min(1, Number(state.volume ?? 75) / 100));
-    audio.volume = vol;
-    audio.muted = !!state.muted;
-
-    const tuneSeq = Number(state.tune_seq ?? 0);
-    const cmdSeq = Number(state.command_seq ?? 0);
-    const sid = state.station && state.station.id ? String(state.station.id) : "";
-    const tuned = lastTuneSeq >= 0 && tuneSeq !== lastTuneSeq;
-    lastTuneSeq = tuneSeq;
-
-    if (tuned && state.white_noise && !state.muted && state.playing) {
-      playTuningNoise();
-    }
-
-    wantPlaying = !!state.playing;
-    if (!wantPlaying || !sid) {
-      if (!audio.paused) audio.pause();
-      if (audio.src) {
-        audio.removeAttribute("src");
-        audio.load();
-      }
-      currentId = "";
-      lastCmdSeq = cmdSeq;
-      return;
-    }
-
-    const needReload = sid !== currentId || (cmdSeq !== lastCmdSeq && audio.paused);
-    lastCmdSeq = cmdSeq;
-    if (needReload && apiBase && apiToken) {
-      currentId = sid;
-      const url = `${apiBase}/api/radio/stream?id=${encodeURIComponent(sid)}&token=${encodeURIComponent(apiToken)}&_=${Date.now()}`;
-      report("buffering", null);
+  function play(sources, gen) {
+    if (generation !== gen) return;
+    reset();
+    const next = sources.shift();
+    if (!next) return report("error", "电台暂时无法播放，请换台重试");
+    const advance = fallback = () => {
+      if (fallback === advance) play(sources, gen);
+    };
+    timeout = setTimeout(advance, 16000);
+    const start = () => audio.play().catch(advance);
+    const url = apiBase + next.url;
+    if (next.hls && window.Hls?.isSupported()) {
+      hls = new Hls({ enableWorker: false, maxBufferLength: 15 });
+      hls.on(Hls.Events.ERROR, (_, data) => { if (data.fatal) advance(); });
+      hls.on(Hls.Events.MANIFEST_PARSED, start);
+      hls.loadSource(url);
+      hls.attachMedia(audio);
+    } else {
       audio.src = url;
-      audio.play().catch(err => {
-        report("error", err && err.message ? err.message : "音频播放被阻止");
+      start();
+    }
+  }
+
+  window.neos75RadioSync = async ({base, token, state}) => {
+    apiBase = base;
+    apiToken = token;
+    audio.volume = Math.max(0, Math.min(1, state.volume / 100));
+    audio.muted = state.muted;
+    if (lastTuneSeq >= 0 && state.tune_seq !== lastTuneSeq && state.white_noise &&
+        !state.muted && audio.volume && state.playing) playTuningNoise();
+    lastTuneSeq = state.tune_seq;
+    if (session === state.session) return;
+    const gen = ++generation;
+    session = state.session;
+    reset();
+    if (!session) return;
+    try {
+      const res = await fetch(apiBase + "/api/radio/playback", {
+        method: "POST", headers: { "X-Neos75-Token": token },
       });
+      const data = await res.json();
+      if (!res.ok || data.session !== session) throw new Error();
+      play(data.sources, gen);
+    } catch {
+      if (generation === gen) report("error", "无法连接电台服务");
     }
   };
 })();

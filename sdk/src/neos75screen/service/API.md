@@ -7,8 +7,8 @@
 {"port": 47575, "token": "…", "pid": 1234, "fake": false, "api": 1}
 ```
 
-Every call except `GET /api/health` needs the token: header `X-Neos75-Token: <token>` or `?token=<token>`
-(for `<img>` and `EventSource`). The power, now-playing, capabilities, screen action, widget state, and widget feed endpoints require the header. Requests with a `Host` other than `127.0.0.1`/`localhost` are refused.
+Management calls other than health use the service token: header `X-Neos75-Token: <token>` or `?token=<token>`
+(for `<img>` and `EventSource`). The power, now-playing, capabilities, screen action, widget state, widget feed, plugin, companion management, radio and PiP endpoints require the header. The two companion v1 endpoints and the audio playback URL use separate, scoped credentials described below. Requests with a `Host` other than `127.0.0.1`/`localhost` are refused.
 JSON in and out (UTF-8). Errors: `{"error": "...", "status": 400}` with that HTTP status (400 bad input,
 401 token, 404 unknown route/widget/no frame, 409 needs the fake device or a running runner, 500).
 
@@ -225,27 +225,37 @@ V6 在 macOS 上默认使用兼容模式。Windows 并发失败后，能确认�
 | `feed` | `channel`, `rev`, `state`：非高频数据频道变更、过期或清除（仅元数据，不含任务内容） |
 | `media_upload` | `state` (`preparing`/`uploading`/`done`/`error`), `percent`, `sent?`, `total?`, `message`, `result?`, `error?` |
 | `radio` | 后台网络收音机状态（`playing`, `muted`, `volume`, `station`, `status`, `command_seq`, `tune_seq`） |
-| `pip` | 画中画投屏状态（`want_capture`, `streaming`, `mode`, `source_id`, `fit`, `fps`, `actual_fps`, `sources`） |
+| `pip` | 画中画控制状态（`armed`, `visible`, `want_capture`, `capture_id`, `mode`, `fit`, `fps`） |
+| `companions` | 配对或在线状态改变，重新读取 `GET /api/companions` |
 | `log` | `message` |
 
 A `: ping` comment every 15 s keeps idle connections open.
 
-## Internet Radio (`/api/radio/*`)
+## 页面插件与配套服务
 
-- `GET /api/radio`: current radio snapshot (playing, volume, muted, active station, station list).
-- `POST /api/radio/action`: `{"action": "toggle|play|pause|next|prev|select|next_group|set_volume|toggle_mute|report_player", "params": {...}}`.
-- `GET/PUT/POST /api/radio/stations`, `DELETE /api/radio/stations/<id>`, `POST /api/radio/stations/reset`: manage saved stations.
-- `POST /api/radio/import-m3u`: `{"text": "#EXTM3U...", "group": "自定义", "replace": false}` parses and merges M3U/M3U8 stations.
-- `GET /api/radio/search?q=&country=&tag=&limit=20`: searches Radio Browser directory.
-- `POST /api/radio/probe`: `{"id": "..."}` or `{"url": "..."}` checks stream reachability & latency.
-- `GET /api/radio/stream?id=<station_id>&token=<token>`: CORS-free local audio proxy for a registered station (tries `fallback_urls` automatically).
+管理接口使用主服务令牌请求头。清单、授权边界与同步协议见[页面插件指南](../../../../docs/PAGE_PLUGINS.md)。
 
-## Video Picture-in-Picture (`/api/pip/*`)
+| 请求 | 用法 |
+|---|---|
+| `GET /api/plugins` | 返回 `plugins` 清单列表 |
+| `POST /api/plugins/inspect` | 发送 `{"folder":"绝对路径"}`，检查文件，返回清单和 `digest` |
+| `POST /api/plugins/install` | 发送同一 `folder` 和经确认的 `digest`，复制清单声明的文件 |
+| `DELETE /api/plugins/<id>` | 撤销授权并移除安装副本，循环中的页面需先移出 |
+| `GET /api/companions` | 返回 `links`，每项包含 `id, name, online, visible` |
+| `POST /api/companions/pair` | 发送 `{"page":"页面名"}`，返回 `id, code, expires_in` |
+| `DELETE /api/companions/<id>` | 撤销授权及待用配对码，清除关联数据和操作 |
 
-- `GET /api/pip` / `PUT /api/pip`: read or update capture settings (`mode`: `auto_pip|window|screen`, `source_id`, `source_name`, `fit`: `cover|contain`, `fps`, `quality`, `show_hud`).
-- `POST /api/pip/action`: `{"action": "toggle_fit|next_window|cycle_mode|configure", "params": {...}}`.
-- `POST /api/pip/sources`: desktop bridge reports enumerated windows/screens (`{"sources": [...]}`).
-- `POST /api/pip/status`: desktop bridge reports capture status or errors.
-- `POST /api/pip/frame`: raw `image/jpeg` body (with optional `X-Pip-Source-Id` / `X-Pip-Source-Name` headers) ingested directly into RAM fast-path.
-- `GET /api/pip/latest.jpg`: latest captured JPEG frame (404 when standby).
+配套程序使用 `X-Neos75-Companion` 请求头。`POST /api/companion/v1/connect` 用一次性密钥换取令牌，`POST /api/companion/v1/sync` 用专用令牌同步状态与操作。配套程序无需读取 `service.json`。
 
+## 网络收音机
+
+- `GET /api/radio` 返回播放状态、音量和电台摘要。`POST /api/radio/action` 接收 `{"action":"select","params":{"id":"cnr1","play":true}}`。另支持 `toggle`、`play`、`pause`、`next`、`prev`、`next_group`、`set_volume`、`toggle_mute` 和宿主的 `report_player`。
+- `GET/PUT/POST /api/radio/stations` 读取、替换、添加电台。`DELETE /api/radio/stations/<id>` 删除电台，`POST /api/radio/stations/reset` 重置列表。完整电台地址可能包含私人参数。
+- `POST /api/radio/import-m3u` 接收 `{"text":"播放列表","group":"自定义","replace":false}`。`GET /api/radio/search?q=&country=&tag=&limit=20` 搜索公共目录。`POST /api/radio/probe` 接受 `id` 或 `url`。
+- `POST /api/radio/playback` 返回当前会话的主备音源，播放器使用不含主令牌的 `GET /api/radio/play/<key>`。暂停或切台后旧地址失效。
+
+## 画中画投屏
+
+- `GET /api/pip` 读取状态。`PUT /api/pip` 更新 `armed`、`mode`（`auto_pip`、`window`、`screen`）、`source_id`、`source_name`、`fit` 和 `fps`。来源列表由桌面端枚举。
+- `POST /api/pip/action` 支持 `toggle_fit` 和 `stop`。`POST /api/pip/status` 按 `capture_id` 报告来源失效或错误。
+- `POST /api/pip/frame` 使用 `X-Pip-Capture` 指明采集会话，正文为 480×360 JPEG，上限 512 KiB。`GET /api/pip/latest.jpg` 读取最近画面，无有效帧时返回 404。

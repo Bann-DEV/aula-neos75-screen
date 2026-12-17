@@ -3,20 +3,18 @@
 Manages curated domestic and international radio stations, user-added or M3U-imported
 stations, Radio Browser search, stream health probing, and persistent playback state.
 Actual audio decoding runs in the desktop app's persistent background audio host so
-switching keyboard screen pages never interrupts playback.
+users can choose whether to continue playback when switching pages.
 """
 from __future__ import annotations
 
 import copy
-import ipaddress
+import hashlib
 import json
 import re
-import socket
+import secrets
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -29,12 +27,12 @@ from ._provider_util import (
 )
 from .capabilities import FeedProvider
 from .feeds import FeedHub
+from .radio_network import is_safe_stream_url, open_public
 
 STORAGE_VERSION = 1
 STORAGE_FILENAME = "radio_state.json"
 MAX_STATIONS = 120
 MAX_M3U_BYTES = 256 * 1024
-USER_AGENT = "Neos75Radio/1.0 (+https://github.com/coolcoolmanman-design/aula-neos75-screen)"
 RADIO_BROWSER_HOSTS = (
     "de1.api.radio-browser.info",
     "nl1.api.radio-browser.info",
@@ -144,7 +142,7 @@ BUILTIN_STATIONS: tuple[dict[str, Any], ...] = (
         "id": "somafm_groove",
         "name": "SomaFM · Groove Salad",
         "short_name": "Groove Salad",
-        "freq": "98.1",
+        "freq": "",
         "group": "国际",
         "url": "https://ice1.somafm.com/groovesalad-128-mp3",
         "fallback_urls": ["https://ice2.somafm.com/groovesalad-128-mp3"],
@@ -156,7 +154,7 @@ BUILTIN_STATIONS: tuple[dict[str, Any], ...] = (
         "id": "somafm_drone",
         "name": "SomaFM · Drone Zone",
         "short_name": "Drone Zone",
-        "freq": "99.5",
+        "freq": "",
         "group": "国际",
         "url": "https://ice1.somafm.com/dronezone-128-mp3",
         "fallback_urls": ["https://ice2.somafm.com/dronezone-128-mp3"],
@@ -168,7 +166,7 @@ BUILTIN_STATIONS: tuple[dict[str, Any], ...] = (
         "id": "nightride",
         "name": "Nightride FM · Synthwave",
         "short_name": "Nightride FM",
-        "freq": "104.5",
+        "freq": "",
         "group": "国际",
         "url": "https://stream.nightride.fm/nightride.mp3",
         "fallback_urls": [],
@@ -194,33 +192,6 @@ _ID_RE = re.compile(r"[^a-zA-Z0-9_-]+")
 _FREQ_RE = re.compile(r"(\d{2,3}(?:\.\d)?)")
 
 
-def is_safe_stream_url(raw: object) -> bool:
-    """Allow only public http(s) URLs; reject loopback, link-local, and non-HTTP schemes."""
-    if not isinstance(raw, str):
-        return False
-    url = raw.strip()
-    if not url or len(url) > 1024 or any(ord(ch) < 32 for ch in url):
-        return False
-    try:
-        parts = urllib.parse.urlsplit(url)
-    except ValueError:
-        return False
-    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
-        return False
-    if parts.username is not None or parts.password is not None:
-        return False
-    host = parts.hostname.strip().lower()
-    if host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
-        return False
-    try:
-        ip = ipaddress.ip_address(host)
-        if ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast:
-            return False
-    except ValueError:
-        pass
-    return True
-
-
 def _infer_format(url: str, declared: str = "") -> str:
     d = (declared or "").strip().lower()
     if d in ("mp3", "aac", "hls", "ogg", "flac"):
@@ -235,15 +206,13 @@ def _infer_format(url: str, declared: str = "") -> str:
     return "mp3"
 
 
-def _infer_freq(name: str, index: int) -> str:
+def _infer_freq(name: str) -> str:
     m = _FREQ_RE.search(name)
     if m:
         val = float(m.group(1))
         if 76.0 <= val <= 108.0:
             return f"{val:.1f}"
-    # Deterministic virtual FM dial slot between 87.5 and 107.9
-    val = 87.5 + ((index * 1.7) % 20.4)
-    return f"{val:.1f}"
+    return ""
 
 
 def normalize_station(raw: Mapping[str, Any], index: int = 0) -> dict[str, Any] | None:
@@ -258,9 +227,9 @@ def normalize_station(raw: Mapping[str, Any], index: int = 0) -> dict[str, Any] 
     raw_id = str(raw.get("id") or "").strip()
     sid = _ID_RE.sub("_", raw_id).strip("_")[:48]
     if not sid:
-        sid = f"st_{abs(hash(url)) % 10_000_000:07d}"
+        sid = f"st_{hashlib.sha256(url.encode()).hexdigest()[:16]}"
     freq_raw = str(raw.get("freq") or "").strip()
-    freq = freq_raw[:8] if freq_raw else _infer_freq(name, index)
+    freq = freq_raw[:8] if freq_raw else _infer_freq(name)
     group = str(raw.get("group") or "自定义").strip()[:20] or "自定义"
     fallbacks_raw = raw.get("fallback_urls")
     fallbacks: list[str] = []
@@ -323,17 +292,8 @@ def probe_stream_url(url: str, *, timeout: float = 4.0) -> dict[str, Any]:
     if not is_safe_stream_url(url):
         return {"ok": False, "error": "不支持的电台地址"}
     t0 = time.perf_counter()
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": USER_AGENT,
-            "Icy-MetaData": "1",
-            "Accept": "*/*",
-        },
-        method="GET",
-    )
     try:
-        with urllib.request.urlopen(req, timeout=max(1.0, min(10.0, float(timeout)))) as resp:
+        with open_public(url, timeout=max(1.0, min(10.0, timeout)), probe=True) as (resp, _):
             status = int(getattr(resp, "status", 200) or 200)
             headers = resp.headers
             ctype = (headers.get("Content-Type") or "").split(";", 1)[0].strip()
@@ -351,7 +311,7 @@ def probe_stream_url(url: str, *, timeout: float = 4.0) -> dict[str, Any]:
                 "latency_ms": latency_ms,
                 "error": None if len(sample) > 0 else "音频流无数据",
             }
-    except (urllib.error.URLError, socket.timeout, TimeoutError, OSError, ValueError) as exc:
+    except (OSError, ValueError) as exc:
         latency_ms = int(round((time.perf_counter() - t0) * 1000))
         return {
             "ok": False,
@@ -389,9 +349,8 @@ def search_radio_browser(
     last_err: Exception | None = None
     for host in RADIO_BROWSER_HOSTS:
         url = f"https://{host}/json/stations/search?{qs}"
-        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with open_public(url, timeout=timeout) as (resp, _):
                 raw = json.loads(resp.read(512 * 1024).decode("utf-8", errors="replace"))
             if not isinstance(raw, list):
                 continue
@@ -421,7 +380,7 @@ def search_radio_browser(
                     st["tags"] = str(item.get("tags") or "")[:80]
                     results.append(st)
             return results
-        except (urllib.error.URLError, socket.timeout, TimeoutError, OSError, ValueError) as exc:
+        except (OSError, ValueError) as exc:
             last_err = exc
             continue
     raise RuntimeError(f"电台搜索不可用：{last_err or '网络不可达'}")
@@ -452,6 +411,9 @@ class RadioProvider(FeedProvider):
         self._stations: list[dict[str, Any]] = [copy.deepcopy(s) for s in BUILTIN_STATIONS]
         self._station_id: str = self._stations[0]["id"]
         self._group_filter: str = "全部"
+        self._playback_key = None
+        self._session = ""
+        self._foreground = False
         self._playing: bool = False
         self._muted: bool = False
         self._volume: int = 75
@@ -491,7 +453,6 @@ class RadioProvider(FeedProvider):
                 self._player_status = "idle"
                 self._command_seq += 1
             payload = self._payload_locked()
-        self._persist()
         self._publish(payload, notify_bus=True)
 
     def _store_path(self) -> Path | None:
@@ -525,10 +486,6 @@ class RadioProvider(FeedProvider):
         gf = doc.get("group_filter")
         if isinstance(gf, str) and gf.strip():
             self._group_filter = gf.strip()[:20]
-        if isinstance(doc.get("keep_playing"), bool):
-            self._config["keep_playing"] = doc["keep_playing"]
-        if isinstance(doc.get("white_noise"), bool):
-            self._config["white_noise"] = doc["white_noise"]
 
     def _persist(self) -> None:
         path = self._store_path()
@@ -542,8 +499,6 @@ class RadioProvider(FeedProvider):
                     "group_filter": self._group_filter,
                     "volume": self._volume,
                     "muted": self._muted,
-                    "keep_playing": bool(self._config.get("keep_playing", True)),
-                    "white_noise": bool(self._config.get("white_noise", True)),
                     "stations": copy.deepcopy(self._stations),
                 }
             write_json_atomic(path, doc, prefix=".radio_state.", log=self.log, label="radio")
@@ -569,14 +524,29 @@ class RadioProvider(FeedProvider):
         self._station_id = self._stations[0]["id"]
         return 0, self._stations[0]
 
+    def playback(self):
+        with self._lock:
+            return self._session, copy.deepcopy(self._current_station_locked()[1])
+
+    def is_playing(self, session):
+        with self._lock:
+            return bool(session and self._session == session and self._playing)
+
     def _payload_locked(self) -> dict[str, Any]:
         idx, st = self._current_station_locked()
+        key = (st["id"], st["url"], tuple(st["fallback_urls"]), self._tune_seq) if self._playing else None
+        if self._playback_key != key:
+            self._playback_key = key
+            self._session = secrets.token_hex(12) if key else ""
+            if key:
+                self._player_status, self._player_error = "buffering", None
         groups = self._groups_locked()
         if self._group_filter not in groups:
             self._group_filter = "全部"
         return {
             "enabled": self._is_enabled_locked(),
             "playing": self._playing,
+            "session": self._session,
             "muted": self._muted,
             "volume": self._volume,
             "status": self._player_status if self._playing else "idle",
@@ -585,7 +555,7 @@ class RadioProvider(FeedProvider):
             "program": self._program,
             "station_index": idx,
             "station_count": len(self._stations),
-            "station": copy.deepcopy(st),
+            "station": {k: v for k, v in st.items() if k not in ("url", "fallback_urls")},
             "group_filter": self._group_filter,
             "groups": groups,
             "keep_playing": bool(self._config.get("keep_playing", True)),
@@ -740,10 +710,12 @@ class RadioProvider(FeedProvider):
     def report_player(self, info: Mapping[str, Any]) -> dict[str, Any]:
         """Accept runtime telemetry from the Electron background audio host."""
         with self._lock:
+            if info.get("session", self._session) != self._session or not self._playing:
+                return self._payload_locked()
             status = str(info.get("status") or "").strip().lower()
             if status in VALID_PLAYER_STATES:
                 self._player_status = status
-                if status == "idle":
+                if status in ("idle", "error"):
                     self._playing = False
             if "program" in info and isinstance(info["program"], str):
                 self._program = info["program"].strip()[:100]
@@ -753,7 +725,7 @@ class RadioProvider(FeedProvider):
             if "signal" in info:
                 self._signal = _clamp_int(info["signal"], self._signal, 0, 5)
             payload = self._payload_locked()
-        self._publish(payload, notify_bus=False)
+        self._publish(payload, notify_bus=True)
         return payload
 
     def invoke(self, action: str, params: Mapping[str, Any] | None = None) -> dict[str, Any]:
@@ -769,6 +741,7 @@ class RadioProvider(FeedProvider):
                 self._player_error = None
                 self._command_seq += 1
             elif action == "play":
+                self._playback_key = None
                 if isinstance(p.get("id"), str) and any(s["id"] == p["id"] for s in self._stations):
                     if self._station_id != p["id"]:
                         self._station_id = p["id"]
@@ -811,6 +784,7 @@ class RadioProvider(FeedProvider):
                     self._program = ""
                     self._tune_seq += 1
                 if p.get("play") is True:
+                    self._playback_key = None
                     self._playing = True
                     self._player_status = "buffering"
                 elif self._playing:
@@ -859,12 +833,12 @@ class RadioProvider(FeedProvider):
         self._publish(payload, notify_bus=notify_bus)
         return payload
 
-    def sync_subscriptions(self, active_keys: set[str]) -> None:
-        super().sync_subscriptions(active_keys)
-        # If keep_playing is False and no page subscribes to `radio`, pause automatically.
+    def set_foreground(self, visible: bool) -> None:
         pause_needed = False
         with self._lock:
-            if not active_keys and self._playing and not bool(self._config.get("keep_playing", True)):
+            leaving = self._foreground and not visible
+            self._foreground = visible
+            if leaving and self._playing and not self._config.get("keep_playing", True):
                 self._playing = False
                 self._player_status = "idle"
                 self._command_seq += 1

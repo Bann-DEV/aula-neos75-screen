@@ -1433,6 +1433,8 @@ def test_builtin_geometry_and_media_states_offline() -> None:
         "neos_onair": "#glass,#sign,#caption",
         "neos_aquarium": "canvas",
         "neos_rain": "canvas",
+        "neos_pip": ".stage,.top,.center,.foot",
+        "neos_radio": "#v-tuner,#dial-svg,#t-name,#t-vu-bars",
         "neos_keymap": "#knobs,.dial,#volumeTurn,#screenTurn",
         "neos_network": "#rates,#downVal,#upVal,#frame,#scope",
         "neos_agent": "#task,#status,#progress,#bar,#quota",

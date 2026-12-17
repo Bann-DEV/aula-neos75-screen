@@ -10,12 +10,10 @@ function createRadioAudioController({ BrowserWindow }) {
   /** @type {Electron.BrowserWindow | null} */
   let win = null;
   let ready = false;
-  let closing = false;
   /** @type {{ base: string, token: string, state: any } | null} */
   let pending = null;
 
   function ensureWindow() {
-    if (closing) return null;
     if (win && !win.isDestroyed()) return win;
     ready = false;
     win = new BrowserWindow({
@@ -27,9 +25,12 @@ function createRadioAudioController({ BrowserWindow }) {
         contextIsolation: true,
         nodeIntegration: false,
         backgroundThrottling: false,
-        webSecurity: false,
+        partition: "neos-radio",
+        autoplayPolicy: "no-user-gesture-required",
       },
     });
+    win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    win.webContents.on("will-navigate", e => e.preventDefault());
     win.webContents.setAudioMuted(false);
     win.webContents.on("did-finish-load", () => {
       ready = true;
@@ -56,7 +57,6 @@ function createRadioAudioController({ BrowserWindow }) {
   }
 
   function close() {
-    closing = true;
     pending = null;
     if (win && !win.isDestroyed()) {
       win.destroy();

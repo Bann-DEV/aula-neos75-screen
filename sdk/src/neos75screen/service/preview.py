@@ -35,7 +35,7 @@ WAIT, REFRESH, WARM = 0, 1, 2  # queue priorities
 _THUMB_CACHE: OrderedDict[tuple[bytes, int], bytes] = OrderedDict()
 _THUMB_CACHE_MAX = 96
 _THUMB_LOCK = threading.Lock()
-PRIVACY_SENSITIVE_TOPICS = frozenset({"keymap", "calendar", "audio", "lyrics", "typing", "agent"})
+PRIVACY_SENSITIVE_TOPICS = frozenset({"keymap", "calendar", "audio", "lyrics", "typing", "agent", "companion", "pip"})
 
 
 def sanitize_preview_data(data: dict | None, sensitive_topics: Iterable[str] = PRIVACY_SENSITIVE_TOPICS) -> dict | None:

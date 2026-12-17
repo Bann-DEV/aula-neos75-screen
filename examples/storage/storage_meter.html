@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="neos75:title" content="磁盘占用">
+<meta name="neos75:description" content="查看主目录所在磁盘的使用比例。">
+<meta name="neos75:actions" content='[{"id":"units","label":"切换单位","triggers":["screen:primary"]}]'>
+<link rel="stylesheet" href="storage.css"></head>
+<body data-feeds="companion" data-control="companion" data-fps="1" data-status="off">
+<header>磁盘占用 <span>01 / DISK</span></header>
+<main><b id="value">—</b> <small id="unit">%</small></main>
+<div id="track"><div id="bar"></div></div>
+<footer id="detail">请在页面详情中配对磁盘统计</footer>
+<script src="storage.js"></script></body></html>

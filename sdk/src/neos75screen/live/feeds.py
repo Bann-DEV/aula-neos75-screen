@@ -8,6 +8,7 @@ or exposed to pages.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import math
 import os
@@ -32,7 +33,7 @@ BUILTIN_TOPICS = SYSTEM_TOPICS | PROVIDER_TOPICS
 RESERVED_TOPICS = frozenset({
     "traffic", "keymap", "system", "media", "media_history",
     "audio", "weather", "calendar", "lyrics", "typing",
-    "timer", "state", "input", "radio", "pip",
+    "timer", "state", "input", "radio", "pip", "companion",
 })
 PUBLIC_TOPICS = frozenset({"traffic", "weather", "status", "timer", "radio"})
 PUBLIC_PREFIXES = ("weather", "custom", "status", "state")
@@ -119,6 +120,18 @@ def is_builtin_page(path: Path) -> bool:
     """True only when `path` resolves inside the shipped built-in page folders, never by filename."""
     root = library.ROOT
     return _is_relative(path, root / "design" / "neos") or _is_relative(path, root / "design" / "widgets")
+
+
+def companion_id(path: Path) -> str:
+    from . import plugins
+    service = plugins.binding(path)
+    identity = _norm_path(path.parent) + "\0" + service["id"] if service else _norm_path(path)
+    return hashlib.sha256(os.fsencode(identity)).hexdigest()
+
+
+def has_companion(path: Path) -> bool:
+    attrs = library.page_attributes(path)
+    return "companion" in re.split(r"[\s,]+", attrs.get("data-feeds", "").lower()) and not is_builtin_page(path)
 
 
 def normalize_external_channel(raw: str) -> str:
@@ -723,6 +736,10 @@ class FeedHub:
         if bucket.tokens < 1.0:
             raise FeedRateLimited(f"频道 {channel} 更新过于频繁，请稍后重试")
         bucket.tokens -= 1.0
+
+    def check_rate(self, channel: str) -> None:
+        with self._lock:
+            self._consume_rate_limit(channel, self._now())
 
     def push_external(self, raw_channel: str, body: object) -> dict[str, Any]:
         channel = normalize_external_channel(raw_channel)
