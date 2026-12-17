@@ -128,6 +128,70 @@ def test_changes_invalidate_grant_and_receipt(app):
     assert not service.plugins.status("storage")["enabled"]
 
 
+def test_starter_is_the_union_of_independent_parts(tmp_path, capsys):
+    def make(index, *templates):
+        folder = tmp_path / str(index) / "desk"
+        flags = [arg for name in templates for arg in ("--template", name)]
+        assert cli.main(["plugin", "new", str(folder), *flags, "--json"]) == 0
+        capsys.readouterr()
+        manifest = folder / "plugin.json"
+        spec = json.loads(manifest.read_bytes())
+        assets = {p.name: p.read_bytes() for p in folder.iterdir() if p != manifest}
+        for key in ("pages", "services"):
+            if not spec[key]:
+                del spec[key]
+        manifest.write_text(json.dumps(spec))
+        assert plugins.bundle(folder)[0]["id"] == "desk"
+        return spec, assets
+
+    page, html = make(0, "page")
+    service, code = make(1, "provider")
+    assert "services" not in page and "pages" not in service
+    assert "type" not in page and "type" not in service
+    expected = (dict(page, **service), dict(html, **code))
+    assert make(2, "page", "provider") == make(3, "provider", "page") == expected
+    assert make(4) == make(5, "bundle") == expected
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_same_package_multiple_sources_require_choice(app, tmp_path, reverse):
+    svc, api = app()
+    folder = tmp_path / "dual"
+    plugins.scaffold(folder)
+    path = folder / "plugin.json"
+    spec = json.loads(path.read_bytes())
+    spec["services"].append(dict(spec["services"][0], id="alt", entry="alt.py", name="Second clock"))
+    (folder / "alt.py").write_bytes((folder / "clock.py").read_bytes())
+    if reverse:
+        spec["services"].reverse()
+    path.write_text(json.dumps(spec))
+    installed = install(api, folder)
+    api.post("/api/plugins/dual/authorize", receipt(svc, installed))
+    wait_for(lambda: svc.plugins.status("dual")["state"] == "running")
+    widget, = library.resolve(["dual_main"])
+    engine = svc.engine
+    engine._on_foreground_change(widget, True)
+
+    def choose(source):
+        api.put("/api/plugins/sources", {"consumer": "dual_main", "capability": "clock.local@1", "source": source})
+
+    def dependency():
+        return api.get("/api/plugins/dual/dependencies")["dependencies"][0]
+
+    dep = dependency()
+    assert dep["state"] == "unbound" and dep["source"] is None
+    assert dep["candidates"] == ["dual/alt", "dual/clock"]
+    assert not engine.companions.readers
+    choose("dual/clock")
+    dep = dependency()
+    assert dep["plugin"] == dep["provider"] == "dual"
+    assert dep["source"] == "dual/clock" and dep["state"] == "ready"
+    assert engine.companions.readers == {feeds.service_id(plugins.root() / "dual", "clock")}
+    choose("")
+    assert dependency()["state"] == "unbound"
+    assert not engine.companions.readers
+
+
 def test_cli_scaffold_and_cleanup(app, tmp_path, capsys, monkeypatch):
     folder = tmp_path / "myclock"
     for action in ("new", "check"):

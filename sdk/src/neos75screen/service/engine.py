@@ -26,7 +26,7 @@ from urllib.parse import parse_qsl
 
 from .. import knobmap, knobpress
 from ..live import actions as actions_mod, capabilities as capabilities_mod, feeds as feeds_mod, library, render
-from ..live import runner as runner_module, state_provider, timer_provider
+from ..live import contracts, runner as runner_module, state_provider, timer_provider
 from ..live.platform_mac import helper_path
 from ..live.providers import ExternalMedia
 from ..live.runner import WidgetRunner
@@ -1270,7 +1270,7 @@ class Engine:
             for opt in info.get("options", ()) if companion and opt.get("key")
         }, current.stem if current and companion else None, readers=plan.readers if plan else ())
         builtin = current and feeds_mod.is_builtin_page(current.path)
-        for topic in ("pip", "radio"):
+        for topic in contracts.DESKTOP_CONTROLS:
             provider = self.capabilities.get(topic)
             if provider:
                 provider.set_foreground(bool(builtin and info.get("native_control") == topic))
@@ -1281,7 +1281,7 @@ class Engine:
         control = self._resolve_control_target(widget, info.get("control"))
         if control and control.split(":")[0] == "companion":
             control = f"companion:{companion}" if companion and control == "companion" else None
-        elif control in ("pip", "radio") and not builtin:
+        elif control and control.partition(":")[0] in contracts.DESKTOP_CONTROLS and not builtin:
             control = None
         self.action_router.set_foreground(page_actions, control=control, active=True)
         if control:

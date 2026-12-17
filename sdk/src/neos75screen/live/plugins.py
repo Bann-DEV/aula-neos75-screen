@@ -76,7 +76,7 @@ def _parse(raw, manifest=MANIFEST):
             or set(spec) - {"schema", "id", "name", "version", "pages", "services", "files"}):
         raise ValueError("不支持此插件清单或字段，请使用 schema 1")
     uid = identifier(spec.get("id"))
-    pages, services, files = spec.get("pages"), spec.get("services", []), spec.get("files", [])
+    pages, services, files = spec.get("pages", []), spec.get("services", []), spec.get("files", [])
     if not all(isinstance(x, list) for x in (pages, services, files)) or len(pages) > 32 or not (pages or services):
         raise ValueError("至少提供一张页面或一项服务，页面最多 32 张")
     entries = {}
@@ -118,8 +118,10 @@ def _parse(raw, manifest=MANIFEST):
         if not isinstance(page, dict) or set(page) - {"file", "service", "requires", "optional"}:
             raise ValueError("页面声明无效")
         deps = contracts.ids(page, "requires") + contracts.ids(page, "optional")
-        if "screen.pip@1" in deps:
-            raise ValueError("投屏采集仅供内置页面使用")
+        for cap in deps:
+            contract = contracts.BUILTINS.get(cap)
+            if contract and contract.host_only:
+                raise ValueError(f"{contract.title}仅供内置页面使用")
         if len({v.partition("@")[0] for v in deps}) != len(deps):
             raise ValueError("同一页面不能重复引用同一能力或多个主版本")
         name = _filename(page.get("file"))
@@ -272,19 +274,22 @@ def remove(uid, engine, *, before_remove=None):
         return {"ok": True}
 
 
-def scaffold(folder, template="bundle"):
-    """Create a standalone starter with no dependency on a source checkout."""
+def scaffold(folder, template=None):
+    """Compose independent starters. The manifest has no plugin kind."""
+    parts = {template} if isinstance(template, str) else set(template or ())
+    if not parts or "bundle" in parts:
+        parts.discard("bundle")
+        parts.update(("page", "provider"))
+    if parts - {"page", "provider"}:
+        raise ValueError("未知的插件模板")
     uid = identifier(folder.name)
     cap = "clock.local@1"
-    manifest = {"schema": 1, "id": uid, "name": uid, "version": "1.0.0",
-                "pages": [] if template == "provider" else [{"file": uid + "_main.html", "requires": [cap]}],
-                "services": [] if template == "page" else [
-                    {"id": "clock", "name": "本机时间", "runtime": "python", "entry": "clock.py",
-                     "provides": [cap], "fields": {cap: ["time"]}}]}
-    folder.mkdir(parents=True, exist_ok=False)
-    (folder / MANIFEST).write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    if template != "page":
-        (folder / "clock.py").write_text('''from datetime import datetime
+    manifest = {"schema": 1, "id": uid, "name": uid, "version": "1.0.0", "pages": [], "services": []}
+    files = {}
+    if "provider" in parts:
+        manifest["services"].append({"id": "clock", "name": "本机时间", "runtime": "python", "entry": "clock.py",
+                                     "provides": [cap], "fields": {cap: ["time"]}})
+        files["clock.py"] = '''from datetime import datetime
 
 
 def apply(ctx):
@@ -292,10 +297,11 @@ def apply(ctx):
         ctx.publish({"time": datetime.now().strftime("%H:%M:%S")})
 
     ctx.every(1, tick)
-''', encoding="utf-8")
-    if template == "provider":
-        return
-    (folder / (uid + "_main.html")).write_text('''<!doctype html>
+'''
+    if "page" in parts:
+        filename = uid + "_main.html"
+        manifest["pages"].append({"file": filename, "requires": [cap]})
+        files[filename] = '''<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="screen:title" content="本机时间">
 <style>
@@ -311,4 +317,8 @@ window.screenUpdate = frame => {
   }
 };
 </script></body></html>
-''', encoding="utf-8")
+'''
+    files[MANIFEST] = json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
+    folder.mkdir(parents=True, exist_ok=False)
+    for name, content in files.items():
+        (folder / name).write_text(content, encoding="utf-8")

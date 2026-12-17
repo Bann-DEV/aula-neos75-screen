@@ -14,7 +14,7 @@ class Plan:
     feeds: dict = field(default_factory=dict)
     frames: dict = field(default_factory=dict)
     readers: set = field(default_factory=set)
-    spectrum: bool = False
+    frame_topics: set = field(default_factory=set)
     dependencies: list = field(default_factory=list)
 
 
@@ -51,6 +51,8 @@ class Registry:
                     source = Source(uid + "/" + service["id"], package["name"] + " · " + service["name"],
                                     service["name"], uid, key, tuple(fields), cap in active.get(key, ()))
                     sources.setdefault(cap, []).append(source)
+        for candidates in sources.values():
+            candidates.sort(key=lambda s: s.id)
         self.snapshot = pages, sources
 
     def owner(self, path):
@@ -69,7 +71,7 @@ class Registry:
             raise ValueError("页面没有声明该能力")
         if source and source != "builtin" and not any(s.id == source for s in sources.get(cap, ())):
             raise ValueError("数据源未提供此能力")
-        if source == "builtin" and (cap not in contracts.BUILTINS or cap == "screen.pip@1"):
+        if source == "builtin" and (cap not in contracts.BUILTINS or contracts.BUILTINS[cap].host_only):
             raise ValueError("没有可选的内置数据源")
         key = consumer + ":" + cap
         updated = dict(self.choices)
@@ -94,41 +96,33 @@ class Registry:
         pages, sources = self.snapshot
         path = widget.path
         native = feeds.is_builtin_page(path)
-        owner, page = ("builtin", contracts.declarations(path)) if native else pages.get(path, ("", {}))
+        owner, page = (None, contracts.declarations(path)) if native else pages.get(path, (None, {}))
         selector = "builtin" if native else path.stem
         attrs = library.page_attributes(path)
         opts = dict(parse_qsl(widget.query, keep_blank_values=True))
-        parsed = feeds.parse_feed_specs(raw or attrs.get("data-feeds"), opts)
         policy = self.engine.feed_policy
-        for alias, topic in parsed.items():
-            plan.feeds[alias] = (topic, policy.is_authorized(widget, topic))
-        if feeds.has_companion(path):
-            plan.feeds["companion"] = ("companion:" + feeds.companion_id(path), True)
+        plan.feeds = policy.subscriptions(widget, raw or attrs.get("data-feeds"), opts)
         for cap in page.get("requires", []) + page.get("optional", []):
             builtin = contracts.BUILTINS.get(cap)
-            if cap == "audio.spectrum@1":
-                plan.spectrum = True
             name = cap.partition("@")[0]
             alias = builtin.topic if native and builtin else name
             chosen = self.choices.get(selector + ":" + cap, "")
             candidates = sources.get(cap, ())
-            selected = next((s for s in candidates if s.id == chosen), None)
-            if not chosen and not native:
-                selected = next((s for s in candidates if s.plugin == owner), None)
+            # Never use installation order or process liveness to break a tie.
+            matches = ([s for s in candidates if s.id == chosen] if chosen else
+                       [s for s in candidates if s.plugin == owner])
+            selected = matches[0] if len(matches) == 1 else None
+            ambiguous = len(matches) > 1
             allowed = False
-            if builtin:
-                topic = parsed.get(builtin.topic, builtin.topic)
-                if builtin.strategy == "instance" and builtin.topic not in parsed:
-                    param = {"weather": "city", "state": "namespace"}.get(builtin.topic, "channel")
-                    topic = feeds.resolve_subscription_spec(builtin.topic + ":{" + param + "}", opts)[1]
-                allowed = native or builtin.transport == "frame" or policy.is_authorized(widget, topic)
-                if chosen == "builtin" and builtin.id != "screen.pip@1":
-                    allowed = True
-                if not native and cap == "screen.pip@1":
-                    allowed = False
+            if builtin and not ambiguous:
+                topic = builtin.source_topic(plan.feeds, opts)
+                allowed = native or (not builtin.host_only and (
+                    builtin.transport == "frame" or chosen == "builtin" or policy.is_authorized(widget, topic)
+                ))
                 provider = self.engine.capabilities.get(builtin.topic)
                 enabled = provider is None or provider.enabled
                 if builtin.transport == "frame":
+                    plan.frame_topics.add(builtin.topic)
                     if not native:
                         plan.frames[alias] = builtin
                 else:
@@ -141,13 +135,13 @@ class Registry:
                 if builtin and allowed and builtin.transport != "frame":
                     plan.feeds["/" + alias] = plan.feeds[alias]
                 plan.feeds[alias] = (topic, True)
-            elif not builtin:
+            elif not builtin or ambiguous:
                 plan.feeds[alias] = (None, False)
             state = "ready"
             if not active:
                 if selected:
                     state = "offline"
-                elif not builtin:
+                elif not builtin or ambiguous:
                     state = "unbound" if candidates else "missing"
                 elif not allowed:
                     state = "restricted"
@@ -155,6 +149,7 @@ class Registry:
                     state = "disabled"
             plan.dependencies.append({
                 "id": cap, "title": builtin.title if builtin else candidates[0].label if candidates else name,
+                "plugin": owner, "provider": selected.plugin if selected else None,
                 "required": cap in page.get("requires", []), "state": state, "page": path.stem,
                 "selected": chosen, "source": selected.id if selected else "builtin" if builtin and allowed else None,
                 "candidates": [s.id for s in candidates],
@@ -186,6 +181,7 @@ class Registry:
             result.append({"id": key, "title": title,
                            "alias": key.partition("@")[0], "topic": topic, "providers": providers,
                            "transport": contract.transport if contract else "worker",
+                           "host_only": bool(contract and contract.host_only),
                            "strategy": contract.strategy if contract else "single",
                            "replaceable": bool(contract and contract.replaceable),
                            "configurable": bool(control), "consumers": consumers,

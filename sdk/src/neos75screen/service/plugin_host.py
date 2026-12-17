@@ -112,13 +112,18 @@ class PluginHost:
     def list(self):
         with plugins.LOCK:
             contracts, deps = self.engine.registry.describe()
+            needs, consumers = {}, {}
+            for dependencies in deps.values():
+                for dep in dependencies:
+                    if dep["plugin"]:
+                        needs.setdefault(dep["plugin"], []).append(dep)
+                    if dep["provider"]:
+                        consumers.setdefault(dep["provider"], set()).add(dep["page"])
             installed = []
             for pkg in plugins.installed():
                 uid = pkg["id"]
-                needs = [d for page in pkg["pages"] for d in deps.get(page["file"][:-5], ())]
-                consumers = sorted({d["page"] for contract in contracts for d in contract["consumers"]
-                                    if (d["source"] or "").startswith(uid + "/")})
-                installed.append({**pkg, "host": self.status(uid), "dependencies": needs, "consumers": consumers})
+                installed.append({**pkg, "host": self.status(uid), "dependencies": needs.get(uid, []),
+                                  "consumers": sorted(consumers.get(uid, ()))})
             return {"plugins": installed, "contracts": contracts}
 
     def control(self, uid, action, ticket=None):

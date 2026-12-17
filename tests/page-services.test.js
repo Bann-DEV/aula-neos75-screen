@@ -89,3 +89,38 @@ test("plugins is a top-level view and releases its list when leaving", () => {
   assert.deepEqual(saved[0], ["view", "plugins"]);
   assert.deepEqual(views, [true, false]);
 });
+
+test("a paired page can also manage a separate data provider", async () => {
+  const script = fs.readFileSync(path.join(__dirname, "../app/renderer/page-services.js"), "utf8");
+  const element = (_tag, _class, text) => ({
+    text, dataset: {}, children: [], classList: { toggle() {} },
+    get childElementCount() { return this.children.length; },
+    append(...items) { this.children.push(...items); },
+    replaceChildren(...items) { this.children = items; },
+    querySelector() { return null; },
+  });
+  const host = element();
+  const dep = { page: "dial_main", provider: "clock", state: "ready", required: true };
+  const data = { plugins: [
+    { id: "dial", dependencies: [dep] },
+    { id: "clock", name: "Local clock", host: { state: "stopped", authorized: true } },
+  ] };
+  const context = {
+    S: { base: true }, document: { getElementById: () => host }, el: element, $: () => null,
+    api: async (_, route) => route === "/api/plugins" ? data : { links: [] },
+  };
+  const controller = require("node:vm").runInNewContext(script + "\npageServices", context);
+  const widget = { name: dep.page, plugin: "dial", companion: "paired", dependencies: [dep] };
+  controller.mount("drawer-service", widget);
+  await new Promise(resolve => setImmediate(resolve));
+  const [paired, provider] = host.children;
+  assert.equal(paired.children[0].children[2].text, "生成配对码");
+  assert.equal(provider.children[0].children[0].text, "Local clock");
+  controller.mount("drawer-service", widget);
+  assert.equal(host.children[0], paired);
+  controller.mount("drawer-service", null);
+  controller.event({ type: "plugins" });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(host.childElementCount, 0);
+  assert.equal(host.hidden, true);
+});

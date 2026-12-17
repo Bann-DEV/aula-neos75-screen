@@ -1207,7 +1207,8 @@ def _parser() -> argparse.ArgumentParser:
         plugin_parser = add_sub(pg, op, cmd_plugin, op + " a plugin directory (installation does not grant execution)")
         plugin_parser.add_argument("folder")
         if op == "new":
-            plugin_parser.add_argument("--template", choices=("page", "provider", "bundle"), default="bundle")
+            plugin_parser.add_argument("--template", choices=("page", "provider", "bundle"), action="append",
+                                       help="可重复选择 page 和 provider，默认同时生成两者（bundle）")
     for op in ("dependencies", "logs"):
         add_sub(pg, op, cmd_plugin, "inspect plugin " + op).add_argument("id")
     for op in ("start", "restart", "stop", "revoke", "remove"):

@@ -1,5 +1,4 @@
-// One controller per visible surface. Page metadata can select a paired service,
-// but only built-in pages get native media controls.
+// Mount each applicable control independently. Only trusted pages get native media controls.
 const pageServices = (() => {
   const mounted = new Map();
   const states = new Map();
@@ -59,7 +58,7 @@ const pageServices = (() => {
     const host = $("#radio-background");
     const state = states.get("radio");
     if (!host) return;
-    const show = !!state?.playing && mounted.get("screen-service")?.type !== "radio";
+    const show = !!state?.playing && !mounted.has("screen-service/radio");
     host.hidden = !show;
     if (!show) return;
     const label = el("span", "ps-fill", state.station.name);
@@ -254,18 +253,23 @@ const pageServices = (() => {
   function mount(id, w) {
     const host = document.getElementById(id);
     if (!host) return;
-    const hasDependencies = w?.plugin && w.dependencies?.length;
-    const type = w?.service?.runtime || (hasDependencies && !w.companion) ? "plugins" :
-      w?.companion ? "companions" : w?.native_control || "";
-    const key = type === "plugins" ? type + "/" + w.name : w?.companion ? w.companion + "/" + w.name : type;
-    if (mounted.get(id)?.key === key) return;
-    mounted.delete(id);
-    host.hidden = !type;
+    const panels = new Map();
+    if (w?.native_control === "pip") panels.set("pip", pip);
+    if (w?.native_control === "radio") panels.set("radio", box => radio(box, id === "screen-service"));
+    if (w?.companion && !w.service?.runtime) panels.set("companions", box => companion(box, w));
+    if (w?.service?.runtime || (w?.plugin && w.dependencies?.length)) panels.set("plugins", box => managedPage(box, w));
+
+    const key = JSON.stringify([w?.name, w?.companion, w?.service, ...panels.keys()]);
+    if (host.dataset.panels === key) return;
+    host.dataset.panels = key;
+    for (const [slot, item] of mounted) if (item.surface === id) mounted.delete(slot);
     host.replaceChildren();
-    if (type) {
-      const paint = type === "plugins" ? managedPage(host, w) :
-        type === "companions" ? companion(host, w) : type === "pip" ? pip(host) : radio(host, id === "screen-service");
-      mounted.set(id, { key, type, paint });
+    host.hidden = !panels.size;
+    for (const [type, create] of panels) {
+      const box = panels.size === 1 ? host : el("div", "page-service");
+      if (box !== host) host.append(box);
+      const paint = create(box);
+      mounted.set(id + "/" + type, { surface: id, type, paint });
       if (states.has(type)) paint(states.get(type));
       void refresh(type);
     }
@@ -328,8 +332,8 @@ const pageServices = (() => {
       }
       const displayed = new Set(w.service?.runtime ? [p.id] : []);
       for (const dep of p.dependencies) {
-        if (dep.page !== w.name || dep.source === p.id + "/" + w.service?.id) continue;
-        const provider = data.plugins.find(pkg => dep.source?.startsWith(pkg.id + "/"));
+        if (dep.page !== w.name || (dep.state === "offline" && displayed.has(dep.provider))) continue;
+        const provider = data.plugins.find(pkg => pkg.id === dep.provider);
         if (dep.state !== "ready" && dep.required) box.append(resolveDependency(dep));
         else if (provider && !displayed.has(provider.id)) {
           displayed.add(provider.id);
@@ -434,7 +438,7 @@ const pageServices = (() => {
     const select = field("select", "选择" + c.title + "的数据源");
     select.append(option("", defaults));
     for (const source of c.providers) {
-      if (source.id === "builtin" && (page === "builtin" || c.topic === "pip")) continue;
+      if (source.id === "builtin" && (page === "builtin" || c.host_only)) continue;
       select.append(option(source.id, source.name + (source.enabled ? "" : "（已停止）")));
     }
     select.value = selected;
@@ -490,7 +494,7 @@ const pageServices = (() => {
         } else line.append(el("span", "dim", "宿主管理"));
         section.append(line);
       } else {
-        const targets = c.consumers.filter(d => data.plugins.some(p => p.pages.some(pg => pg.file === d.page + ".html")));
+        const targets = c.consumers.filter(d => d.plugin);
         if (!targets.length && !c.replaceable && builtin) continue;
         section.append(el("strong", "", title));
         if (!builtin && !targets.length) section.append(el("div", "dim", "暂无页面使用"));
@@ -500,13 +504,13 @@ const pageServices = (() => {
             c.providers.length > 1 ? sourcePicker(c, "builtin", c.selected, "内置服务") : el("span", "dim", "内置服务")));
         }
         for (const dep of targets) {
-          const pkg = data.plugins.find(p => p.pages.some(pg => pg.file === dep.page + ".html"));
+          const pkg = data.plugins.find(p => p.id === dep.plugin);
           const caption = pageTitle(dep.page);
-          const label = (caption === title ? pkg.name : caption) + (dep.required ? "" : " · 可选");
+          const label = (caption === title && pkg ? pkg.name : caption) + (dep.required ? "" : " · 可选");
           const current = c.providers.find(p => p.id === dep.source);
           const picker = !c.providers.length ? button("安装插件", () => install()) :
-            c.topic === "pip" ? el("span", "dim", "仅内置页面可用") :
-              sourcePicker(c, dep.page, dep.selected, dep.selected ? "恢复默认" : current ? current.name + "（默认）" : "未授权");
+            c.host_only ? el("span", "dim", "仅内置页面可用") :
+              sourcePicker(c, dep.page, dep.selected, dep.selected ? "恢复默认" : current ? current.name + "（默认）" : dep.state === "unbound" ? "选择数据源" : "未授权");
           section.append(row(el("span", "ps-fill dim", label), picker));
         }
         for (const source of c.providers.filter(p => p.id !== "builtin" && !p.enabled)) {

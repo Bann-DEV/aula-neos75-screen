@@ -18,6 +18,21 @@ class Contract:
     transport: str = "feed"
     strategy: str = "single"
     replaceable: bool = False
+    parameter: str | None = None
+    desktop_control: bool = False
+
+    @property
+    def host_only(self):
+        return self.transport == "native"
+
+    def source_topic(self, subscriptions, options):
+        from .feeds import resolve_subscription_spec
+        if self.topic in subscriptions:
+            return subscriptions[self.topic][0]
+        if self.parameter:
+            spec = self.topic + ":{" + self.parameter + "}"
+            return resolve_subscription_spec(spec, options)[1]
+        return self.topic
 
     @property
     def alias(self):
@@ -39,16 +54,17 @@ BUILTINS = {c.id: c for c in (
     Contract("media.history@1", "播放历史", "media_history", "items"),
     Contract("typing.stats@1", "打字统计", "typing", "wpm peak count streak_s"),
     Contract("calendar.events@1", "日程日历", "calendar", "items days source", strategy="aggregate", replaceable=True),
-    Contract("weather.forecast@1", "天气", "weather", "city condition temp hours", strategy="instance", replaceable=True),
+    Contract("weather.forecast@1", "天气", "weather", "city condition temp hours", strategy="instance", replaceable=True, parameter="city"),
     Contract("focus.timer@1", "专注计时", "timer", "phase remaining_ms"),
-    Contract("page.state@1", "页面状态", "state", "namespace data", strategy="instance"),
-    Contract("radio.playback@1", "网络电台", "radio", "playing station"),
-    Contract("screen.pip@1", "画中画投屏", "pip", "armed mode fit", "native"),
-    Contract("agent.progress@1", "任务与额度", "agent", "source project state title progress windows", "push", "instance"),
-    Contract("status.presence@1", "在线状态", "status", "mode sub", "push", "instance"),
-    Contract("custom.data@1", "自定义数据", "custom", "", "push", "instance"),
+    Contract("page.state@1", "页面状态", "state", "namespace data", strategy="instance", parameter="namespace"),
+    Contract("radio.playback@1", "网络电台", "radio", "playing station", desktop_control=True),
+    Contract("screen.pip@1", "画中画投屏", "pip", "armed mode fit", "native", desktop_control=True),
+    Contract("agent.progress@1", "任务与额度", "agent", "source project state title progress windows", "push", "instance", parameter="channel"),
+    Contract("status.presence@1", "在线状态", "status", "mode sub", "push", "instance", parameter="channel"),
+    Contract("custom.data@1", "自定义数据", "custom", "", "push", "instance", parameter="channel"),
 )}
 TOPICS = {c.topic: c for c in BUILTINS.values()}
+DESKTOP_CONTROLS = {c.topic: c for c in BUILTINS.values() if c.desktop_control}
 
 
 def validate(value):
@@ -98,7 +114,7 @@ def register_providers(engine):
             contract = TOPICS[topic]
             persistent = topic in ("radio", "timer", "state")
             options = {}
-            if contract.id in ("radio.playback@1", "screen.pip@1"):
+            if contract.desktop_control:
                 options["on_change"] = lambda payload, key=topic: engine.bus.publish(key, payload)
             if topic == "timer":
                 options["on_status_link"] = engine._on_timer_status_link

@@ -277,6 +277,13 @@ class FeedPolicy:
     def _has_prefix(source_key: str, prefixes: tuple[str, ...]) -> bool:
         return any(source_key.startswith(p + ":") and len(source_key) > len(p) + 1 for p in prefixes)
 
+    def subscriptions(self, widget, spec, options):
+        parsed = parse_feed_specs(spec, options)
+        result = {alias: (topic, self.is_authorized(widget, topic)) for alias, topic in parsed.items()}
+        if has_companion(widget.path):
+            result["companion"] = ("companion:" + companion_id(widget.path), True)
+        return result
+
     def is_authorized(self, widget: library.Widget, source_key: str | None) -> bool:
         if not source_key:
             return False

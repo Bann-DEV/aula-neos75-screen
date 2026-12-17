@@ -662,33 +662,23 @@ class WidgetRunner:
     def _resolve_widget_feeds(self, widget: library.Widget, raw_spec: str) -> None:
         spec = raw_spec.strip()
         registry = self.feed_policy.registry
+        if registry or spec:
+            self._feed_specs[widget] = spec
+        else:
+            self._feed_specs.pop(widget, None)
         if registry:
             plan = registry.resolve(widget, spec)
-            self._feed_specs[widget] = spec
             self._frame_contracts[widget] = plan.frames
-            if plan.spectrum:
+            if "spectrum" in plan.frame_topics:
                 self._audio.add(widget)
-            if plan.feeds:
-                self._feed_subs[widget] = plan.feeds
-            else:
-                self._feed_subs.pop(widget, None)
-            return
-        if not spec:
-            self._feed_specs.pop(widget, None)
+            subscriptions = plan.feeds
+        else:
+            opts = dict(parse_qsl(widget.query, keep_blank_values=True))
+            subscriptions = self.feed_policy.subscriptions(widget, spec, opts)
+        if subscriptions:
+            self._feed_subs[widget] = subscriptions
+        else:
             self._feed_subs.pop(widget, None)
-            return
-        self._feed_specs[widget] = spec
-        opts = dict(parse_qsl(widget.query, keep_blank_values=True))
-        parsed = feeds_mod.parse_feed_specs(spec, opts)
-        if feeds_mod.has_companion(widget.path):
-            parsed["companion"] = "companion:" + feeds_mod.companion_id(widget.path)
-        if not parsed:
-            self._feed_subs.pop(widget, None)
-            return
-        self._feed_subs[widget] = {
-            alias: (source_key, alias == "companion" or self.feed_policy.is_authorized(widget, source_key))
-            for alias, source_key in parsed.items()
-        }
 
     def _authorized_source_keys(self) -> set[str]:
         keys: set[str] = set()

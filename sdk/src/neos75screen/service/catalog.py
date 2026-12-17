@@ -582,9 +582,9 @@ def describe(name: str, path: Path, dirs: Sequence[Path] = ()) -> dict:
     }
     if group == "neos":
         from ..live import contracts
-        for cap in ("screen.pip@1", "radio.playback@1"):
-            if contracts.uses(path, cap):
-                entry["native_control"] = contracts.BUILTINS[cap].topic
+        for topic, contract in contracts.DESKTOP_CONTROLS.items():
+            if contracts.uses(path, contract.id):
+                entry["native_control"] = topic
     if group in ("custom", "extra"):
         from ..live import feeds
         if feeds.has_companion(path):
