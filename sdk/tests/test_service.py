@@ -852,6 +852,46 @@ def test_apple_music_ttml_follows_playback_and_seek() -> None:
 
 
 @browser
+def test_lyrics_scroll_only_during_continuous_playback_offline() -> None:
+    with contextlib.closing(cdp.launch(["--allow-file-access-from-files"])) as chrome:
+        with contextlib.closing(offline_tab(chrome, "neos_lyrics")) as tab:
+            lyrics = tab.evaluate("() => sampleLyrics")
+            feeds = {"lyrics": {"state": "ready", "value": lyrics}}
+
+            def frame(pos, dt=40, *, active=True, playing=True, **extra):
+                cdp.update_widget(tab, {"pos": pos, "playing": playing, "frame": page_frame(active=active, dt=dt),
+                                        **extra})
+                return tab.evaluate("""() => {
+                    const rect = $("lyric").getBoundingClientRect();
+                    return {text: $("lyric").textContent, y: rect.y, size: rect.height,
+                            moving: !$("outgoing").hidden, sub: +getComputedStyle($("translation")).opacity};
+                }""")
+
+            start = frame(131.9, 0, feeds=feeds)
+            first = frame(132, 250)  # first change after an idle poll
+            mid = frame(132.15, 150)
+            end = frame(132.4, 250)
+            assert first["moving"] and mid["moving"] and not end["moving"]
+            assert first["text"] == mid["text"] == end["text"] == lyrics["lines"][2]["text"]
+            assert first["y"] > mid["y"] > end["y"] == start["y"]
+            assert first["size"] < mid["size"] < end["size"] == start["size"]
+            assert first["sub"] < mid["sub"] < end["sub"] == 1
+            assert frame(133) == end
+
+            assert not frame(138)["moving"]  # seek to the next line
+            assert frame(131.99) == start
+            assert frame(132)["moving"]
+            assert frame(132, playing=False) == end
+            assert not frame(131.99, active=False)["moving"]
+            assert frame(132) == end
+            frame(131.99)
+            assert frame(132, 0) == end  # resume
+            frame(131.99)
+            assert frame(132)["moving"]
+            assert not frame(132.05, feeds={"lyrics": None})["moving"]
+
+
+@browser
 def test_pomodoro_wall_clock_and_gestures_offline() -> None:
     with contextlib.closing(cdp.launch(["--allow-file-access-from-files"])) as chrome:
         with contextlib.closing(offline_tab(chrome, "neos_pomodoro?work=10&rounds=2")) as tab:

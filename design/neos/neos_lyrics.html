@@ -25,25 +25,31 @@ img:not([src]) { display: none; }
 #song small:empty { display: none; }
 #thumb:not([src]) + #song { left: 25px; width: 342px; }
 #position { position: absolute; top: 38px; right: 25px; color: #e2ebf3; font-size: 16px; }
-#verses { position: absolute; top: 100px; left: 25px; width: 430px; text-align: center; }
+#verses { position: absolute; top: 100px; left: 25px; width: 430px; text-align: center; overflow: hidden; }
 #verses.left { text-align: left; }
+#verses.left > div { transform-origin: left center; }
 #verses.idle { top: 82px; }
-#prev, #after { font-size: 19px; line-height: 39px; color: #d3e1f8b8; height: 39px; }
-#middle { height: 118px; display: flex; flex-direction: column; justify-content: center; gap: 9px; }
-#lyric { font-size: 29px; line-height: 37px; font-weight: 530; text-shadow: 0 2px 9px #0005;
+#prev, #after, #leaving { font-size: 19px; line-height: 39px; color: #d3e1f8b8; height: 39px; }
+.verse { height: 118px; display: flex; flex-direction: column; justify-content: center; gap: 9px; }
+.original { font-size: 29px; line-height: 37px; font-weight: 530; text-shadow: 0 2px 9px #0005;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 #verses.muted #lyric, #verses.idle #lyric { color: #e2ebf7d4; font-weight: 480; }
-#translation { font-size: 17px; color: #e3ebfd; }
+.translation { font-size: 17px; line-height: 23px; color: #e3ebfd; }
+.translation:empty { display: none; }
+#leaving, #outgoing { position: absolute; width: 100%; top: 0; }
+#outgoing { top: 39px; }
 #track { top: 331px; left: 26px; width: 428px; background: #fff4; }
 </style></head>
-<body data-status="off" data-pill="off" data-live-options data-feeds="lyrics" data-max-fps="6" data-watch="../widgets/coastlines.jpg">
+<body data-status="off" data-pill="off" data-live-options data-feeds="lyrics" data-watch="../widgets/coastlines.jpg">
 <img id="back" alt=""><div id="shade"></div>
 <div id="heading"><img id="thumb" alt=""><div id="song"><strong id="trackName" class="line"></strong><small id="artistName" class="line"></small></div></div>
 <div id="position"></div>
 <div id="verses">
   <div id="prev" class="line"></div>
-  <div id="middle"><div id="lyric"></div><div id="translation" class="line"></div></div>
+  <div id="middle" class="verse"><div id="lyric" class="original"></div><div id="translation" class="line translation"></div></div>
   <div id="after" class="line"></div>
+  <div id="leaving" class="line" aria-hidden="true" hidden></div>
+  <div id="outgoing" class="verse" aria-hidden="true" hidden><div class="original"></div><div class="line translation"></div></div>
 </div>
 <div id="track" class="track"><i id="fill"></i></div>
 <script src="../widgets/data.js"></script>
@@ -61,6 +67,67 @@ const sampleLyrics = {
     { t: 144, text: "让每朵浪花靠岸", trans: "Let every wave come ashore" },
   ],
 };
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const sideScale = 19 / 29;  // side and main font sizes
+const rowStep = (118 + 39) / 2;  // distance between row centres
+let last = null, transition = null;
+
+// Move both bilingual blocks as units. At the small end, align the original
+// with the neighbouring row even when the translation takes up space.
+function moveVerse(block, direction, small, wrapped) {
+  const sub = block.lastElementChild;
+  const scale = 1 - (1 - sideScale) * small;
+  const offset = sub.textContent ? (23 + 9) / 2 : 0;
+  const dy = (rowStep * direction + offset * sideScale + (wrapped ? 12 : 0)) * small;
+  widgetDOM.style(block, "transform", small ? `translateY(${dy}px) scale(${scale})` : "");
+  // A wrapped line must fade away before the single-line preview appears.
+  const opacity = wrapped && direction < 0 ? Math.max(0, 3 - 4 * small) : 1;
+  widgetDOM.style(block, "opacity", Math.min(opacity, 1 - 0.3 * small));
+  widgetDOM.style(sub, "opacity", Math.max(0, 1 - small * (wrapped ? 5 : 2)));
+}
+
+function scrollLyrics(lines, n, pos, trans) {
+  const dt = widgetFrameMs();
+  const current = lines[n];
+  const active = DATA.frame?.active && DATA.playing && current && !reducedMotion.matches;
+  const continuous = active && last && dt > 0 && last.title === DATA.title && last.artist === DATA.artist
+    && pos >= last.pos && pos - last.pos <= dt / 1000 + 0.35
+    && lines[last.n]?.t === last.t && lines[last.n]?.text === last.text;
+  const outgoing = $("outgoing");
+  const leaving = $("leaving");
+  if (continuous && n === last.n + 1) {
+    widgetDOM.text(leaving, lines[n - 2]?.text);
+    widgetDOM.text(outgoing.firstElementChild, last.text);
+    widgetDOM.text(outgoing.lastElementChild, last.trans);
+    outgoing.hidden = leaving.hidden = false;
+    // Idle polling can span the line boundary. Keep the first step short
+    // and finish before the next timestamp, even during rapid lyrics.
+    const remainingMs = ((lines[n + 1]?.t ?? Infinity) - pos) * 1000;
+    transition = {
+      elapsed: Math.min(dt, 50), duration: Math.min(400, remainingMs * 0.8),
+      oldWrapped: outgoing.firstElementChild.offsetHeight > 37,
+      newWrapped: $("lyric").offsetHeight > 37,
+    };
+  } else if (transition) {
+    transition.elapsed = continuous && n === last.n ? transition.elapsed + dt : transition.duration;
+  }
+  last = active ? {title: DATA.title, artist: DATA.artist, n, pos, t: current.t, text: current.text, trans} : null;
+  if (!transition) return;
+
+  const {elapsed, duration, oldWrapped, newWrapped} = transition;
+  const p = elapsed >= duration ? 1 : 1 - (1 - elapsed / duration) ** 2;
+  moveVerse(outgoing, -1, p, oldWrapped);
+  moveVerse($("middle"), 1, 1 - p, newWrapped);
+  widgetDOM.style(leaving, "transform", `translateY(${-22 * p}px)`);
+  widgetDOM.style(leaving, "opacity", Math.max(0, 1 - p * 3));
+  widgetDOM.style($("prev"), "opacity", oldWrapped ? Math.max(0, p * 4 - 3) : Number(p === 1));
+  widgetDOM.style($("after"), "transform", p < 1 ? `translateY(${22 * (1 - p)}px)` : "");
+  widgetDOM.style($("after"), "opacity", Math.max(0, p * 3 - 2));
+  if (p === 1) {
+    leaving.hidden = outgoing.hidden = true;
+    transition = null;
+  }
+}
 window.render = () => {
   const live = !!(DATA.feeds || DATA.frame);
   const d = widgetFeed("lyrics") || (!live && Q.get("sample") !== "0" ? sampleLyrics : null);
@@ -92,8 +159,8 @@ window.render = () => {
   put("lyric", current ? current.text : (!hasTrack ? "暂无播放" : (intro ? "···" : "无歌词，请欣赏")));
   const subText = current && DATA.options.trans !== "0" ? (current.trans || "") : "";
   put("translation", subText);
-  $("translation").hidden = !subText;
   put("after", current ? (lines[n + 1]?.text || "") : (intro ? (lines[0]?.text || "") : ""));
+  scrollLyrics(lines, n, pos, subText);
 
   $("track").hidden = !hasTrack || !dur;
   widgetDOM.style($("fill"), "width", (dur ? Math.min(1, pos / dur) * 100 : 0) + "%");
