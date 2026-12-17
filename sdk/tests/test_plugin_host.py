@@ -1,5 +1,6 @@
 import json
 import secrets
+import threading
 import time
 from pathlib import Path
 
@@ -311,3 +312,32 @@ def test_binding_does_not_leak_private_fallback_and_exports_are_scoped(app, tmp_
     with pytest.raises(ValueError, match="未声明"):
         svc.engine.companions.sync(token, {"outputs": {"lab.two@1": 1}})
     svc.engine.companions.detach("test")
+
+
+def test_transient_sync_replays_ack_not_callbacks(monkeypatch):
+    from neos75screen.service import plugin_worker
+
+    payload = {"epoch": "a", "ack": 5, "data": {"temperature": 21}}
+    calls = []
+    delays = []
+
+    def sync(config, sent):
+        calls.append(sent)
+        if len(calls) < 3:
+            raise ConnectionResetError()
+        return {"actions": []}
+
+    stop = threading.Event()
+    monkeypatch.setattr(stop, "wait", delays.append)
+    monkeypatch.setattr(plugin_worker, "_sync", sync)
+    assert plugin_worker._exchange({}, payload, stop) == {"actions": []}
+    assert calls == [payload] * 3 and delays == [.25, .5]
+    delays.clear()
+
+    def reject(config, sent):
+        raise RuntimeError("sync rejected")
+
+    monkeypatch.setattr(plugin_worker, "_sync", reject)
+    with pytest.raises(RuntimeError, match="rejected"):
+        plugin_worker._exchange({}, payload, stop)
+    assert not delays

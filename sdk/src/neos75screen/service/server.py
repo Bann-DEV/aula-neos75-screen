@@ -40,6 +40,9 @@ class ApiError(Exception):
 
 
 class _HTTPServer(ThreadingHTTPServer):
+    # Startup can issue a library of thumbnail requests alongside all worker heartbeats.
+    request_queue_size = 128
+
     # http.server sets SO_REUSEADDR, which on Windows lets a second process bind the same port: two services
     # (e.g. with different NEOS75_HOME) then silently shared 47575. Own the port exclusively instead.
     allow_reuse_address = False

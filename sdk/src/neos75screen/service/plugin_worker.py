@@ -62,16 +62,31 @@ class Context:
 
 
 def _sync(config, payload):
-    conn = http.client.HTTPConnection("127.0.0.1", config["port"], timeout=4)
+    conn = http.client.HTTPConnection("127.0.0.1", config["port"], timeout=2)
     try:
         conn.request("POST", "/api/companion/v1/sync", json.dumps(payload, allow_nan=False).encode(),
                      {"X-Neos75-Companion": config["token"], "Content-Type": "application/json"})
         reply = conn.getresponse()
+        if reply.status in (429, 502, 503, 504):
+            raise ConnectionError("sync temporarily busy")
         if reply.status != 200:
             raise RuntimeError("sync rejected")
         return json.loads(reply.read())
     finally:
         conn.close()
+
+
+def _exchange(config, payload, stop):
+    # Replay the same snapshot and acknowledgement, never the page callback.
+    # The 3 x 2 s network budget plus backoff fits within the 10 s lease.
+    for delay in (.25, .5, None):
+        try:
+            return _sync(config, payload)
+        except (OSError, http.client.IncompleteRead):
+            if delay is None:
+                raise
+            if stop.wait(delay):
+                return None
 
 
 def _watch(fd, stop):
@@ -101,9 +116,9 @@ def main():
             epoch = ""
             while not stop.is_set():
                 stage = 13
-                state = _sync(config, {"epoch": epoch, "ack": ack, **ctx._data})
+                state = _exchange(config, {"epoch": epoch, "ack": ack, **ctx._data}, stop)
                 ctx._data = {}
-                if stop.is_set():
+                if state is None or stop.is_set():
                     break
                 stage = 12
                 ctx._tick(state)
