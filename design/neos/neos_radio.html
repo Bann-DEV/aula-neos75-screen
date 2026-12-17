@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="neos75:title" content="网络收音机">
+<meta name="neos75:description" content="后台持续播放国内外网络电台，切页不断流，支持旋钮调台与三种经典电台面板。">
+<meta name="neos75:category" content="music">
+<meta name="neos75:options" content='[
+  {"key":"style","type":"select","label":"面板样式","quick":true,"default":"tuner","choices":[["tuner","Braun 调谐盘"],["vfd","车载 VFD"],["list","预设列表"]]},
+  {"key":"pill","type":"bool","label":"显示页码","on":"","off":"0","default":true}
+]'>
+<meta name="neos75:actions" content='[
+  {"id":"toggle","label":"播放 / 暂停","triggers":["screen:primary"]},
+  {"id":"prev","label":"上一电台","triggers":["screen:prev","screen:left"]},
+  {"id":"next","label":"下一电台","triggers":["screen:next","screen:right"]},
+  {"id":"next_group","label":"切换分组","triggers":["screen:secondary"]},
+  {"id":"toggle_mute","label":"静音","triggers":["screen:up"]}
+]'>
+<link rel="stylesheet" href="neos.css">
+<style>
+* { box-sizing: border-box; }
+body {
+  margin: 0; width: 480px; height: 360px; overflow: hidden;
+  background: #0b0c0f; color: #f0f2f6;
+  font-family: "MiSans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.view { position: absolute; inset: 0; display: none; }
+body[data-style="tuner"] #v-tuner { display: flex; flex-direction: column; }
+body[data-style="vfd"] #v-vfd { display: flex; flex-direction: column; }
+body[data-style="list"] #v-list { display: flex; flex-direction: column; }
+
+/* --- Style 1: Braun FM Tuner --- */
+#v-tuner {
+  padding: 20px 24px 18px;
+  background: radial-gradient(ellipse at 50% -10%, #24272f 0%, #111318 58%, #090a0d 100%);
+}
+.t-top {
+  display: flex; align-items: center; justify-content: space-between;
+  padding-left: 92px; height: 28px;
+}
+.t-badges { display: flex; align-items: center; gap: 8px; }
+.chip {
+  font-size: 12px; font-weight: 600; letter-spacing: .06em;
+  padding: 3px 9px; border-radius: 999px;
+  background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.12);
+  color: #cfd4dd;
+}
+.chip.live { background: rgba(255,90,34,.16); border-color: rgba(255,90,34,.55); color: #ff7a4d; }
+.chip.buf { background: rgba(255,194,94,.14); border-color: rgba(255,194,94,.45); color: #ffd17a; }
+.chip.err { background: rgba(255,70,70,.16); border-color: rgba(255,70,70,.5); color: #ff8585; }
+.sig { display: flex; align-items: flex-end; gap: 3px; height: 14px; }
+.sig i { width: 3px; border-radius: 1.5px; background: #333741; display: block; }
+.sig i.on { background: #ff6635; }
+
+.t-main {
+  margin-top: 14px; display: flex; align-items: baseline; justify-content: space-between;
+}
+.t-freq-wrap { display: flex; align-items: baseline; gap: 8px; }
+.t-freq {
+  font-size: 74px; font-weight: 300; line-height: 1; letter-spacing: -.03em;
+  color: #f6f7fa; text-shadow: 0 0 24px rgba(255,102,53,.14);
+}
+.t-unit { font-size: 16px; font-weight: 600; color: #ff6635; letter-spacing: .08em; }
+.t-vol { font-size: 13px; color: #9096a2; letter-spacing: .06em; }
+
+.t-station {
+  margin-top: 8px; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+}
+.t-name {
+  font-size: 20px; font-weight: 600; color: #eceff5;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.t-meta { font-size: 12px; color: #8c929f; white-space: nowrap; }
+.t-prog {
+  margin-top: 4px; height: 18px; font-size: 13px; color: #9ca3b0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+.dial-box {
+  margin-top: 16px; position: relative; height: 96px; border-radius: 14px;
+  background: linear-gradient(180deg, #0d0f13 0%, #151820 100%);
+  border: 1px solid rgba(255,255,255,.11);
+  box-shadow: inset 0 8px 20px rgba(0,0,0,.75);
+  overflow: hidden;
+}
+.dial-svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.needle {
+  position: absolute; top: 8px; bottom: 8px; width: 3px; margin-left: -1.5px;
+  background: #ff5a22; border-radius: 2px;
+  box-shadow: 0 0 10px rgba(255,90,34,.85), 0 0 2px #fff;
+  transition: left .24s cubic-bezier(.22,1,.36,1);
+}
+.needle::before {
+  content: ""; position: absolute; top: -2px; left: -4px;
+  border-left: 5.5px solid transparent; border-right: 5.5px solid transparent;
+  border-top: 7px solid #ff6b38;
+}
+
+.t-vu {
+  margin-top: 14px; display: flex; align-items: center; gap: 10px;
+}
+.t-vu-label { font-size: 11px; color: #7e8490; letter-spacing: .12em; width: 32px; }
+.t-vu-bars { flex: 1; display: grid; grid-template-columns: repeat(24, 1fr); gap: 3px; height: 12px; }
+.t-vu-bars i { border-radius: 2px; background: #232730; display: block; }
+.t-vu-bars i.on { background: #d6dce6; }
+.t-vu-bars i.hi { background: #ff6635; }
+
+/* --- Style 2: Car VFD Radio --- */
+#v-vfd {
+  padding: 18px 22px;
+  background: #04090c;
+  color: #46f6db;
+}
+.vfd-bezel {
+  flex: 1; border-radius: 14px; padding: 16px 20px;
+  background: radial-gradient(ellipse at 50% 0%, #091d22 0%, #040c10 72%);
+  border: 1.5px solid #163b42;
+  box-shadow: inset 0 0 28px rgba(0,0,0,.9), 0 0 18px rgba(45,235,205,.08);
+  display: flex; flex-direction: column; justify-content: space-between;
+}
+.vfd-top {
+  display: flex; align-items: center; justify-content: space-between;
+  padding-left: 84px; font-size: 12px; letter-spacing: .12em; color: #2ca89a;
+}
+.vfd-top .on { color: #5efce4; text-shadow: 0 0 8px rgba(94,252,228,.65); }
+.vfd-top .hot { color: #ff7a45; text-shadow: 0 0 8px rgba(255,122,69,.65); }
+.vfd-center {
+  display: flex; align-items: baseline; justify-content: space-between;
+  border-top: 1px solid rgba(70,246,219,.16);
+  border-bottom: 1px solid rgba(70,246,219,.16);
+  padding: 12px 0;
+}
+.vfd-band { font-size: 18px; font-weight: 700; letter-spacing: .1em; color: #36c9b5; }
+.vfd-freq {
+  font-size: 82px; font-weight: 300; line-height: .95; letter-spacing: .02em;
+  color: #66ffea; text-shadow: 0 0 18px rgba(70,246,219,.55);
+}
+.vfd-mhz { font-size: 15px; color: #38cbb7; letter-spacing: .08em; }
+.vfd-name {
+  font-size: 20px; font-weight: 600; color: #aefcf0;
+  text-shadow: 0 0 10px rgba(70,246,219,.35);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.vfd-sub { font-size: 13px; color: #3ca99c; margin-top: 2px; height: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vfd-meters { display: flex; flex-direction: column; gap: 7px; }
+.vfd-row { display: flex; align-items: center; gap: 8px; }
+.vfd-row span { font-size: 12px; font-weight: 700; width: 14px; color: #38cbb7; }
+.vfd-seg { flex: 1; display: grid; grid-template-columns: repeat(18, 1fr); gap: 3px; height: 11px; }
+.vfd-seg i { display: block; border-radius: 1.5px; background: rgba(70,246,219,.1); }
+.vfd-seg i.on { background: #4bf7dc; box-shadow: 0 0 6px rgba(75,247,220,.65); }
+.vfd-seg i.pk { background: #ff6b38; box-shadow: 0 0 6px rgba(255,107,56,.75); }
+
+/* --- Style 3: Preset List --- */
+#v-list {
+  padding: 18px 20px 16px;
+  background: linear-gradient(180deg, #13151b 0%, #090a0d 100%);
+}
+.l-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding-left: 90px; height: 28px; margin-bottom: 12px;
+}
+.l-title { font-size: 14px; font-weight: 600; color: #dfe3eb; letter-spacing: .04em; }
+.l-rows { flex: 1; display: flex; flex-direction: column; gap: 7px; }
+.l-row {
+  display: flex; align-items: center; gap: 12px;
+  padding: 0 14px; height: 50px; border-radius: 11px;
+  background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.06);
+}
+.l-row.cur {
+  background: linear-gradient(90deg, rgba(255,102,53,.2) 0%, rgba(255,102,53,.06) 100%);
+  border-color: rgba(255,102,53,.55);
+}
+.l-freq { width: 58px; font-size: 16px; font-weight: 600; color: #9ea5b3; }
+.l-row.cur .l-freq { color: #ff7a4d; }
+.l-info { flex: 1; min-width: 0; }
+.l-name { font-size: 16px; font-weight: 600; color: #eef1f7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.l-grp { font-size: 11px; color: #8c93a1; margin-top: 1px; }
+.l-eq { display: flex; align-items: flex-end; gap: 2px; height: 16px; width: 16px; }
+.l-eq i { width: 3px; border-radius: 1.5px; background: #ff6635; display: block; }
+</style></head>
+<body data-style="tuner" data-preview-fields="" data-live-options data-knob-input data-audio data-feeds="radio" data-control="radio" data-status="off" data-fps="12" data-max-fps="20">
+
+<div id="v-tuner" class="view">
+  <div class="t-top">
+    <div class="t-badges">
+      <span id="t-status" class="chip">待机</span>
+      <span id="t-group" class="chip">国内</span>
+    </div>
+    <div id="t-sig" class="sig"><i></i><i></i><i></i><i></i><i></i></div>
+  </div>
+  <div class="t-main">
+    <div class="t-freq-wrap">
+      <div id="t-freq" class="t-freq">106.1</div>
+      <div class="t-unit">MHz FM</div>
+    </div>
+    <div id="t-vol" class="t-vol">VOL 75%</div>
+  </div>
+  <div class="t-station">
+    <div id="t-name" class="t-name">中央广播电视总台 · 中国之声</div>
+    <div id="t-meta" class="t-meta">64k · MP3</div>
+  </div>
+  <div id="t-prog" class="t-prog">按旋钮开始收听 · 旋转切换电台</div>
+  <div class="dial-box">
+    <svg id="dial-svg" class="dial-svg" viewBox="0 0 432 96" fill="none"></svg>
+    <div id="needle" class="needle" style="left:50%"></div>
+  </div>
+  <div class="t-vu">
+    <div class="t-vu-label">LEVEL</div>
+    <div id="t-vu-bars" class="t-vu-bars"></div>
+  </div>
+</div>
+
+<div id="v-vfd" class="view">
+  <div class="vfd-bezel">
+    <div class="vfd-top">
+      <span id="v-stereo" class="on">STEREO · FM</span>
+      <span id="v-state" class="hot">STANDBY</span>
+      <span id="v-vol">VOL 75</span>
+    </div>
+    <div class="vfd-center">
+      <div class="vfd-band">CH <span id="v-idx">01</span></div>
+      <div id="v-freq" class="vfd-freq">106.1</div>
+      <div class="vfd-mhz">MHz</div>
+    </div>
+    <div>
+      <div id="v-name" class="vfd-name">中央广播电视总台 · 中国之声</div>
+      <div id="v-sub" class="vfd-sub">READY · PRESS KNOB TO PLAY</div>
+    </div>
+    <div class="vfd-meters">
+      <div class="vfd-row"><span>L</span><div id="v-ml" class="vfd-seg"></div></div>
+      <div class="vfd-row"><span>R</span><div id="v-mr" class="vfd-seg"></div></div>
+    </div>
+  </div>
+</div>
+
+<div id="v-list" class="view">
+  <div class="l-head">
+    <div id="l-title" class="l-title">网络收音机 · 全部</div>
+    <span id="l-status" class="chip">待机</span>
+  </div>
+  <div id="l-rows" class="l-rows"></div>
+</div>
+
+<script src="../widgets/data.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
+
+// Static FM dial scale ticks (88 .. 108 MHz)
+(function buildDial() {
+  const parts = [];
+  for (let i = 0; i <= 40; i++) {
+    const x = 18 + (i / 40) * 396;
+    const mhz = 88 + i * 0.5;
+    const major = i % 4 === 0;
+    const mid = i % 2 === 0;
+    const y0 = major ? 28 : mid ? 38 : 44;
+    parts.push(`<line x1="${x.toFixed(1)}" y1="${y0}" x2="${x.toFixed(1)}" y2="62" stroke="${major ? '#d9dde6' : '#575c68'}" stroke-width="${major ? 1.8 : 1}"/>`);
+    if (major) {
+      parts.push(`<text x="${x.toFixed(1)}" y="80" text-anchor="middle" fill="#8e95a3" font-size="11" font-weight="600">${mhz.toFixed(0)}</text>`);
+    }
+  }
+  parts.push(`<line x1="18" y1="62" x2="414" y2="62" stroke="#30343e" stroke-width="1"/>`);
+  widgetDOM.markup($("dial-svg"), parts.join(""));
+  widgetDOM.markup($("t-vu-bars"), "<i></i>".repeat(24));
+  widgetDOM.markup($("v-ml"), "<i></i>".repeat(18));
+  widgetDOM.markup($("v-mr"), "<i></i>".repeat(18));
+})();
+
+const FALLBACK = {
+  playing: false, muted: false, volume: 75, status: "idle", error: null, signal: 4,
+  program: "按旋钮开始收听 · 旋转切换电台", station_index: 0, group_filter: "全部",
+  station: { id: "cnr1", name: "中央广播电视总台 · 中国之声", short_name: "中国之声", freq: "106.1", group: "国内", format: "mp3", bitrate: 64 },
+  stations: [
+    { id: "cnr1", name: "中央广播电视总台 · 中国之声", short_name: "中国之声", freq: "106.1", group: "国内", format: "mp3", bitrate: 64 },
+    { id: "cnr3", name: "中央广播电视总台 · 音乐之声", short_name: "音乐之声", freq: "90.0", group: "音乐", format: "mp3", bitrate: 64 },
+    { id: "sh1017", name: "上海动感 101", short_name: "动感 101", freq: "101.7", group: "音乐", format: "mp3", bitrate: 64 },
+    { id: "rthk2", name: "香港电台第二台 RTHK 2", short_name: "RTHK 2", freq: "94.8", group: "港台", format: "hls", bitrate: 128 },
+    { id: "somafm_groove", name: "SomaFM · Groove Salad", short_name: "Groove Salad", freq: "98.1", group: "国际", format: "mp3", bitrate: 128 },
+  ],
+};
+
+function audioLevels(playing, muted, now) {
+  if (!playing || muted) return [0, 0];
+  const bands = DATA.audio && Array.isArray(DATA.audio.bands) ? DATA.audio.bands : null;
+  if (bands && bands.length >= 6) {
+    let l = 0, r = 0;
+    for (let i = 0; i < bands.length; i++) {
+      if (i % 2 === 0) l += Number(bands[i]) || 0;
+      else r += Number(bands[i]) || 0;
+    }
+    l = clamp((l / (bands.length / 2)) * 1.35, 0, 1);
+    r = clamp((r / (bands.length / 2)) * 1.35, 0, 1);
+    if (l > 0.02 || r > 0.02) return [l, r];
+  }
+  const t = now / 260;
+  return [
+    clamp(0.45 + 0.25 * Math.sin(t) + 0.14 * Math.sin(t * 2.3), 0.12, 0.92),
+    clamp(0.42 + 0.26 * Math.cos(t * 1.15) + 0.14 * Math.sin(t * 1.9), 0.12, 0.92),
+  ];
+}
+
+function statusBadge(r) {
+  if (r.error) return ["连接失败", "chip err"];
+  if (!r.playing) return ["待机", "chip"];
+  if (r.muted) return ["已静音", "chip buf"];
+  if (r.status === "buffering") return ["缓冲中", "chip buf"];
+  return ["ON AIR", "chip live"];
+}
+
+window.render = () => {
+  const style = ["tuner", "vfd", "list"].includes(DATA.options.style) ? DATA.options.style : "tuner";
+  widgetDOM.attr(document.body, "data-style", style);
+
+  const feed = (DATA.feeds && Object.hasOwn(DATA.feeds, "radio")) ? widgetFeed("radio") : null;
+  const r = (feed && typeof feed === "object" && feed.station) ? feed : FALLBACK;
+  const st = r.station || FALLBACK.station;
+  const freqNum = parseFloat(st.freq) || 98.0;
+  const freqStr = Number.isFinite(freqNum) ? freqNum.toFixed(1) : String(st.freq || "98.0");
+  const pct = clamp(((freqNum - 88.0) / 20.0) * 100, 3, 97);
+  const [badgeText, badgeCls] = statusBadge(r);
+  const now = typeof DATA.now === "number" ? DATA.now : Date.now();
+  const [lvL, lvR] = audioLevels(r.playing, r.muted, now);
+  const subText = r.error || r.program || (r.playing ? (r.status === "buffering" ? "正在连接电台音频流…" : "后台持续播放 · 切页不断流") : "按旋钮开始收听 · 旋转切换电台");
+
+  if (style === "tuner") {
+    widgetDOM.text($("t-status"), badgeText);
+    widgetDOM.attr($("t-status"), "class", badgeCls);
+    widgetDOM.text($("t-group"), st.group || "电台");
+    widgetDOM.text($("t-freq"), freqStr);
+    widgetDOM.text($("t-vol"), r.muted ? "MUTE" : `VOL ${r.volume ?? 75}%`);
+    widgetDOM.text($("t-name"), st.name || "网络电台");
+    widgetDOM.text($("t-meta"), `${st.bitrate || 128}k · ${String(st.format || "mp3").toUpperCase()}`);
+    widgetDOM.text($("t-prog"), subText);
+    widgetDOM.style($("needle"), "left", (4.2 + pct * 0.916).toFixed(2) + "%");
+    const sigBars = $("t-sig").children;
+    const sig = r.playing ? clamp(r.signal || 4, 1, 5) : 0;
+    for (let i = 0; i < sigBars.length; i++) {
+      sigBars[i].style.height = (4 + i * 2.5) + "px";
+      sigBars[i].className = i < sig ? "on" : "";
+    }
+    const vuBars = $("t-vu-bars").children;
+    const lit = Math.round(((lvL + lvR) * 0.5) * vuBars.length);
+    for (let i = 0; i < vuBars.length; i++) {
+      vuBars[i].className = i < lit ? (i >= 19 ? "hi" : "on") : "";
+    }
+  } else if (style === "vfd") {
+    widgetDOM.text($("v-state"), r.error ? "ERROR" : !r.playing ? "STANDBY" : r.status === "buffering" ? "TUNING" : "ON AIR");
+    widgetDOM.text($("v-vol"), r.muted ? "MUTE" : `VOL ${String(r.volume ?? 75).padStart(2, "0")}`);
+    widgetDOM.text($("v-idx"), String((r.station_index || 0) + 1).padStart(2, "0"));
+    widgetDOM.text($("v-freq"), freqStr);
+    widgetDOM.text($("v-name"), st.name || "网络电台");
+    widgetDOM.text($("v-sub"), subText);
+    const paintSeg = (el, val) => {
+      const ch = el.children;
+      const n = Math.round(val * ch.length);
+      for (let i = 0; i < ch.length; i++) ch[i].className = i < n ? (i >= 14 ? "pk" : "on") : "";
+    };
+    paintSeg($("v-ml"), lvL);
+    paintSeg($("v-mr"), lvR);
+  } else {
+    widgetDOM.text($("l-title"), `网络收音机 · ${r.group_filter || "全部"}`);
+    widgetDOM.text($("l-status"), badgeText);
+    widgetDOM.attr($("l-status"), "class", badgeCls);
+    const list = Array.isArray(r.stations) && r.stations.length ? r.stations : FALLBACK.stations;
+    const curIdx = Math.max(0, list.findIndex(s => s.id === st.id));
+    const start = clamp(curIdx - 2, 0, Math.max(0, list.length - 5));
+    const slice = list.slice(start, start + 5);
+    const h1 = 4 + Math.round(lvL * 11), h2 = 4 + Math.round(lvR * 12), h3 = 4 + Math.round(((lvL + lvR) * 0.5) * 10);
+    widgetDOM.markup($("l-rows"), slice.map(item => {
+      const cur = item.id === st.id;
+      const eq = cur && r.playing && !r.muted
+        ? `<div class="l-eq"><i style="height:${h1}px"></i><i style="height:${h2}px"></i><i style="height:${h3}px"></i></div>`
+        : "";
+      const esc = s => String(s || "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+      return `<div class="l-row${cur ? " cur" : ""}">
+        <div class="l-freq">${esc(item.freq)}</div>
+        <div class="l-info"><div class="l-name">${esc(item.name)}</div><div class="l-grp">${esc(item.group)} · ${esc(String(item.format || "mp3").toUpperCase())}</div></div>
+        ${eq}
+      </div>`;
+    }).join(""));
+  }
+};
+</script></body></html>

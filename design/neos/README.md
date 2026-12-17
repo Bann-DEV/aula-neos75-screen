@@ -83,6 +83,8 @@ has the status bar; `<body data-status="off">` for pages without it), or none of
 | `neos_meeting` | whole screen, page pill | 会议状态（`view=both\|net\|audio`），同屏显示系统麦克风静音状态、输出音量、设备名与最近 60 秒双向网速波动 |
 | `neos_lyrics` | whole screen, no pill | 随歌双语歌词（`align=center\|left`，`trans=0` 隐藏译文），随播放进度同步滚动，支持本地 LRC、TTML 和联网查词，无词时保留曲目与封面 |
 | `neos_typing` | whole screen, page pill | 打字节奏（`scale=100\|150\|200`），实时显示 WPM 速度表盘、今日峰值、敲击总数与连续输入时长；默认关闭，需在应用设置中手动开启 |
+| `neos_radio` | whole screen, page pill | 后台网络收音机（`style=tuner\|vfd\|list`），支持国内与国际电台、M3U 导入、旋钮调台与切页不断流后台播放 |
+| `neos_pip` | whole screen, optional pill | 视频画中画投屏（`fit=cover\|contain`，`fps=12\|16\|20\|24`），自动捕捉浏览器画中画小窗或指定桌面窗口并走 RAM 直推通道 |
 | `neos_photo` | left strip or `full=1` | your picture (`src=`), like the stock custom-image page |
 
 四个音乐页通过 `music.js` 复用当前封面。用 `?artwork=none` 预览缺图状态时，正在播放、Hi-Fi 播放器和磁带会收起封面，恢复原版布局。沉浸封面会显示一张没有贴标的黑胶唱片。

@@ -375,6 +375,8 @@ class Engine:
             calendar_provider,
             lyrics_provider,
             media_history_provider,
+            pip_provider,
+            radio_provider,
             typing_provider,
             weather_provider,
         )
@@ -387,6 +389,14 @@ class Engine:
             lyrics_provider.LyricsProvider(self.feeds, cache_root=root, log=self.log),
             media_history_provider.MediaHistoryProvider(self.feeds, cache_root=root, log=self.log),
             typing_provider.TypingProvider(self.feeds, cache_root=root, log=self.log),
+            radio_provider.RadioProvider(
+                self.feeds, cache_root=root, log=self.log,
+                on_change=lambda payload: self.bus.publish("radio", payload),
+            ),
+            pip_provider.PipProvider(
+                self.feeds, cache_root=root, log=self.log,
+                on_change=lambda payload: self.bus.publish("pip", payload),
+            ),
             state_provider.StateStoreProvider(self.feeds, cache_root=root, log=self.log, cycle_scoped=True),
             timer_provider.TimerProvider(
                 self.feeds, cache_root=root, log=self.log, on_status_link=self._on_timer_status_link, cycle_scoped=True
@@ -397,6 +407,12 @@ class Engine:
                 self.capabilities.register(provider)
             except Exception as exc:  # noqa: BLE001 - one broken provider must not break the service
                 self.log(f"capability {provider.name} init failed: {exc!r}")
+
+    def radio_provider(self):  # noqa: ANN201
+        return self.capabilities.get("radio")
+
+    def pip_provider(self):  # noqa: ANN201
+        return self.capabilities.get("pip")
 
     def _bind_key_pulse_hook(self, attach: bool) -> None:
         cb = self.capabilities.on_key_pulse if attach else None
@@ -893,7 +909,8 @@ class Engine:
                                        feeds=self.feeds, feed_policy=self.feed_policy,
                                        on_subscriptions_changed=self._on_runner_subscriptions_changed,
                                        on_media_change=self.capabilities.on_media_track,
-                                       on_foreground_change=self._on_foreground_change)
+                                       on_foreground_change=self._on_foreground_change,
+                                       pip_provider=self.pip_provider())
                 runner.standby = Standby(self, runner)
                 if not self.fake and screen.capabilities.knob and not runner.paged \
                         and not self.knobs.machine.capture().screen_press:

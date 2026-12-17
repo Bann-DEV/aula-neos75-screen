@@ -4,7 +4,7 @@
 // come from resources/design (NEOS75_ROOT), and user custom pages live in <dataDir>/design/custom (NEOS75_CUSTOM).
 // Flags: --fake (service with the fake screen), --hidden (start in the tray; used for autostart),
 //        --shots=DIR (take GUI screenshots into DIR and quit).
-const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, nativeImage, shell, clipboard, nativeTheme, net, systemPreferences, screen } = require("electron");
+const { app, BrowserWindow, desktopCapturer, Tray, Menu, ipcMain, dialog, nativeImage, shell, clipboard, nativeTheme, net, systemPreferences, screen } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const http = require("http");
@@ -12,11 +12,15 @@ const https = require("https");
 const { pathToFileURL } = require("url");
 const { spawn, execFile, execFileSync } = require("child_process");
 const { startRenderBridge } = require(path.join(__dirname, "main", "render"));
+const { createRadioAudioController } = require(path.join(__dirname, "main", "radio-audio"));
+const { createPipCaptureController } = require(path.join(__dirname, "main", "pip-capture"));
 const { createFlasher, LATEST_PATCH_VERSION, LATEST_FLAGS, LATEST_FLAGS2 } = require(path.join(__dirname, "main", "flasher"));
 const { firmwareReport, firmwareActivity } = require(path.join(__dirname, "main", "firmware-trace"));
 const { createUpdater, isPrereleaseVersion, resolveUpdateChannel, resolveUpdateSource } = require(path.join(__dirname, "main", "updater"));
 const { ensurePackagedCustomDir } = require(path.join(__dirname, "main", "custom-dir"));
 const { createMacGuideController } = require(path.join(__dirname, "main", "mac-guide"));
+
+app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 
 /** @type {typeof import("./main/platform")} */
 const { createPlatformAdapter } = require(path.join(__dirname, "main", "platform"));
@@ -373,6 +377,68 @@ async function ensureService() {
 }
 
 /** @returns {Promise<ServiceInfo>} */
+const radioAudio = createRadioAudioController({ BrowserWindow });
+const pipCapture = createPipCaptureController({ BrowserWindow, desktopCapturer, request });
+/** @type {http.ClientRequest | null} */
+let mediaEventsReq = null;
+/** @type {NodeJS.Timeout | null} */
+let mediaEventsRetry = null;
+
+function disconnectMediaEvents() {
+  if (mediaEventsRetry) { clearTimeout(mediaEventsRetry); mediaEventsRetry = null; }
+  if (mediaEventsReq) { try { mediaEventsReq.destroy(); } catch { /* ignore */ } mediaEventsReq = null; }
+}
+
+/** @param {ServiceInfo} svc */
+function connectMediaEvents(svc) {
+  disconnectMediaEvents();
+  if (quitting || SHOTS || !svc) return;
+  const base = `http://127.0.0.1:${svc.port}`;
+  request(svc.port, "GET", "/api/radio", svc.token)
+    .then(state => { if (!quitting && state && !state.error) radioAudio.sync({ base, token: svc.token, state }); })
+    .catch(() => {});
+  request(svc.port, "GET", "/api/pip", svc.token)
+    .then(state => { if (!quitting && state && !state.error) pipCapture.sync(svc, state); })
+    .catch(() => {});
+
+  const req = http.get(
+    { host: "127.0.0.1", port: svc.port, path: "/api/events", headers: { "X-Neos75-Token": svc.token } },
+    res => {
+      let buf = "";
+      res.setEncoding("utf8");
+      res.on("data", chunk => {
+        buf += chunk;
+        let idx;
+        while ((idx = buf.indexOf("\n\n")) !== -1) {
+          const block = buf.slice(0, idx);
+          buf = buf.slice(idx + 2);
+          for (const line of block.split("\n")) {
+            if (!line.startsWith("data: ")) continue;
+            try {
+              const evt = JSON.parse(line.slice(6));
+              if (evt.type === "radio") radioAudio.sync({ base, token: svc.token, state: evt });
+              else if (evt.type === "pip") pipCapture.sync(svc, evt);
+            } catch { /* ignore malformed SSE line */ }
+          }
+        }
+      });
+      res.on("end", () => {
+        if (mediaEventsReq === req) mediaEventsReq = null;
+        if (!quitting && service && service.pid === svc.pid) {
+          mediaEventsRetry = setTimeout(() => connectMediaEvents(svc), 2000);
+        }
+      });
+    },
+  );
+  req.on("error", () => {
+    if (mediaEventsReq === req) mediaEventsReq = null;
+    if (!quitting && service && service.pid === svc.pid) {
+      mediaEventsRetry = setTimeout(() => connectMediaEvents(svc), 3000);
+    }
+  });
+  mediaEventsReq = req;
+}
+
 function recoverService({ resetCrashes = false, notify = false } = {}) {
   if (quitting || installingUpdate || flasherState.active || isFirmwareLockActive()) {
     return Promise.reject(new Error("当前无法重启后台服务"));
@@ -385,6 +451,7 @@ function recoverService({ resetCrashes = false, notify = false } = {}) {
   const task = started.then(next => {
     service = { ...next, spawned: next.spawned || !!(prev && prev.spawned && prev.pid === next.pid) };
     const changed = !prev || prev.pid !== service.pid || prev.port !== service.port || prev.token !== service.token;
+    if (changed) connectMediaEvents(service);
     if (notify && changed && win && !win.isDestroyed()) {
       win.webContents.send("service-restarted", { service, code: 0 });
     }
@@ -915,6 +982,14 @@ ipcMain.handle("open-permission-guide", (e, pane) => {
   return macGuide.open(pane);
 });
 ipcMain.handle("restart-service", () => recoverService({ resetCrashes: true }));
+ipcMain.handle("pip-refresh-sources", async e => {
+  if (!isMainWindowFrame(e)) return [];
+  try {
+    return await pipCapture.refreshSources(service);
+  } catch {
+    return [];
+  }
+});
 
 // --- screenshots (--shots=DIR) ---------------------------------------------------------------------------
 async function takeShots() {
@@ -1245,6 +1320,9 @@ if (!app.requestSingleInstanceLock()) {
       return;
     }
     quitting = true;
+    disconnectMediaEvents();
+    radioAudio.close();
+    pipCapture.close();
     macGuide?.close();
     abortActiveUpdate();
     if (autoUpdateTimer) {

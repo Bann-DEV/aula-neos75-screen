@@ -353,7 +353,8 @@ class WidgetRunner:
                  feed_policy: feeds_mod.FeedPolicy | None = None,
                  on_subscriptions_changed: Callable[[set[str]], None] | None = None,
                  on_media_change: Callable[[dict | None], None] | None = None,
-                 on_foreground_change: Callable[[library.Widget | None, bool], None] | None = None) -> None:
+                 on_foreground_change: Callable[[library.Widget | None, bool], None] | None = None,
+                 pip_provider=None) -> None:  # noqa: ANN001
         if (screen is None) == (out_dir is None):
             raise ValueError("give either a screen or an out_dir")
         self.external_media = external_media
@@ -363,6 +364,7 @@ class WidgetRunner:
         self.on_subscriptions_changed = on_subscriptions_changed
         self.on_media_change = on_media_change
         self.on_foreground_change = on_foreground_change
+        self.pip_provider = pip_provider
         self._last_reported_subs: set[str] | None = None
         self._last_reported_track: tuple | None = None
         self._last_reported_fg: tuple[library.Widget | None, bool] | None = None
@@ -396,6 +398,7 @@ class WidgetRunner:
         self._motion_at = 0.0
         self._wake_for_input = True
         self._audio: set[library.Widget] = set()      # pages that read the spectrum (`<body data-audio>`)
+        self._native_pip: set[library.Widget] = set() # pages opting into RAM PiP frame fast-path (`<body data-native-pip>`)
         self._last_frame: Image.Image | None = None   # the last render of the shown page and when it changed
         self._last_capture: bytes | None = None        # PNG or RGB equality skips the pixel diff
         self._changed_at = 0.0
@@ -1031,8 +1034,16 @@ class WidgetRunner:
                 tick = self._active_frame(widget, render_at)
                 # Use the actual render clock after waiting for the USB queue.
                 data["now"] = time.time() * 1000
-                self._update_tab(page, {**data, "frame": tick}, widget=widget)
-                capture_key, captured = _capture(page)
+                pip_fast = None
+                if widget in self._native_pip and self.pip_provider is not None:
+                    pip_seq, pip_img, _pip_fps = self.pip_provider.latest_image()
+                    if pip_img is not None:
+                        pip_fast = (f"pip:{pip_seq}".encode(), pip_img)
+                if pip_fast is not None:
+                    capture_key, captured = pip_fast
+                else:
+                    self._update_tab(page, {**data, "frame": tick}, widget=widget)
+                    capture_key, captured = _capture(page)
                 force = self._force.is_set()
                 if force:
                     self._force.clear()
@@ -1490,6 +1501,10 @@ class WidgetRunner:
             self._audio.add(widget)
         else:
             self._audio.discard(widget)
+        if page.evaluate("() => 'nativePip' in document.body.dataset"):
+            self._native_pip.add(widget)
+        else:
+            self._native_pip.discard(widget)
         if page.evaluate("() => 'liveOptions' in document.body.dataset"):
             self._live_options.add(widget)
         else:
@@ -1517,6 +1532,7 @@ class WidgetRunner:
         self._fps.pop(widget, None)
         self._max_fps.pop(widget, None)
         self._audio.discard(widget)
+        self._native_pip.discard(widget)
         self._quality.pop(widget, None)
         self._input_pages.discard(widget)
         self._live_options.discard(widget)

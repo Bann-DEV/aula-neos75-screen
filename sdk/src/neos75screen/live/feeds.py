@@ -27,14 +27,14 @@ FEED_VERSION = 1
 SYSTEM_TOPICS = frozenset({"traffic", "keymap"})
 # Continuous samples refresh on the normal maintenance cycle unless a page opts in.
 STREAMING_TOPICS = frozenset({"traffic", "typing"})
-PROVIDER_TOPICS = frozenset({"audio", "lyrics", "media_history", "typing", "calendar", "weather", "timer", "state"})
+PROVIDER_TOPICS = frozenset({"audio", "lyrics", "media_history", "typing", "calendar", "weather", "timer", "state", "radio", "pip"})
 BUILTIN_TOPICS = SYSTEM_TOPICS | PROVIDER_TOPICS
 RESERVED_TOPICS = frozenset({
     "traffic", "keymap", "system", "media", "media_history",
     "audio", "weather", "calendar", "lyrics", "typing",
-    "timer", "state", "input",
+    "timer", "state", "input", "radio", "pip",
 })
-PUBLIC_TOPICS = frozenset({"traffic", "weather", "status", "timer"})
+PUBLIC_TOPICS = frozenset({"traffic", "weather", "status", "timer", "radio"})
 PUBLIC_PREFIXES = ("weather", "custom", "status", "state")
 EXTERNAL_PREFIXES = ("agent", "custom", "status")
 AGENT_STATES = frozenset({"running", "waiting", "done", "error", "idle"})
