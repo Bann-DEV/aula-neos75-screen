@@ -49,6 +49,7 @@ BUILTIN_CATEGORY: dict[str, tuple[str, int]] = {
     "neos_cover": ("music", 40),
     "neos_lyrics": ("music", 50),
     "neos_vu": ("music", 60),
+    "neos_radio": ("music", 70),
     "hifi_player": ("music", 110),
     "retro_player": ("music", 120),
     # 时钟天气
@@ -75,6 +76,7 @@ BUILTIN_CATEGORY: dict[str, tuple[str, int]] = {
     # 图片视频
     "neos_media": ("media", 10),
     "neos_photo": ("media", 20),
+    "neos_pip": ("media", 25),
     "neos_aquarium": ("media", 30),
     "neos_rain": ("media", 40),
 }

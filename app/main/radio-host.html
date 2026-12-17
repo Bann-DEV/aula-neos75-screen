@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Neos75 Radio Audio Host</title></head>
+<body>
+<audio id="player" preload="none" crossorigin="anonymous"></audio>
+<script>
+(() => {
+  const audio = document.getElementById("player");
+  let apiBase = "";
+  let apiToken = "";
+  let currentId = "";
+  let lastTuneSeq = -1;
+  let lastCmdSeq = -1;
+  let wantPlaying = false;
+  let audioCtx = null;
+
+  function playTuningNoise() {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      if (!audioCtx) audioCtx = new Ctx();
+      if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+      const dur = 0.085;
+      const len = Math.floor(audioCtx.sampleRate * dur);
+      const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        const env = Math.sin((i / len) * Math.PI);
+        data[i] = (Math.random() * 2 - 1) * 0.14 * env;
+      }
+      const src = audioCtx.createBufferSource();
+      src.buffer = buf;
+      const filt = audioCtx.createBiquadFilter();
+      filt.type = "bandpass";
+      filt.frequency.value = 1800;
+      filt.Q.value = 0.9;
+      src.connect(filt);
+      filt.connect(audioCtx.destination);
+      src.start();
+    } catch { /* ignore Web Audio errors */ }
+  }
+
+  function report(status, error = null) {
+    if (!apiBase || !apiToken) return;
+    fetch(`${apiBase}/api/radio/action`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Neos75-Token": apiToken },
+      body: JSON.stringify({
+        action: "report_player",
+        params: { status, error: error ? String(error) : null, signal: status === "playing" ? 5 : status === "buffering" ? 3 : 0 },
+      }),
+    }).catch(() => {});
+  }
+
+  audio.addEventListener("playing", () => { if (wantPlaying) report("playing", null); });
+  audio.addEventListener("waiting", () => { if (wantPlaying) report("buffering", null); });
+  audio.addEventListener("stalled", () => { if (wantPlaying) report("buffering", null); });
+  audio.addEventListener("error", () => {
+    if (!wantPlaying) return;
+    const code = audio.error ? audio.error.code : 0;
+    const msg = code === 4 ? "该电台流格式不支持或地址失效" : "电台音频流连接失败";
+    report("error", msg);
+  });
+
+  window.neos75RadioSync = (cfg) => {
+    if (!cfg || typeof cfg !== "object") return;
+    if (cfg.base) apiBase = cfg.base;
+    if (cfg.token) apiToken = cfg.token;
+    const state = cfg.state;
+    if (!state || typeof state !== "object") return;
+
+    const vol = Math.max(0, Math.min(1, Number(state.volume ?? 75) / 100));
+    audio.volume = vol;
+    audio.muted = !!state.muted;
+
+    const tuneSeq = Number(state.tune_seq ?? 0);
+    const cmdSeq = Number(state.command_seq ?? 0);
+    const sid = state.station && state.station.id ? String(state.station.id) : "";
+    const tuned = lastTuneSeq >= 0 && tuneSeq !== lastTuneSeq;
+    lastTuneSeq = tuneSeq;
+
+    if (tuned && state.white_noise && !state.muted && state.playing) {
+      playTuningNoise();
+    }
+
+    wantPlaying = !!state.playing;
+    if (!wantPlaying || !sid) {
+      if (!audio.paused) audio.pause();
+      if (audio.src) {
+        audio.removeAttribute("src");
+        audio.load();
+      }
+      currentId = "";
+      lastCmdSeq = cmdSeq;
+      return;
+    }
+
+    const needReload = sid !== currentId || (cmdSeq !== lastCmdSeq && audio.paused);
+    lastCmdSeq = cmdSeq;
+    if (needReload && apiBase && apiToken) {
+      currentId = sid;
+      const url = `${apiBase}/api/radio/stream?id=${encodeURIComponent(sid)}&token=${encodeURIComponent(apiToken)}&_=${Date.now()}`;
+      report("buffering", null);
+      audio.src = url;
+      audio.play().catch(err => {
+        report("error", err && err.message ? err.message : "音频播放被阻止");
+      });
+    }
+  };
+})();
+</script></body></html>

@@ -7,6 +7,7 @@ in a browser cannot drive the screen.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -297,6 +298,10 @@ class Service:
             return e.settings.to_dict()
         if (method, path) == ("PUT", "/api/settings"):
             return e.update_settings(body if isinstance(body, dict) else {})
+        if path == "/api/radio" or path.startswith("/api/radio/"):
+            return self._radio(method, path[len("/api/radio"):], body, query)
+        if path == "/api/pip" or path.startswith("/api/pip/"):
+            return self._pip(method, path[len("/api/pip"):], body, query)
         if path.startswith("/api/keyboard/via"):
             return self._keyboard(method, path[len("/api/keyboard/via"):], body, query)
         if (method, path) == ("GET", "/api/knobs"):
@@ -440,6 +445,110 @@ class Service:
         return 200, "image/png", thumbnail(png, width)
 
 
+    def _radio(self, method: str, sub: str, body: object, query: dict) -> object:
+        from ..live import radio_provider as rp
+
+        prov = self.engine.radio_provider()
+        if prov is None:
+            raise ApiError(503, "网络收音机服务未就绪")
+        if (method, sub) == ("GET", ""):
+            return prov.snapshot()
+        if (method, sub) == ("POST", "/action"):
+            if not isinstance(body, dict):
+                raise ApiError(400, "请求体必须是 JSON 对象")
+            action = str(_field(body, "action", str))
+            params = body.get("params")
+            if params is not None and not isinstance(params, dict):
+                raise ApiError(400, "'params' must be dict")
+            return prov.invoke(action, params)
+        if (method, sub) == ("GET", "/stations"):
+            return {"stations": prov.snapshot()["stations_full"]}
+        if (method, sub) == ("PUT", "/stations"):
+            stations = _field(body, "stations", list)
+            return prov.set_stations(stations)
+        if (method, sub) == ("POST", "/stations"):
+            if not isinstance(body, dict):
+                raise ApiError(400, "请求体必须是 JSON 对象")
+            return prov.add_station(body)
+        if (method, sub) == ("POST", "/stations/reset"):
+            return prov.reset_stations()
+        if method == "DELETE" and sub.startswith("/stations/"):
+            sid = unquote(sub[len("/stations/"):])
+            if not sid or "/" in sid:
+                raise ApiError(400, "电台 ID 无效")
+            try:
+                return prov.remove_station(sid)
+            except KeyError as exc:
+                raise ApiError(404, f"未找到电台：{sid}") from exc
+        if (method, sub) == ("POST", "/import-m3u"):
+            if not isinstance(body, dict):
+                raise ApiError(400, "请求体必须是 JSON 对象")
+            text = str(_field(body, "text", str))
+            group = str(body.get("group") or "自定义")
+            replace = bool(body.get("replace", False))
+            return prov.import_m3u(text, group=group, replace=replace)
+        if (method, sub) == ("GET", "/search"):
+            try:
+                limit = int(_q(query, "limit", "20") or "20")
+            except ValueError:
+                limit = 20
+            try:
+                items = rp.search_radio_browser(
+                    _q(query, "q"),
+                    country=_q(query, "country"),
+                    tag=_q(query, "tag"),
+                    limit=limit,
+                )
+            except RuntimeError as exc:
+                raise ApiError(502, str(exc)) from exc
+            return {"stations": items}
+        if (method, sub) == ("POST", "/probe"):
+            if not isinstance(body, dict):
+                raise ApiError(400, "请求体必须是 JSON 对象")
+            url = str(body.get("url") or "").strip()
+            if not url and isinstance(body.get("id"), str):
+                st = prov.get_station_by_id(body["id"])
+                if st is None:
+                    raise ApiError(404, "未找到电台")
+                url = st["url"]
+            if not url:
+                raise ApiError(400, "需要 url 或 id")
+            return rp.probe_stream_url(url)
+        raise ApiError(404, f"no radio route for {method} /api/radio{sub}")
+
+    def _pip(self, method: str, sub: str, body: object, query: dict) -> object:
+        prov = self.engine.pip_provider()
+        if prov is None:
+            raise ApiError(503, "画中画投屏服务未就绪")
+        if (method, sub) == ("GET", ""):
+            return prov.snapshot()
+        if (method, sub) == ("PUT", ""):
+            if not isinstance(body, dict):
+                raise ApiError(400, "请求体必须是 JSON 对象")
+            return prov.update_settings(body)
+        if (method, sub) == ("POST", "/action"):
+            if not isinstance(body, dict):
+                raise ApiError(400, "请求体必须是 JSON 对象")
+            action = str(_field(body, "action", str))
+            params = body.get("params")
+            if params is not None and not isinstance(params, dict):
+                raise ApiError(400, "'params' must be dict")
+            return prov.invoke(action, params)
+        if (method, sub) == ("POST", "/sources"):
+            sources = _field(body, "sources", list)
+            return prov.set_available_sources(sources)
+        if (method, sub) == ("POST", "/status"):
+            if not isinstance(body, dict):
+                raise ApiError(400, "请求体必须是 JSON 对象")
+            return prov.report_status(body)
+        if (method, sub) == ("GET", "/latest.jpg"):
+            _seq, jpeg = prov.latest_jpeg()
+            if jpeg is None:
+                raise ApiError(404, "暂无画中画画面")
+            return 200, "image/jpeg", jpeg
+        raise ApiError(404, f"no pip route for {method} /api/pip{sub}")
+
+
 def _q(query: dict, key: str, default: str = "") -> str:
     values = query.get(key)
     return values[0] if values else default
@@ -535,6 +644,9 @@ def _handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 if url.path == "/api/events" and method == "GET":
                     self._events()
                     return
+                if url.path == "/api/radio/stream" and method == "GET":
+                    self._radio_stream(query)
+                    return
                 body = None
                 try:
                     length = int(self.headers.get("Content-Length") or 0)
@@ -542,6 +654,19 @@ def _handler(service: Service) -> type[BaseHTTPRequestHandler]:
                     raise ApiError(400, "bad Content-Length") from exc
                 if length < 0:
                     raise ApiError(400, "bad Content-Length")
+                if url.path == "/api/pip/frame" and method == "POST":
+                    from ..live import pip_provider as pp
+
+                    prov = service.engine.pip_provider()
+                    if prov is None:
+                        raise ApiError(503, "画中画投屏服务未就绪")
+                    if length <= 0 or length > pp.MAX_FRAME_BYTES:
+                        raise ApiError(413, f"画中画帧大小无效（上限 {pp.MAX_FRAME_BYTES} 字节）")
+                    raw_frame = self.rfile.read(length)
+                    sid = unquote(self.headers.get("X-Pip-Source-Id") or "") or None
+                    sname = unquote(self.headers.get("X-Pip-Source-Name") or "") or None
+                    self._json(200, prov.ingest_frame(raw_frame, source_id=sid, source_name=sname))
+                    return
                 if url.path.startswith("/api/widget/feeds") and length > feeds_mod.MAX_FEED_BODY_BYTES:
                     raise ApiError(413, f"推送内容过大（上限 {feeds_mod.MAX_FEED_BODY_BYTES} 字节）")
                 if url.path.startswith("/api/widget/state") and length > state_provider.MAX_NAMESPACE_BYTES:
@@ -572,6 +697,56 @@ def _handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 pass
             except Exception as exc:  # noqa: BLE001
                 self._json(500, {"error": repr(exc), "status": 500})
+
+        def _radio_stream(self, query: dict) -> None:
+            """CORS-free local audio proxy for a registered station id, trying fallback_urls if needed."""
+            import urllib.request
+            from ..live import radio_provider as rp
+
+            prov = service.engine.radio_provider()
+            if prov is None:
+                raise ApiError(503, "网络收音机服务未就绪")
+            station = prov.get_station_by_id(_q(query, "id") or None)
+            if station is None:
+                raise ApiError(404, "未找到电台")
+            candidates = [station["url"], *station.get("fallback_urls", ())]
+            upstream = None
+            last_err: Exception | None = None
+            for url in candidates:
+                if not rp.is_safe_stream_url(url):
+                    continue
+                req = urllib.request.Request(
+                    url,
+                    headers={"User-Agent": rp.USER_AGENT, "Icy-MetaData": "0", "Accept": "*/*"},
+                )
+                try:
+                    upstream = urllib.request.urlopen(req, timeout=8.0)
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    last_err = exc
+                    continue
+            if upstream is None:
+                raise ApiError(502, f"电台连接失败：{last_err or '无法打开音频流'}")
+            self.close_connection = True
+            ctype = (upstream.headers.get("Content-Type") or "audio/mpeg").split(";", 1)[0].strip() or "audio/mpeg"
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                while not service.stopping.is_set():
+                    chunk = upstream.read(8192)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                pass
+            finally:
+                with contextlib.suppress(Exception):
+                    upstream.close()
 
         def _events(self) -> None:
             """Server-sent events: one `data: {json}` per event, a status snapshot first."""

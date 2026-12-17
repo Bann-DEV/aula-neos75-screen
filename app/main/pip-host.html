@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Neos75 PiP Capture Host</title></head>
+<body>
+<video id="vid" muted playsinline autoplay></video>
+<canvas id="cvs" width="480" height="360"></canvas>
+<script>
+(() => {
+  const vid = document.getElementById("vid");
+  const cvs = document.getElementById("cvs");
+  const ctx = cvs.getContext("2d", { alpha: false });
+
+  let stream = null;
+  let timer = null;
+  let busy = false;
+  let activeKey = "";
+  let cfg = { base: "", token: "", sourceId: "", sourceName: "", fit: "cover", fps: 20, quality: 74 };
+
+  function stopTracks() {
+    if (timer) { clearInterval(timer); timer = null; }
+    if (stream) {
+      for (const t of stream.getTracks()) t.stop();
+      stream = null;
+    }
+    vid.srcObject = null;
+    activeKey = "";
+    busy = false;
+  }
+
+  function reportError(message) {
+    if (!cfg.base || !cfg.token) return;
+    fetch(`${cfg.base}/api/pip/status`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Neos75-Token": cfg.token },
+      body: JSON.stringify({ error: message || null, stopped: !!message }),
+    }).catch(() => {});
+  }
+
+  function drawFrame() {
+    const vw = vid.videoWidth || 0;
+    const vh = vid.videoHeight || 0;
+    if (!vw || !vh) return false;
+    const W = 480, H = 360;
+    if (cfg.fit === "contain") {
+      ctx.fillStyle = "#000";
+      ctx.fillRect(0, 0, W, H);
+      const scale = Math.min(W / vw, H / vh);
+      const dw = Math.round(vw * scale);
+      const dh = Math.round(vh * scale);
+      ctx.drawImage(vid, (W - dw) >> 1, (H - dh) >> 1, dw, dh);
+    } else {
+      const scale = Math.max(W / vw, H / vh);
+      const sw = W / scale;
+      const sh = H / scale;
+      const sx = (vw - sw) * 0.5;
+      const sy = (vh - sh) * 0.5;
+      ctx.drawImage(vid, sx, sy, sw, sh, 0, 0, W, H);
+    }
+    return true;
+  }
+
+  async function pumpOnce() {
+    if (busy || !stream || !cfg.base || !cfg.token) return;
+    if (!drawFrame()) return;
+    busy = true;
+    try {
+      const q = Math.max(0.45, Math.min(0.92, Number(cfg.quality || 74) / 100));
+      const blob = await new Promise(resolve => cvs.toBlob(resolve, "image/jpeg", q));
+      if (!blob) return;
+      const buf = await blob.arrayBuffer();
+      await fetch(`${cfg.base}/api/pip/frame`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "image/jpeg",
+          "X-Neos75-Token": cfg.token,
+          "X-Pip-Source-Id": encodeURIComponent(cfg.sourceId || ""),
+          "X-Pip-Source-Name": encodeURIComponent(cfg.sourceName || ""),
+        },
+        body: buf,
+      });
+    } catch { /* drop frame on transient loopback error */ }
+    finally { busy = false; }
+  }
+
+  window.neos75PipStart = async (next) => {
+    if (!next || !next.sourceId) {
+      stopTracks();
+      return;
+    }
+    const key = `${next.sourceId}|${next.fps}`;
+    cfg = { ...cfg, ...next };
+    if (stream && activeKey === key) return;
+    stopTracks();
+    activeKey = key;
+    const fps = Math.max(8, Math.min(30, Number(cfg.fps || 20)));
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: {
+          mandatory: {
+            chromeMediaSource: "desktop",
+            chromeMediaSourceId: cfg.sourceId,
+            maxWidth: 640,
+            maxHeight: 480,
+            maxFrameRate: fps,
+          },
+        },
+      });
+      vid.srcObject = stream;
+      await vid.play();
+      const track = stream.getVideoTracks()[0];
+      if (track) track.addEventListener("ended", () => { stopTracks(); reportError(null); });
+      timer = setInterval(pumpOnce, Math.max(33, Math.round(1000 / fps)));
+    } catch (err) {
+      stopTracks();
+      const raw = err && err.message ? err.message : String(err || "采集启动失败");
+      const msg = /denied|permission/i.test(raw) ? "缺少屏幕录制权限，请在系统设置中授权后重试" : `窗口采集失败：${raw}`;
+      reportError(msg);
+    }
+  };
+
+  window.neos75PipStop = () => {
+    stopTracks();
+  };
+})();
+</script></body></html>

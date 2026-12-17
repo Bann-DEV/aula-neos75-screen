@@ -223,6 +223,28 @@ knob is on a stock page (nothing is sent then).
 | `capability` | `name`, `capability`：内置数据源能力配置变更或清空时推送最新状态对象 |
 | `feed` | `channel`, `rev`, `state`：非高频数据频道变更、过期或清除（仅元数据，不含任务内容） |
 | `media_upload` | `state` (`preparing`/`uploading`/`done`/`error`), `percent`, `sent?`, `total?`, `message`, `result?`, `error?` |
+| `radio` | 后台网络收音机状态（`playing`, `muted`, `volume`, `station`, `status`, `command_seq`, `tune_seq`） |
+| `pip` | 画中画投屏状态（`want_capture`, `streaming`, `mode`, `source_id`, `fit`, `fps`, `actual_fps`, `sources`） |
 | `log` | `message` |
 
 A `: ping` comment every 15 s keeps idle connections open.
+
+## Internet Radio (`/api/radio/*`)
+
+- `GET /api/radio`: current radio snapshot (playing, volume, muted, active station, station list).
+- `POST /api/radio/action`: `{"action": "toggle|play|pause|next|prev|select|next_group|set_volume|toggle_mute|report_player", "params": {...}}`.
+- `GET/PUT/POST /api/radio/stations`, `DELETE /api/radio/stations/<id>`, `POST /api/radio/stations/reset`: manage saved stations.
+- `POST /api/radio/import-m3u`: `{"text": "#EXTM3U...", "group": "自定义", "replace": false}` parses and merges M3U/M3U8 stations.
+- `GET /api/radio/search?q=&country=&tag=&limit=20`: searches Radio Browser directory.
+- `POST /api/radio/probe`: `{"id": "..."}` or `{"url": "..."}` checks stream reachability & latency.
+- `GET /api/radio/stream?id=<station_id>&token=<token>`: CORS-free local audio proxy for a registered station (tries `fallback_urls` automatically).
+
+## Video Picture-in-Picture (`/api/pip/*`)
+
+- `GET /api/pip` / `PUT /api/pip`: read or update capture settings (`mode`: `auto_pip|window|screen`, `source_id`, `source_name`, `fit`: `cover|contain`, `fps`, `quality`, `show_hud`).
+- `POST /api/pip/action`: `{"action": "toggle_fit|next_window|cycle_mode|configure", "params": {...}}`.
+- `POST /api/pip/sources`: desktop bridge reports enumerated windows/screens (`{"sources": [...]}`).
+- `POST /api/pip/status`: desktop bridge reports capture status or errors.
+- `POST /api/pip/frame`: raw `image/jpeg` body (with optional `X-Pip-Source-Id` / `X-Pip-Source-Name` headers) ingested directly into RAM fast-path.
+- `GET /api/pip/latest.jpg`: latest captured JPEG frame (404 when standby).
+

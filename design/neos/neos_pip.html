@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="neos75:title" content="画中画投屏">
+<meta name="neos75:description" content="自动捕捉浏览器画中画小窗或指定桌面窗口，直推键盘副屏观看 B 站、YouTube 等视频。">
+<meta name="neos75:category" content="media">
+<meta name="neos75:options" content='[
+  {"key":"fit","type":"select","label":"画面缩放","quick":true,"default":"cover","choices":[["cover","铺满裁切 (4:3)"],["contain","完整显示 (16:9)"]]},
+  {"key":"fps","type":"select","label":"目标帧率","default":"20","choices":[["12","12 fps"],["16","16 fps"],["20","20 fps"],["24","24 fps"]]},
+  {"key":"hud","type":"bool","label":"显示角标提示","on":"1","off":"0","default":true},
+  {"key":"pill","type":"bool","label":"显示页码","on":"","off":"0","default":false}
+]'>
+<meta name="neos75:actions" content='[
+  {"id":"toggle_fit","label":"切换铺满 / 16:9","triggers":["screen:primary"]},
+  {"id":"next_window","label":"切换采集窗口","triggers":["screen:next","screen:right"]},
+  {"id":"cycle_mode","label":"切换自动 / 窗口模式","triggers":["screen:secondary"]}
+]'>
+<link rel="stylesheet" href="neos.css">
+<style>
+* { box-sizing: border-box; }
+body {
+  margin: 0; width: 480px; height: 360px; overflow: hidden;
+  background: #08090c; color: #eef1f6;
+  font-family: "MiSans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.stage {
+  position: absolute; inset: 0; padding: 24px 28px;
+  display: flex; flex-direction: column; justify-content: space-between;
+  background: radial-gradient(ellipse at 50% 0%, #1c202a 0%, #0d0f14 60%, #07080b 100%);
+}
+.top {
+  display: flex; align-items: center; justify-content: space-between;
+}
+.brand {
+  display: flex; align-items: center; gap: 10px;
+  font-size: 13px; font-weight: 600; letter-spacing: .08em; color: #c7cdd8;
+}
+.dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  background: #ff6635; box-shadow: 0 0 10px rgba(255,102,53,.8);
+}
+.dot.wait { background: #646c7a; box-shadow: none; }
+.dot.err { background: #ff4d4f; box-shadow: 0 0 10px rgba(255,77,79,.8); }
+.pill-tag {
+  font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 999px;
+  background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.12);
+  color: #cfd4de;
+}
+.center {
+  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  text-align: center; gap: 14px;
+}
+.frame-icon {
+  width: 112px; height: 76px; border-radius: 12px; position: relative;
+  border: 2px solid rgba(255,255,255,.22);
+  background: linear-gradient(145deg, rgba(255,255,255,.06), rgba(255,255,255,.01));
+  box-shadow: 0 10px 26px rgba(0,0,0,.45);
+}
+.frame-pip {
+  position: absolute; right: 10px; bottom: 10px; width: 42px; height: 28px;
+  border-radius: 6px; background: rgba(255,102,53,.22);
+  border: 1.5px solid #ff6635;
+  display: flex; align-items: center; justify-content: center;
+}
+.frame-pip::after {
+  content: ""; border-left: 8px solid #ff7a4d;
+  border-top: 5px solid transparent; border-bottom: 5px solid transparent;
+  margin-left: 2px;
+}
+.headline { font-size: 21px; font-weight: 600; color: #f3f5fa; letter-spacing: .01em; }
+.hint { font-size: 13px; color: #969dab; max-width: 380px; line-height: 1.55; }
+.hint.err { color: #ff8e8e; }
+.foot {
+  display: flex; align-items: center; justify-content: space-between;
+  padding-top: 12px; border-top: 1px solid rgba(255,255,255,.08);
+  font-size: 12px; color: #8c93a1;
+}
+.foot strong { color: #dce1ea; font-weight: 600; }
+</style></head>
+<body data-preview-fields="" data-live-options data-knob-input data-native-pip data-feeds="pip" data-control="pip" data-status="off" data-fps="15" data-max-fps="24">
+<div class="stage">
+  <div class="top">
+    <div class="brand"><i id="dot" class="dot wait"></i><span id="state-txt">PIP STANDBY</span></div>
+    <span id="mode-tag" class="pill-tag">自动捕捉画中画</span>
+  </div>
+  <div class="center">
+    <div class="frame-icon"><div class="frame-pip"></div></div>
+    <div id="headline" class="headline">等待视频画中画小窗</div>
+    <div id="hint" class="hint">在 B 站、YouTube 或任意浏览器中开启「画中画」小窗，副屏将自动直推画面。</div>
+  </div>
+  <div class="foot">
+    <span>缩放 <strong id="fit-val">铺满裁切</strong></span>
+    <span>目标 <strong id="fps-val">20 fps</strong></span>
+    <span>可用窗口 <strong id="win-cnt">0</strong></span>
+  </div>
+</div>
+<script src="../widgets/data.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const MODE_LABELS = { auto_pip: "自动捕捉画中画", window: "指定窗口", screen: "屏幕采集" };
+const FIT_LABELS = { cover: "铺满裁切", contain: "16:9 完整" };
+
+window.render = () => {
+  const feed = (DATA.feeds && Object.hasOwn(DATA.feeds, "pip")) ? widgetFeed("pip") : null;
+  const p = (feed && typeof feed === "object") ? feed : {};
+  const mode = p.mode || "auto_pip";
+  const fit = DATA.options.fit || p.fit || "cover";
+  const fps = DATA.options.fps || p.fps || 20;
+  const sources = Array.isArray(p.sources) ? p.sources : [];
+  const winCount = sources.filter(s => s.kind === "window").length;
+
+  widgetDOM.text($("mode-tag"), MODE_LABELS[mode] || "自动捕捉画中画");
+  widgetDOM.text($("fit-val"), FIT_LABELS[fit] || "铺满裁切");
+  widgetDOM.text($("fps-val"), `${fps} fps`);
+  widgetDOM.text($("win-cnt"), String(winCount));
+
+  if (p.error) {
+    widgetDOM.attr($("dot"), "class", "dot err");
+    widgetDOM.text($("state-txt"), "CAPTURE ERROR");
+    widgetDOM.text($("headline"), "无法采集画面");
+    widgetDOM.text($("hint"), p.error);
+    widgetDOM.attr($("hint"), "class", "hint err");
+  } else if (p.streaming) {
+    widgetDOM.attr($("dot"), "class", "dot");
+    widgetDOM.text($("state-txt"), `LIVE · ${p.actual_fps || fps} FPS`);
+    widgetDOM.text($("headline"), p.active_source_name || "正在直推视频画面");
+    widgetDOM.text($("hint"), "RAM 直推通道运行中 · 按旋钮可切换铺满 / 16:9");
+    widgetDOM.attr($("hint"), "class", "hint");
+  } else if (mode === "window" && p.source_name) {
+    widgetDOM.attr($("dot"), "class", "dot wait");
+    widgetDOM.text($("state-txt"), "WAITING WINDOW");
+    widgetDOM.text($("headline"), `等待窗口：${p.source_name}`);
+    widgetDOM.text($("hint"), "目标窗口未打开或已最小化，可在桌面端重新选择窗口。");
+    widgetDOM.attr($("hint"), "class", "hint");
+  } else {
+    widgetDOM.attr($("dot"), "class", "dot wait");
+    widgetDOM.text($("state-txt"), "PIP STANDBY");
+    widgetDOM.text($("headline"), "等待视频画中画小窗");
+    widgetDOM.text($("hint"), "在 B 站、YouTube 或任意浏览器中开启「画中画」小窗，副屏将自动直推画面。");
+    widgetDOM.attr($("hint"), "class", "hint");
+  }
+};
+</script></body></html>
