@@ -356,7 +356,7 @@ interface NeosBridge {
   getPathForFile: (file: File) => string;
   pickFile: (extensions?: string[]) => Promise<string | null>;
   pluginConsent: (selection: {folder?: string, id?: string}) => Promise<{
-    error?: string, canceled?: boolean, installed?: boolean, page?: string, name?: string, started?: boolean
+    error?: string, canceled?: boolean, installed?: boolean, id?: string, page?: string, name?: string, started?: boolean
   }>;
   pickFolder: () => Promise<string | null>;
   appSettings: () => Promise<AppSettings>;

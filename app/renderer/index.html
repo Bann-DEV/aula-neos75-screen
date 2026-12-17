@@ -306,25 +306,26 @@
 
     <section class="view" data-view="plugins">
       <div class="view-head">
-        <div>
-          <h2>插件</h2>
-          <p class="dim">为小屏添加页面和后台服务。</p>
+        <h2>插件</h2>
+        <div class="seg" id="plugin-tabs" role="group" aria-label="插件管理">
+          <button class="pill active" data-plugin-tab="plugins" aria-pressed="true">插件库</button>
+          <button class="pill" data-plugin-tab="sources" aria-pressed="false">数据源</button>
         </div>
         <button class="pill primary" type="button" id="btn-install-plugin">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>
           安装插件
         </button>
       </div>
-      <div class="settings-nav" id="plugin-tabs" role="group" aria-label="插件管理">
-        <button data-plugin-tab="installed" aria-pressed="true">自行安装</button>
-        <button data-plugin-tab="builtin" aria-pressed="false">随应用安装</button>
-        <button data-plugin-tab="sources" aria-pressed="false">数据源</button>
+      <div class="plugin-workspace">
+        <div class="plugin-directory">
+          <label class="plugin-search">
+            <svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>
+            <input id="plugin-query" type="search" placeholder="搜索插件或页面" aria-label="搜索插件或页面" autocomplete="off" spellcheck="false">
+          </label>
+          <nav id="plugin-list" aria-label="插件目录"><p class="dim">正在加载插件…</p></nav>
+        </div>
+        <section id="plugin-detail" aria-label="插件详情" tabindex="-1"></section>
       </div>
-      <div id="plugin-list"><p class="dim">正在加载插件…</p></div>
-      <section class="panel" id="external-services" hidden>
-        <h3>外部配对服务</h3>
-        <div class="dim" id="companion-list"></div>
-      </section>
     </section>
 
     <!-- screen firmware update & recovery -->
@@ -913,6 +914,7 @@
 <script src="bindings.js"></script>
 <script src="../../design/neos/screensavers.js"></script>
 <script src="standby.js"></script>
+<script src="plugin-workspace.js"></script>
 <script src="page-services.js"></script>
 <script src="app.js"></script>
 </body>

@@ -1056,11 +1056,14 @@ async function takeShots() {
   await run('window.__shots.setTheme("athena")');
   await wait(500);
   await shot("31-plugins-compact.png");
-  await run('document.querySelector("[data-plugin-tab=builtin]").click()');
-  await wait(300);
+  await run('document.querySelector(\'[data-entry="screen-clock"]\')?.click()');
+  await run("window.__shots.ready(15000)");
   await shot("32-builtins.png");
+  await run('document.querySelector(\'[data-entry="screen-calendar"]\')?.click()');
+  await run("window.__shots.ready(15000)");
+  await shot("32-single.png");
   await run('document.querySelector("[data-plugin-tab=sources]").click()');
-  await wait(300);
+  await run("window.__shots.ready(15000)");
   await shot("33-sources.png");
   win.setSize(originalWidth, originalHeight);
   for (const [theme, file] of [["selene", "13-theme-selene.png"], ["venus", "14-theme-venus.png"], ["athena", "15-theme-athena.png"]]) {

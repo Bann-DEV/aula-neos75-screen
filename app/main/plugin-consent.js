@@ -32,7 +32,7 @@ async function confirmPlugin({ folder, id }, { dataDir, prompt, post }) {
     const result = await post("/api/plugins/install", { folder, digest: spec.digest });
     if (result.error) return { error: result.error };
   }
-  const result = { name: spec.name, installed: install, page: spec.pages[0]?.file.slice(0, -5), started: false };
+  const result = { id: spec.id, name: spec.name, installed: install, page: spec.pages[0]?.file.slice(0, -5), started: false };
   if (!managed || response !== 0) return result;
   const ticket = randomBytes(24).toString("hex");
   const dir = path.join(dataDir, "state");
