@@ -34,6 +34,8 @@ from pathlib import Path
 
 import websocket
 
+from ..processes import close_job, end_with_parent
+
 # Playwright's switches for an automated Chrome (chromiumSwitches + headless), minus what only matters to
 # its own features: no background throttling of tabs that are not in front, no first-run or update work, no
 # network chatter, scrollbars hidden, sound muted.
@@ -128,7 +130,7 @@ class Browser:
             stdin = subprocess.PIPE
         self.process = subprocess.Popen(cmd, stdin=stdin, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        self._job = _end_with_this_process(self.process)
+        self._job = end_with_parent(self.process)
         self._ids = itertools.count(1)
         self._lock = threading.Lock()
         self._pending: dict[int, Future] = {}
@@ -269,7 +271,7 @@ class Browser:
             self.process.kill()
             self.process.wait(5)
         if self._job:
-            _close_handle(self._job)   # ends anything of the browser's still running
+            close_job(self._job)   # ends anything of the browser's still running
             self._job = None
         for _ in range(20):            # Chrome's child processes let go of the profile a moment later
             shutil.rmtree(self._profile, ignore_errors=True)
@@ -296,53 +298,6 @@ def _remove_stale_profiles(max_age_s: float = 3600) -> None:
                 shutil.rmtree(path, ignore_errors=True)
         except OSError:
             pass
-
-
-def _end_with_this_process(process: subprocess.Popen) -> int | None:
-    """Windows: put the browser in a job object that ends it when this process ends, however it ends (a
-    crash, Task Manager). Its renderer and GPU processes end with it. Playwright's Node.js driver used to do
-    this; without it a killed service left Chrome running. Returns the job handle (closing it ends the job)."""
-    if sys.platform != "win32":
-        return None
-    import ctypes
-    from ctypes import wintypes
-
-    class Basic(ctypes.Structure):
-        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
-                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
-                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
-                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
-                    ("SchedulingClass", wintypes.DWORD)]
-
-    class Extended(ctypes.Structure):
-        _fields_ = [("BasicLimitInformation", Basic), ("IoInfo", ctypes.c_ulonglong * 6),
-                    ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
-                    ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
-    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
-    kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
-    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
-    job = kernel32.CreateJobObjectW(None, None)
-    if not job:
-        return None
-    info = Extended()
-    info.BasicLimitInformation.LimitFlags = 0x2000          # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-    ok = kernel32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)) and \
-        kernel32.AssignProcessToJobObject(job, int(process._handle))  # 9: JobObjectExtendedLimitInformation
-    if not ok:
-        _close_handle(job)
-        return None
-    return job
-
-
-def _close_handle(handle: int) -> None:
-    import ctypes
-    from ctypes import wintypes
-    kernel32 = ctypes.WinDLL("kernel32")
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    kernel32.CloseHandle(handle)
 
 
 class Page:

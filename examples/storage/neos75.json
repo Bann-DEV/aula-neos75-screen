@@ -8,7 +8,7 @@
     { "file": "storage_free.html", "service": "disk" }
   ],
   "services": [
-    { "id": "disk", "name": "磁盘统计", "entry": "disk.py" }
+    { "id": "disk", "name": "磁盘统计", "runtime": "python", "entry": "disk.py" }
   ],
   "files": ["storage.css", "storage.js"]
 }

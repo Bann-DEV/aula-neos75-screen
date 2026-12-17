@@ -226,7 +226,8 @@ V6 在 macOS 上默认使用兼容模式。Windows 并发失败后，能确认�
 | `media_upload` | `state` (`preparing`/`uploading`/`done`/`error`), `percent`, `sent?`, `total?`, `message`, `result?`, `error?` |
 | `radio` | 后台网络收音机状态（`playing`, `muted`, `volume`, `station`, `status`, `command_seq`, `tune_seq`） |
 | `pip` | 画中画控制状态（`armed`, `visible`, `want_capture`, `capture_id`, `mode`, `fit`, `fps`） |
-| `companions` | 配对或在线状态改变，重新读取 `GET /api/companions` |
+| `companions` | 外部配对或在线状态改变，重新读取 `GET /api/companions` |
+| `plugins`、`plugin-library` | 后台状态或插件清单变化，重新读取 `GET /api/plugins`。清单变化也需刷新页面库 |
 | `log` | `message` |
 
 A `: ping` comment every 15 s keeps idle connections open.
@@ -237,7 +238,9 @@ A `: ping` comment every 15 s keeps idle connections open.
 
 | 请求 | 用法 |
 |---|---|
-| `GET /api/plugins` | 返回 `plugins` 清单列表 |
+| `GET /api/plugins` | 返回 `plugins` 清单列表及各项的 `host` 运行状态 |
+| `POST /api/plugins/<id>/review` | 复查安装内容和摘要，不执行代码 |
+| `POST /api/plugins/<id>/start`、`restart`、`stop`、`revoke` | 启动已授权版本、重启、停止或撤销授权。桌面端独立确认执行授权，普通 API 令牌不能授予新权限 |
 | `POST /api/plugins/inspect` | 发送 `{"folder":"绝对路径"}`，检查文件，返回清单和 `digest` |
 | `POST /api/plugins/install` | 发送同一 `folder` 和经确认的 `digest`，复制清单声明的文件 |
 | `DELETE /api/plugins/<id>` | 撤销授权并移除安装副本，循环中的页面需先移出 |

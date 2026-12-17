@@ -355,6 +355,9 @@ interface NeosBridge {
   importHtml: (filePath?: string) => Promise<ImportHtmlResult>;
   getPathForFile: (file: File) => string;
   pickFile: (extensions?: string[]) => Promise<string | null>;
+  pluginConsent: (selection: {folder?: string, id?: string}) => Promise<{
+    error?: string, canceled?: boolean, page?: string, name?: string, started?: boolean
+  }>;
   pickFolder: () => Promise<string | null>;
   appSettings: () => Promise<AppSettings>;
   setAppSettings: (changes: Partial<AppSettings>) => Promise<AppSettings>;

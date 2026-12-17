@@ -1878,8 +1878,16 @@ button.pill.fw-cta:active { opacity: .92; }
 .ps-check input { accent-color: var(--accent); }
 .ps-live { width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
 #plugin-list { display: grid; gap: 12px; justify-items: start; }
-#plugin-list .ps-more { width: 100%; }
-#plugin-list summary { font-size: 15px; font-weight: 600; color: var(--text); }
+#external-services[hidden] { display: none; }
+.ps-plugin { width: 100%; padding-block: 8px; }
+.ps-plugin + .ps-plugin { border-top: 1px solid var(--line); padding-top: 20px; }
+.ps-plugin strong { display: block; color: var(--text); font-size: 16px; margin-bottom: 4px; }
+.ps-plugin .ps-more { margin-top: 14px; }
+.ps-plugin .ps-row:last-child { flex-wrap: wrap; }
+.ps-plugin .ps-status { flex: none; margin-right: 5px; }
+.ps-status .ps-live { display: inline-block; margin-right: 6px; vertical-align: middle; }
+.ps-error { color: var(--red); margin-top: 8px; }
+#plugin-list summary { font-size: 13px; font-weight: 500; }
 #plugin-list .ps-row:last-child { margin-top: 16px; }
 .ps-more summary { cursor: pointer; width: fit-content; }
 .ps-more summary:hover { color: var(--text); }

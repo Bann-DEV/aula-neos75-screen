@@ -28,6 +28,7 @@ from .engine import Engine, dumps
 from .paths import Settings, cache_dir, discovery_file
 from .preview import Previewer, thumbnail
 from . import radio_stream
+from .plugin_host import PluginHost
 
 SSE_PING_S = 15.0
 
@@ -68,6 +69,7 @@ class Service:
             self.httpd = _HTTPServer(("127.0.0.1", 0), _handler(self))
         self.httpd.daemon_threads = True
         self.port = self.httpd.server_address[1]
+        self.plugins = PluginHost(engine, self.port)
         self.stopping = threading.Event()
 
     def write_discovery(self) -> None:
@@ -93,8 +95,10 @@ class Service:
     def serve_forever(self) -> None:
         self.write_discovery()
         try:
+            threading.Thread(target=self.plugins.monitor, name="neos75d-plugins", daemon=True).start()
             self.httpd.serve_forever(poll_interval=self.poll_interval)
         finally:
+            self.plugins.close()
             self.remove_discovery()
 
     def start_background(self) -> threading.Thread:
@@ -106,6 +110,7 @@ class Service:
         if self.stopping.is_set():
             return
         self.stopping.set()
+        self.plugins.close()
         self.engine.close()
         threading.Thread(target=self.httpd.shutdown, daemon=True).start()
 
@@ -302,12 +307,23 @@ class Service:
             from ..live import plugins
             try:
                 if method == "GET" and path == "/api/plugins":
-                    return {"plugins": plugins.installed()}
+                    return self.plugins.list()
+                parts = path.split("/")
+                if len(parts) == 5 and method == "POST":
+                    uid, action = parts[3:]
+                    if action == "review":
+                        return plugins.review(uid)[0]
+                    return self.plugins.control(uid, action, body.get("ticket") if isinstance(body, dict) else None)
                 if method == "POST" and path in ("/api/plugins/inspect", "/api/plugins/install"):
                     expected = _field(body, "digest", str) if path.endswith("/install") else None
-                    return plugins.inspect(Path(_field(body, "folder", str)), e.settings.dirs, expected=expected)
-                if method == "DELETE":
-                    return plugins.remove(path.removeprefix("/api/plugins/"), e)
+                    spec = plugins.inspect(Path(_field(body, "folder", str)), e.settings.dirs, expected=expected)
+                    if expected:
+                        e.bus.publish("plugin-library")
+                    return spec
+                if method == "DELETE" and len(parts) == 4:
+                    result = plugins.remove(parts[3], e, before_remove=lambda uid: self.plugins.control(uid, "revoke"))
+                    e.bus.publish("plugin-library")
+                    return result
             except OSError as exc:
                 raise ApiError(400, "请检查插件目录、neos75.json 和文件权限") from exc
             raise ApiError(404, "未知的插件操作")

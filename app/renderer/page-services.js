@@ -249,7 +249,7 @@ const pageServices = (() => {
   function mount(id, w) {
     const host = document.getElementById(id);
     if (!host) return;
-    const type = w?.companion ? "companions" : w?.group === "neos" &&
+    const type = w?.service?.runtime ? "plugins" : w?.companion ? "companions" : w?.group === "neos" &&
       ["neos_pip","neos_radio"].includes(w.name) ? w.name.slice(5) : "";
     const key = w?.companion ? w.companion + "/" + w.name : type;
     if (mounted.get(id)?.key === key) return;
@@ -257,7 +257,8 @@ const pageServices = (() => {
     host.hidden = !type;
     host.replaceChildren();
     if (type) {
-      const paint = type === "companions" ? companion(host, w) : type === "pip" ? pip(host) : radio(host, id === "screen-service");
+      const paint = type === "plugins" ? managedPage(host, w) :
+        type === "companions" ? companion(host, w) : type === "pip" ? pip(host) : radio(host, id === "screen-service");
       mounted.set(id, { key, type, paint });
       if (states.has(type)) paint(states.get(type));
       void refresh(type);
@@ -267,59 +268,113 @@ const pageServices = (() => {
   async function install(folder = "") {
     folder ||= await window.neos.pickFolder();
     if (!folder) return;
-    const spec = await api("POST", "/api/plugins/inspect", { folder });
-    const services = spec.services.map(s => s.entry ? s.name + " (" + s.entry + ")" : s.name).join("、");
-    const details = [spec.pages.length + " 张页面", services && "配套服务 · " + services].filter(Boolean).join("\n");
-    if (!window.confirm("安装「" + spec.name + "」 " + spec.version + "？\n\n" + details +
-        "\n\n预览会运行页面脚本，请确认来源可信。配套程序需自行启动并配对。")) return;
-    await api("POST", "/api/plugins/install", { folder, digest: spec.digest });
-    await loadWidgets();
-    settings();
-    toast("已安装 " + spec.name);
-    return spec.pages[0].file.slice(0, -5);
+    const result = await window.neos.pluginConsent({ folder });
+    if (result.canceled) return;
+    if (result.page) {
+      await loadWidgets();
+      settings();
+    }
+    if (result.error) throw new Error(result.error);
+    toast("已安装 " + result.name);
+    return result.page;
+  }
+
+  async function operate(id, action) {
+    try {
+      if (action === "authorize") {
+        const result = await window.neos.pluginConsent({ id });
+        if (result.error) throw new Error(result.error);
+      } else {
+        await api("POST", "/api/plugins/" + id + "/" + action);
+      }
+    } finally {
+      requests.delete("plugins");
+      await refresh("plugins");
+    }
+  }
+
+  function runtimeControls(p) {
+    const h = p.host;
+    const active = h.state === "running" || h.state === "starting";
+    const action = active ? "stop" : h.authorized ? "start" : "authorize";
+    const label = active ? "停止" : !h.authorized ? "授权并启动" : h.error ? "重试" : "启动";
+    const text = { running: "运行中", starting: "启动中…", error: "启动失败", stopped: h.authorized ? "已停止" : "待授权" };
+    const status = el("span", "ps-status", text[h.state]);
+    status.classList.toggle("is-error", !!h.error);
+    if (h.state === "running") status.prepend(el("i", "ps-live"));
+    const control = button(label, () => operate(p.id, action), active ? "" : "primary");
+    return [status, control];
+  }
+
+  function managedPage(box, w) {
+    return data => {
+      const p = data.plugins.find(item => item.id === w.service.plugin);
+      if (!p) return box.replaceChildren();
+      box.replaceChildren(row(el("strong", "ps-fill", w.service.name), ...runtimeControls(p)));
+      if (p.host.error) box.append(el("small", "dim", p.host.error));
+    };
+  }
+
+  function pluginItem(p, open) {
+    const managed = p.services.some(s => s.runtime);
+    const item = el("div", "ps-plugin");
+    item.dataset.plugin = p.id;
+    const name = el("div", "ps-fill");
+    name.append(el("strong", "", p.name), el("div", "dim", p.version + " · " + p.pages.length + " 张页面"));
+    item.append(row(name, ...(managed ? runtimeControls(p) : [])));
+    if (p.host.error) item.append(el("div", "ps-error", p.host.error));
+    const group = el("details", "ps-more");
+    group.open = open;
+    group.append(el("summary", "", "页面与设置"));
+    for (const page of p.pages) {
+      const key = page.file.slice(0, -5);
+      const w = widget(key);
+      group.append(row(el("span", "ps-fill", w?.title || key),
+        button("页面详情", () => {
+          showView("screen");
+          openDrawer({ mode: "add", name: key });
+        })));
+    }
+    if (managed && p.host.authorized) {
+      group.append(el("div", "dim", p.host.enabled ? "随应用启动，停止后不再自动启动。" : "已暂停自动启动。"));
+    }
+    const reveal = button("查看文件", () =>
+      window.neos.showItem(S.info.dataDir + "/plugins/" + p.id + "/neos75.json"));
+    const actions = row(reveal);
+    if (p.host.authorized) {
+      if (p.host.enabled) actions.append(button("重启", () => operate(p.id, "restart")));
+      actions.append(button("撤销授权", async () => {
+        if (window.confirm("停止「" + p.name + "」并撤销后台运行授权？页面将保留。")) await operate(p.id, "revoke");
+      }, "ghost"));
+    }
+    actions.append(button("移除插件", async () => {
+      if (!window.confirm("移除「" + p.name + "」的页面并停止关联服务？原目录会保留。")) return;
+      await api("DELETE", "/api/plugins/" + p.id);
+      await loadWidgets();
+      await refresh("plugins");
+      await refresh("companions");
+    }, "ghost danger"));
+    group.append(actions);
+    item.append(group);
+    return item;
   }
 
   function settings() {
     const plugins = $("#plugin-list");
     if (plugins) {
       const paint = data => {
-        plugins.replaceChildren(...data.plugins.map(p => {
-          const group = el("details", "ps-more");
-          group.open = data.plugins.length === 1;
-          group.append(el("summary", "", p.name + " · " + p.version + " · " + p.pages.length + " 张页面"));
-          for (const page of p.pages) {
-            const name = page.file.slice(0, -5);
-            const w = widget(name);
-            group.append(row(el("span", "ps-fill", w?.title || name),
-              button("页面详情", () => {
-                showView("screen");
-                openDrawer({ mode: "add", name });
-              })));
-          }
-          for (const svc of p.services) {
-            const info = el("div", "dim", svc.name + (svc.entry ? " · 手动运行 " + svc.entry : " · 使用外部程序"));
-            if (svc.entry) info.title = "通过「查看文件」找到配套程序，启动后在页面详情中配对";
-            group.append(info);
-          }
-          const reveal = button("查看文件", () =>
-            window.neos.showItem(S.info.dataDir + "/plugins/" + p.id + "/neos75.json"));
-          group.append(row(reveal, button("移除插件", async () => {
-            if (!window.confirm("移除「" + p.name + "」的页面和配对？原目录会保留。")) return;
-            await api("DELETE", "/api/plugins/" + p.id);
-            await loadWidgets();
-            await refresh("plugins");
-            await refresh("companions");
-          }, "ghost danger")));
-          return group;
-        }));
+        const expanded = new Map(Array.from(plugins.querySelectorAll(".ps-plugin"),
+          item => [item.getAttribute("data-plugin"), item.querySelector("details").open]));
+        plugins.replaceChildren(...data.plugins.map(p => pluginItem(p, expanded.get(p.id) ?? data.plugins.length === 1)));
         if (!data.plugins.length) {
-          plugins.append(el("p", "", "从文件夹安装一组页面。配套程序由你启动，配对后才会同步数据。"));
+          plugins.append(el("p", "", "安装插件，为小屏添加页面和后台服务。授权后，应用会自动管理运行。"));
         }
         if (S.info?.examplePlugin && !data.plugins.some(p => p.id === "storage")) {
           plugins.append(button("安装磁盘空间示例", () => install(S.info.examplePlugin)));
         }
       };
       mounted.set("plugin-list", { type: "plugins", paint });
+      requests.delete("plugins");
       void refresh("plugins");
     }
     const list = $("#companion-list");
@@ -327,7 +382,7 @@ const pageServices = (() => {
     const paint = data => {
       list.replaceChildren(...data.links.map(item => row(el("span", "ps-fill", item.name),
         el("span", "dim", item.online ? "已连接" : "离线"), disconnect(item.id))));
-      if (!data.links.length) list.textContent = "在页面详情中生成配对码，交给你信任的程序。";
+      $("#external-services").hidden = !data.links.length;
     };
     mounted.set("companion-list", { type: "companions", paint });
     void refresh("companions");
@@ -338,7 +393,11 @@ const pageServices = (() => {
       requests.clear();
       for (const type of new Set(["radio", ...Array.from(mounted.values(), m => m.type)])) void refresh(type);
     } else if (e.channel === "pip") void refresh("pip");
-    else if (e.type === "companions") {
+    else if (e.type === "plugins" || e.type === "plugin-library") {
+      if (e.type === "plugin-library") void loadWidgets().catch(() => {});
+      requests.delete("plugins");
+      void refresh("plugins");
+    } else if (e.type === "companions") {
       requests.delete("companions");
       void refresh("companions");
     }

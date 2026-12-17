@@ -1,4 +1,4 @@
-"""Page-scoped links to user-run programs. No execution, discovery secrets or outbound requests."""
+"""Scoped data links for managed services and externally paired programs."""
 from __future__ import annotations
 
 import hashlib
@@ -26,6 +26,7 @@ def _digest(secret: str) -> str:
 class Link:
     name: str
     digest: str
+    managed: bool = False
     seen: float | None = None
     events: deque = field(default_factory=deque)
     sequence: int = 0
@@ -53,10 +54,33 @@ class Companions:
                     self.links[key] = Link(row["name"], row["digest"])
 
     def _save(self, links: dict[str, Link]) -> None:
-        data = {k: {"name": v.name, "digest": v.digest} for k, v in links.items()}
+        data = {k: {"name": v.name, "digest": v.digest} for k, v in links.items() if not v.managed}
         if not write_json_atomic(self.path, data):
             raise ValueError("无法保存页面配对，请检查应用数据目录")
         self.links = links
+
+    def attach(self, key: str, name: str) -> str:
+        """Issue a process-lifetime credential. Never persist or expose it to the renderer."""
+        with self.lock:
+            if key not in self.links and len(self.links.keys() | self.pending.keys()) >= MAX_LINKS:
+                raise ValueError("运行中的服务过多，请先停止不用的服务")
+            self.pending.pop(key, None)
+            if key in self.links and not self.links[key].managed:
+                self.revoke(key)
+            token = secrets.token_urlsafe(32)
+            self.links[key] = Link(name, _digest(token), managed=True)
+            return token
+
+    def detach(self, key: str) -> None:
+        with self.lock:
+            if key in self.links and self.links[key].managed:
+                del self.links[key]
+                self.hub.clear_provider("companion:" + key)
+
+    def online(self, key: str) -> bool:
+        with self.lock:
+            link = self.links.get(key)
+            return bool(link and link.seen is not None and self.now() - link.seen < LEASE_SECONDS)
 
     def begin(self, page: Path, port: int) -> dict:
         if not page.is_file() or not feeds.has_companion(page):
@@ -68,6 +92,8 @@ class Companions:
                 raise ValueError("配套服务已满，请先断开不用的服务")
             code = secrets.token_hex(8)
             service = plugins.binding(page)
+            if service and service.get("runtime"):
+                raise ValueError("此服务由应用托管，无需配对")
             name = f"{page.parent.name} · {service['name']}" if service else page.stem
             self.pending[key] = (name, _digest(code), self.now() + PAIR_SECONDS)
             return {"id": key, "code": f"{port}-{code}", "expires_in": PAIR_SECONDS}
@@ -87,6 +113,8 @@ class Companions:
 
     def revoke(self, key: str) -> dict:
         with self.lock:
+            if key in self.links and self.links[key].managed:
+                raise ValueError("请从插件设置中停止托管服务")
             if key in self.links:
                 self._save({k: v for k, v in self.links.items() if k != key})
                 self.hub.clear_provider("companion:" + key)
@@ -110,7 +138,7 @@ class Companions:
             self.expire()
             return {"links": [{"id": k, "name": v.name, "online": v.seen is not None,
                                "visible": k == self.visible}
-                              for k, v in self.links.items()]}
+                              for k, v in self.links.items() if not v.managed]}
 
     def foreground(self, key: str | None, options: dict[str, str], page: str | None = None) -> None:
         with self.lock:
@@ -154,7 +182,7 @@ class Companions:
             if body.get("epoch") == link.epoch and ack <= link.sequence:
                 while link.events and link.events[0]["seq"] <= ack:
                     link.events.popleft()
-            if link.seen is None:
+            if link.seen is None and not link.managed:
                 self.on_change()
             link.seen = self.now()
             visible = self.visible == key

@@ -118,13 +118,29 @@ def test_pairing_over_loopback_and_action_routing(tmp_path, monkeypatch):
 
 def test_plugin_install_shared_service_and_removal(tmp_path, monkeypatch):
     from pathlib import Path
-    import runpy
+    import shutil
     from neos75screen.live import plugins
 
     monkeypatch.setenv("NEOS75_HOME", str(tmp_path))
     monkeypatch.setattr(library, "CUSTOM_DIR", tmp_path / "custom")
-    folder = Path(__file__).resolve().parents[2] / "examples" / "storage"
-    demo = runpy.run_path(str(folder / "disk.py"))
+    folder = tmp_path / "source"
+    shutil.copytree(Path(__file__).resolve().parents[2] / "examples" / "storage", folder)
+    manifest = folder / "neos75.json"
+    spec = json.loads(manifest.read_text(encoding="utf-8"))
+    spec["services"][0].pop("runtime")
+    manifest.write_text(json.dumps(spec), encoding="utf-8")
+
+    def post(port, route, token, body):
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+        try:
+            c.request("POST", "/api/companion/v1/" + route, json.dumps(body), {"X-Neos75-Companion": token})
+            reply = c.getresponse()
+            data = json.loads(reply.read())
+            if reply.status != 200:
+                raise RuntimeError(data)
+            return data
+        finally:
+            c.close()
     engine = Engine(Settings(run_on_start=False), fake=True, config=tmp_path / "pages.json", log_stdout=False)
     service = Service(engine, port=0, poll_interval=.01)
     thread = service.start_background()
@@ -140,11 +156,10 @@ def test_plugin_install_shared_service_and_removal(tmp_path, monkeypatch):
         a, b = library.resolve(["storage_meter", "storage_free"])
         assert feeds.companion_id(a.path) == feeds.companion_id(b.path)
         pairing = client.post("/api/companions/pair", {"page": a.stem})
-        post = demo["post"]
         token = post(service.port, "connect", pairing["code"].split("-")[1], {})["token"]
         engine.set_pages([a.stem + "?x=1", b.stem])
         engine._on_foreground_change(a, True)
-        result = post(service.port, "sync", token, {"data": demo["sample"](True)})
+        result = post(service.port, "sync", token, {"data": {"unit": "GiB"}})
         assert result["page"] == a.stem
         client.post("/api/screen/action", {"trigger": "screen:primary"})
         engine._on_foreground_change(b, True)

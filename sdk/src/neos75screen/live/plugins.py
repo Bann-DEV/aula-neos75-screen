@@ -1,6 +1,7 @@
 """Versioned page bundles. Only declared files are copied. There is no script loader."""
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import re
@@ -23,7 +24,7 @@ def root() -> Path:
 _RESERVED = re.compile(r"(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)", re.I)
 
 
-def _identifier(value):
+def identifier(value):
     if not isinstance(value, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,47}", value):
         raise ValueError("插件或服务标识应以小写字母开头，只含小写字母、数字、下划线或短横线")
     if _RESERVED.match(value):
@@ -63,19 +64,23 @@ def _parse(raw):
     if (not isinstance(spec, dict) or spec.get("schema") != 1 or isinstance(spec["schema"], bool)
             or set(spec) - {"schema", "id", "name", "version", "pages", "services", "files"}):
         raise ValueError("不支持此插件清单或字段，请使用 schema 1")
-    uid = _identifier(spec.get("id"))
+    uid = identifier(spec.get("id"))
     pages, services, files = spec.get("pages"), spec.get("services", []), spec.get("files", [])
     if not all(isinstance(x, list) for x in (pages, services, files)) or not 1 <= len(pages) <= 32:
         raise ValueError("插件需声明 1 到 32 张页面")
     entries = {}
     names = [MANIFEST, *map(_filename, files)]
     for service in services:
-        if not isinstance(service, dict) or set(service) - {"id", "name", "entry"}:
+        if not isinstance(service, dict) or set(service) - {"id", "name", "entry", "runtime"}:
             raise ValueError("服务声明无效")
-        key = _identifier(service.get("id"))
+        key = identifier(service.get("id"))
         if key in entries:
             raise ValueError("服务标识重复")
         entries[key] = {"id": key, "name": _label(service.get("name"))}
+        if "runtime" in service:
+            if service["runtime"] != "python" or not _filename(service.get("entry")).endswith(".py"):
+                raise ValueError("托管服务需要 python 运行时和 .py 入口文件")
+            entries[key]["runtime"] = "python"
         if "entry" in service:
             entries[key]["entry"] = _filename(service["entry"])
             names.append(service["entry"])
@@ -88,7 +93,9 @@ def _parse(raw):
             raise ValueError(f"页面请命名为 {uid}_页面标识.html，使用小写英文标识")
         names.append(name)
         if "service" in page:
-            used.add(_identifier(page["service"]))
+            used.add(identifier(page["service"]))
+    if sum("runtime" in s for s in entries.values()) > 8:
+        raise ValueError("每个插件最多托管 8 项服务")
     if used != entries.keys():
         raise ValueError("每个服务需由页面引用，且必须在 services 中声明")
     if len(names) > 128 or len({n.lower() for n in names}) != len(names):
@@ -136,35 +143,64 @@ def binding(path):
     return None
 
 
+def bundle(folder):
+    """Read the exact bytes that will be installed or run."""
+    if folder.is_symlink():
+        raise ValueError("请选择插件实际目录")
+    raw = _read(folder, MANIFEST, 65536)
+    spec, names = _parse(raw)
+    digest = hashlib.sha256()
+    data = {MANIFEST: raw}
+    remaining = MAX_BYTES - len(raw)
+    for name in names:
+        if name != MANIFEST:
+            data[name] = _read(folder, name, remaining)
+            remaining -= len(data[name])
+        digest.update(hashlib.sha256(data[name]).digest())
+    for page in spec["pages"]:
+        markup = library._PageMarkup()
+        markup.feed(data[page["file"]].decode("utf-8-sig", errors="replace"))
+        linked = "companion" in re.split(r"[\s,]+", (markup.body or {}).get("data-feeds", "").lower())
+        if linked != ("service" in page):
+            raise ValueError(f"{page['file']} 的 data-feeds 和清单中的服务声明不一致")
+    for service in spec["services"]:
+        if service.get("runtime"):
+            name = service["entry"]
+            try:
+                tree = ast.parse(data[name], filename=name)
+            except SyntaxError as exc:
+                raise ValueError(f"{name} 第 {exc.lineno} 行语法错误：{exc.msg}") from exc
+            if not any(isinstance(x, ast.FunctionDef) and x.name == "apply" for x in tree.body):
+                raise ValueError(f"{name} 需要定义 apply(ctx)")
+    return spec, data, digest.hexdigest()
+
+
+def review(uid):
+    folder = root() / identifier(uid)
+    spec, data, digest = bundle(folder)
+    if spec["id"] != uid:
+        raise ValueError("插件标识与安装目录不匹配")
+    return {**spec, "digest": digest}, data
+
+
 def inspect(folder, dirs=(), *, expected=None):
-    from .feeds import has_companion, is_builtin_page
+    from .feeds import is_builtin_page
 
     if not folder.is_absolute() or not folder.is_dir():
         raise ValueError("请选择包含 neos75.json 的插件目录")
     with LOCK:
-        raw = _read(folder, MANIFEST, 65536)
-        spec, names = _parse(raw)
+        spec, data, digest = bundle(folder)
         dest = root() / spec["id"]
         if dest.exists() or dest.is_symlink():
             raise ValueError("此插件已安装，请先移除旧版")
-        digest = hashlib.sha256()
-        data = {MANIFEST: raw}
-        remaining = MAX_BYTES - len(raw)
-        for name in names:
-            if name != MANIFEST:
-                data[name] = _read(folder, name, remaining)
-                remaining -= len(data[name])
-            digest.update(hashlib.sha256(data[name]).digest())
         taken = {n.lower() for n in library.widgets(dirs)}
         for item in spec["pages"]:
             page = folder / item["file"]
             if page.stem.lower() in taken or is_builtin_page(page):
                 raise ValueError(f"页面名已被使用：{page.stem}")
-            if has_companion(page) != ("service" in item):
-                raise ValueError(f"{page.name} 的 data-feeds 和清单中的服务声明不一致")
         if expected is None:
-            return {**spec, "digest": digest.hexdigest()}
-        if expected != digest.hexdigest():
+            return {**spec, "digest": digest}
+        if expected != digest:
             raise ValueError("插件内容已改变，请重新确认")
         root().mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".stage-", dir=root()) as tmp:
@@ -176,11 +212,11 @@ def inspect(folder, dirs=(), *, expected=None):
         return spec
 
 
-def remove(uid, engine):
+def remove(uid, engine, *, before_remove=None):
     from .feeds import companion_id
 
     with LOCK:
-        spec = next((p for p in installed() if p["id"] == _identifier(uid)), None)
+        spec = next((p for p in installed() if p["id"] == identifier(uid)), None)
         if not spec:
             raise ValueError("插件未安装")
         folder = root() / uid
@@ -188,8 +224,46 @@ def remove(uid, engine):
         selected = {entry.partition("?")[0] for entry in engine.pages()}
         if any(p.stem in selected or str(p.resolve()) in selected for p in files):
             raise ValueError("请先将插件页面从旋钮循环中移除")
+        if before_remove:
+            before_remove(uid)
         for key in {companion_id(p.resolve()) for p in files}:
             engine.companions.revoke(key)
         with tempfile.TemporaryDirectory(prefix=".remove-", dir=root()) as tmp:
             folder.rename(Path(tmp) / uid)
         return {"ok": True}
+
+
+def scaffold(folder):
+    """Create a standalone starter with no dependency on a source checkout."""
+    uid = identifier(folder.name)
+    manifest = {"schema": 1, "id": uid, "name": uid, "version": "1.0.0",
+                "pages": [{"file": uid + "_main.html", "service": "clock"}],
+                "services": [{"id": "clock", "name": "本机时间", "runtime": "python", "entry": "clock.py"}]}
+    folder.mkdir(parents=True, exist_ok=False)
+    (folder / MANIFEST).write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    (folder / "clock.py").write_text('''from datetime import datetime
+
+
+def apply(ctx):
+    def tick():
+        ctx.publish({"time": datetime.now().strftime("%H:%M:%S")})
+
+    ctx.every(1, tick)
+''', encoding="utf-8")
+    (folder / (uid + "_main.html")).write_text('''<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="neos75:title" content="本机时间">
+<style>
+body { margin:0; width:480px; height:360px; display:grid; place-items:center;
+       background:#15171b; color:#f5f5f5; font:600 72px monospace; }
+</style></head>
+<body data-feeds="companion" data-status="off" data-fps="1">
+<time>--:--:--</time>
+<script>
+window.neos75Update = frame => {
+  if (frame.feeds_reset || Object.hasOwn(frame.feeds || {}, "companion")) {
+    document.querySelector("time").textContent = frame.feeds?.companion?.value?.time || "--:--:--";
+  }
+};
+</script></body></html>
+''', encoding="utf-8")

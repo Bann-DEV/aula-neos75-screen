@@ -586,7 +586,7 @@ def describe(name: str, path: Path, dirs: Sequence[Path] = ()) -> dict:
             from ..live import plugins
             entry["companion"] = feeds.companion_id(path)
             if service := plugins.binding(path):
-                entry["service"] = service
+                entry["service"] = {**service, "plugin": path.parent.name}
     if start < limit < MAX_FPS:
         entry["max_fps"] = limit
     if (spec := attrs.get("data-feeds")):

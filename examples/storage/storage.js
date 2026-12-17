@@ -10,5 +10,5 @@ window.neos75Update = frame => {
   byId("bar").style.width = Math.round(ratio * 32) * 3.125 + "%";
   byId("detail").textContent = data
     ? "已用 " + data.used.toFixed(1) + " / " + data.total.toFixed(1) + " " + data.unit
-    : "等待磁盘统计服务连接";
+    : "等待磁盘统计";
 };

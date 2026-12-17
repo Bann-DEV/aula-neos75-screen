@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld("neos", {
   importHtml: filePath => ipcRenderer.invoke("import-html", filePath),
   getPathForFile: file => (webUtils && typeof webUtils.getPathForFile === "function" ? webUtils.getPathForFile(file) : ""),
   pickFile: extensions => ipcRenderer.invoke("pick-file", extensions),
+  pluginConsent: selection => ipcRenderer.invoke("plugin-consent", selection),
   pickFolder: () => ipcRenderer.invoke("pick-folder"),
   appSettings: () => ipcRenderer.invoke("app-settings"),
   setAppSettings: changes => ipcRenderer.invoke("set-app-settings", changes),

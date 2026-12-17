@@ -20,6 +20,7 @@ const { createUpdater, isPrereleaseVersion, resolveUpdateChannel, resolveUpdateS
 const { ensurePackagedCustomDir } = require(path.join(__dirname, "main", "custom-dir"));
 const { createMacGuideController } = require(path.join(__dirname, "main", "mac-guide"));
 
+const { confirmPlugin } = require(path.join(__dirname, "main", "plugin-consent"));
 const { createMediaEvents } = require(path.join(__dirname, "main", "media-events"));
 
 /** @type {typeof import("./main/platform")} */
@@ -853,6 +854,16 @@ ipcMain.handle("pick-file", async (_e, extensions) => {
   const r = await dialog.showOpenDialog({ properties: ["openFile"],
     filters: extensions && extensions.length ? [{ name: "文件", extensions }] : [] });
   return r.canceled ? null : r.filePaths[0].replace(/\\/g, "/");
+});
+ipcMain.handle("plugin-consent", async (e, selection) => {
+  if (!win || !service || !isMainWindowFrame(e)) return { error: "请先连接后台服务" };
+  const current = service;
+  const parent = win;
+  return confirmPlugin(selection, {
+    dataDir: dataDir(),
+    prompt: options => dialog.showMessageBox(parent, options),
+    post: (route, body) => request(current.port, "POST", route, current.token, body, 15000),
+  });
 });
 ipcMain.handle("pick-folder", async () => {
   const r = await dialog.showOpenDialog({ properties: ["openDirectory"] });

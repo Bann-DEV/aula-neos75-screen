@@ -243,6 +243,10 @@ Built-in capability, stateful runtime & feed platform:
 - `PUT/DELETE /api/widget/feeds/{channel}` (header `X-Neos75-Token` required) accepts `agent[:slug]`, `status[:slug]`, and generic JSON `custom:<slug>` (16 KiB max, depth <= 6, optional TTL).
 - Custom HTML pages can subscribe to `traffic`, `weather*`, `timer`, `state:*`, `status*`, and `custom:*` by default (`data-feeds="state:my_app" data-control="state:my_app"` -> `widgetFeed("state:my_app")?.data`). Sensitive topics (`keymap`, `calendar`, `audio`, `lyrics`, `media_history`, `typing`, `agent*`) require explicit `settings.feed_grants` (e.g. `data-feeds="media_history"` -> `widgetFeed("media_history")?.items`).
 
-For a bundle of pages or an independent companion process, read the [page plugin guide](../../../docs/PAGE_PLUGINS.md). Use `neos75.json`, the scoped pairing API and the bundled `examples/storage` sample. Never embed the service token in a plugin or start an untrusted program.
+For a bundle of pages or a custom backend, read the [page plugin guide](../../../docs/PAGE_PLUGINS.md). Prefer a managed Python entry `apply(ctx)` for new backends. Use `ctx.every`, `ctx.publish`, `ctx.on_action` and `ctx.on_stop`. See `examples/storage` for two pages sharing one service. Reserve manual pairing for existing external programs.
+
+1. Create a new work folder using `neos75ctl plugin new ./myclock --json`. Update `neos75.json`, HTML and the Python entry. Keep the source separate from installed files.
+2. Run `neos75ctl plugin check ./myclock --json` for static validation. When installation is requested, run `neos75ctl plugin install ./myclock --json`. Only the desktop confirmation grants execution. Do not generate consent receipts, alter grants or embed the service token.
+3. Inspect `neos75ctl plugin list --json`. Wait for `host.state` to become `running` and use `host.diagnostic` for source locations on failure. For already approved code use `neos75ctl plugin restart myclock --json`. Show users the app's 页面插件 view for approvals, not a terminal.
 
 For scripts or custom integrations talking directly to `127.0.0.1:47575` (`X-Neos75-Token` from `service.json`), see [API.md](../../../sdk/src/neos75screen/service/API.md).

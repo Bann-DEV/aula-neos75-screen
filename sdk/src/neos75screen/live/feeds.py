@@ -122,11 +122,16 @@ def is_builtin_page(path: Path) -> bool:
     return _is_relative(path, root / "design" / "neos") or _is_relative(path, root / "design" / "widgets")
 
 
+def service_id(folder: Path, service: str) -> str:
+    return hashlib.sha256(os.fsencode(_norm_path(folder) + "\0" + service)).hexdigest()
+
+
 def companion_id(path: Path) -> str:
     from . import plugins
     service = plugins.binding(path)
-    identity = _norm_path(path.parent) + "\0" + service["id"] if service else _norm_path(path)
-    return hashlib.sha256(os.fsencode(identity)).hexdigest()
+    if service:
+        return service_id(path.parent, service["id"])
+    return hashlib.sha256(os.fsencode(_norm_path(path))).hexdigest()
 
 
 def has_companion(path: Path) -> bool:

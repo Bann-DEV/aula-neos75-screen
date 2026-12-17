@@ -508,6 +508,34 @@ def cmd_feed_clear(args: argparse.Namespace) -> None:
 
 # --- capabilities ----------------------------------------------------------------------------------------
 
+def cmd_plugin(args: argparse.Namespace) -> None:
+    from ..live import plugins
+
+    op = args.plugin_cmd
+    try:
+        if op in ("new", "check", "install"):
+            folder = Path(args.folder).expanduser().resolve()
+            if op == "new":
+                plugins.scaffold(folder)
+            if op == "install":
+                api = _client()
+                body = {"folder": str(folder)}
+                preview = api.post("/api/plugins/inspect", body)
+                result = api.post("/api/plugins/install", {**body, "digest": preview["digest"]})
+            else:
+                spec, _, digest = plugins.bundle(folder)
+                result = {**spec, "digest": digest, "folder": str(folder)}
+        elif op == "list":
+            result = _client().get("/api/plugins")
+        else:
+            uid = plugins.identifier(args.id)
+            path = "/api/plugins/" + uid
+            result = _client().delete(path) if op == "remove" else _client().post(path + "/" + op)
+    except OSError as exc:
+        raise ValueError(f"无法访问插件文件：{exc}") from exc
+    _out(args, result, json.dumps(result, ensure_ascii=False, indent=2))
+
+
 def cmd_capability_list(args: argparse.Namespace) -> None:
     data = _client().get("/api/capabilities")
     lines = [
@@ -1160,6 +1188,13 @@ def _parser() -> argparse.ArgumentParser:
         cmd = parent_sub.add_parser(name, help=help_text, parents=[common] if with_common else [])
         cmd.set_defaults(func=func)
         return cmd
+
+    pg = add_group("plugin", "plugin_cmd", "create, validate and manage page plugins")
+    add_sub(pg, "list", cmd_plugin, "list installed plugins, grants and runtime health")
+    for op in ("new", "check", "install"):
+        add_sub(pg, op, cmd_plugin, op + " a plugin directory (installation does not grant execution)").add_argument("folder")
+    for op in ("start", "restart", "stop", "revoke", "remove"):
+        add_sub(pg, op, cmd_plugin, op + " an installed plugin").add_argument("id")
 
     fd_sub = add_group("feed", "feed_cmd", "inspect, push or clear widget data feeds (agent*, custom:<slug>, status*)")
     add_sub(fd_sub, "list", cmd_feed_list, "list active system, provider and external feed channels")
