@@ -1369,7 +1369,7 @@ function renderScreenActions() {
   if (typeof pageServices !== "undefined") pageServices.mount("screen-service", w);
   const actions = w && Array.isArray(w.actions)
     ? w.actions.filter(a => a && typeof a.id === "string" && a.id &&
-      !(w.group === "neos" && w.name === "neos_pip" && a.id === "stop"))
+      !(w.native_control === "pip" && a.id === "stop"))
     : [];
   if (!page || !actions.length) {
     host.classList.add("hidden");

@@ -29,6 +29,7 @@ class Child:
     name: str
     entry: str
     proc: subprocess.Popen
+    exports: tuple = ()
     job: int | None = None
 
 
@@ -49,12 +50,30 @@ class PluginHost:
         self.runs: dict[str, Run] = {}
         self.errors: dict[str, str] = {}
         self.diagnostics: dict[str, dict] = {}
+        self.history = {}
         self.closed = threading.Event()
         saved = read_json_file(self.path)
         self.grants = {k: v for k, v in saved.items() if isinstance(v, dict)} if isinstance(saved, dict) else {}
 
-    def _notify(self):
-        self.engine.bus.publish("plugins")
+    def refresh_routes(self):
+        active = {child.key: child.exports for run in self.runs.values() if run.ready for child in run.children}
+        self.engine.registry.refresh(active)
+        self.engine.routes_changed()
+
+    def _record(self, uid, event):
+        rows = self.history.setdefault(uid, [])
+        rows.append({"at": time.time(), "event": event, **self.diagnostics.get(uid, {})})
+        del rows[:-50]
+
+    def remove(self, uid):
+        with plugins.LOCK:
+            def revoke(key):
+                self.control(key, "revoke")
+                self.engine.registry.forget(key)
+            result = plugins.remove(uid, self.engine, before_remove=revoke)
+            self.history.pop(uid, None)
+            self.refresh_routes()
+            return result
 
     def _save(self, uid, grant):
         grants = dict(self.grants)
@@ -92,7 +111,15 @@ class PluginHost:
 
     def list(self):
         with plugins.LOCK:
-            return {"plugins": [{**p, "host": self.status(p["id"])} for p in plugins.installed()]}
+            contracts, deps = self.engine.registry.describe()
+            installed = []
+            for pkg in plugins.installed():
+                uid = pkg["id"]
+                needs = [d for page in pkg["pages"] for d in deps.get(page["file"][:-5], ())]
+                consumers = sorted({d["page"] for contract in contracts for d in contract["consumers"]
+                                    if (d["source"] or "").startswith(uid + "/")})
+                installed.append({**pkg, "host": self.status(uid), "dependencies": needs, "consumers": consumers})
+            return {"plugins": installed, "contracts": contracts}
 
     def control(self, uid, action, ticket=None):
         with plugins.LOCK:
@@ -100,12 +127,13 @@ class PluginHost:
                 raise ValueError("后台服务正在退出")
             plugins.identifier(uid)
             if action in ("stop", "revoke"):
+                self._record(uid, action)
                 self._stop(uid)
                 if uid in self.grants:
                     self._save(uid, None if action == "revoke" else {**self.grants[uid], "enabled": False})
                 self.errors.pop(uid, None)
                 self.diagnostics.pop(uid, None)
-                self._notify()
+                self.refresh_routes()
                 return self.status(uid)
             if action not in ("start", "restart", "authorize"):
                 raise ValueError("未知的插件操作")
@@ -130,10 +158,11 @@ class PluginHost:
             self.errors.pop(uid, None)
             self.diagnostics.pop(uid, None)
             try:
+                self._record(uid, action)
                 self._launch(uid, services, data)
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 self._fail(uid, str(exc) if isinstance(exc, ValueError) else "启动失败，请检查运行环境")
-            self._notify()
+            self.refresh_routes()
             return self.status(uid)
 
     def _launch(self, uid, services, data):
@@ -152,12 +181,12 @@ class PluginHost:
                                     cwd=folder, env=env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL, start_new_session=os.name == "posix",
                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            child = Child(key, svc["name"], svc["entry"], proc)
+            child = Child(key, svc["name"], svc["entry"], proc, tuple(svc.get("provides", ())))
             run.children.append(child)
             child.job = end_with_parent(proc)
             if os.name == "nt" and not child.job:
                 raise ValueError("无法初始化插件进程管理")
-            token = self.links.attach(key, svc["name"])
+            token = self.links.attach(key, svc["name"], child.exports)
             config = {"entry": svc["entry"], "port": self.port, "token": token}
             proc.stdin.write(json.dumps(config).encode() + b"\n")
             proc.stdin.flush()
@@ -194,9 +223,10 @@ class PluginHost:
     def _fail(self, uid, reason):
         self._stop(uid)
         self.errors[uid] = reason
+        self._record(uid, "error")
         if uid in self.grants:
             self._save(uid, {**self.grants[uid], "enabled": False})
-        self._notify()
+        self.refresh_routes()
 
     def _diagnose(self, uid, run, child):
         path = Path(run.files.name) / (".error-" + child.entry)
@@ -231,7 +261,8 @@ class PluginHost:
                 else:
                     if not run.ready:
                         run.ready = True
-                        self._notify()
+                        self._record(uid, "running")
+                        self.refresh_routes()
 
     def monitor(self):
         with plugins.LOCK:
@@ -241,7 +272,7 @@ class PluginHost:
                         self.control(uid, "start")
                     except (ValueError, OSError):
                         self.errors[uid] = "插件文件已改变，请检查并重新授权"
-                        self._notify()
+                        self.refresh_routes()
         while not self.closed.wait(.5):
             try:
                 self._check()

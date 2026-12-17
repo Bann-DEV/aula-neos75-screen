@@ -47,7 +47,7 @@ from PIL import Image, ImageChops
 from .. import constants as c
 from ..errors import DeviceLost, FrameRejected, Neos75Error
 from ..imaging import encode_jpeg
-from . import cdp, feeds as feeds_mod, library, media_source, render
+from . import cdp, contracts, feeds as feeds_mod, library, media_source, render
 from ._provider_util import finite_float
 from .apple_music import is_apple_music
 from .pacing import DEFAULT_FPS, MIN_FPS, AdaptiveFPS, IdlePoll, page_rates, wait_for_frame
@@ -414,6 +414,7 @@ class WidgetRunner:
         self._quality: dict[library.Widget, int] = {} # a page's own JPEG quality (`<body data-quality>`)
         self._live_options: set[library.Widget] = set()  # pages declaring `<body data-live-options>`
         self._tab_artwork_id: dict[object, str] = {}     # last artwork_id delivered to each live browser tab
+        self._frame_contracts = {}
         self._feed_specs: dict[library.Widget, str] = {} # raw `<body data-feeds="...">` per loaded widget
         self._feed_subs: dict[library.Widget, dict[str, tuple[str | None, bool]]] = {}
         self._tab_feed_revs: dict[object, dict[str, tuple[str, int]]] = {}
@@ -660,6 +661,18 @@ class WidgetRunner:
 
     def _resolve_widget_feeds(self, widget: library.Widget, raw_spec: str) -> None:
         spec = raw_spec.strip()
+        registry = self.feed_policy.registry
+        if registry:
+            plan = registry.resolve(widget, spec)
+            self._feed_specs[widget] = spec
+            self._frame_contracts[widget] = plan.frames
+            if plan.spectrum:
+                self._audio.add(widget)
+            if plan.feeds:
+                self._feed_subs[widget] = plan.feeds
+            else:
+                self._feed_subs.pop(widget, None)
+            return
         if not spec:
             self._feed_specs.pop(widget, None)
             self._feed_subs.pop(widget, None)
@@ -862,14 +875,9 @@ class WidgetRunner:
     def run(self, seconds: float | None = None) -> None:
         # lvl_l/lvl_r come from the spectrum's loopback capture: no COM peak meter (pycaw/comtypes) polled
         # every 30 ms in the service any more
-        media = MediaProvider()
-        if self.external_media is not None:
-            media.external = self.external_media
-        if self.feeds is not None and hasattr(SystemProvider, "_step_network"):
-            system = SystemProvider(on_traffic=lambda payload: self.feeds.publish_system("traffic", payload)).start()
-        else:
-            system = SystemProvider().start()
-        self.media = media.start()
+        providers = contracts.FrameProviders(MediaProvider, SystemProvider, SpectrumProvider, self.external_media, self.feeds)
+        self.media = media = providers.media
+        system = providers.system
         spectrum: SpectrumProvider | None = None      # started only while a page that uses it is shown
         if self.screen is not None:
             self.screen.on_knob(self._on_knob)
@@ -916,6 +924,8 @@ class WidgetRunner:
                     self.feeds.expire_due()
                 if self._feeds_dirty.is_set():
                     self._feeds_dirty.clear()
+                    with self._fg_lock:
+                        self._last_reported_fg = None
                     for i, w in enumerate(self.pages):
                         had_subs = w in self._feed_subs
                         if w in self._feed_specs:
@@ -970,16 +980,10 @@ class WidgetRunner:
                 standby = self.standby and self.standby.prepare(hidden, bool(media_data.get("playing")))
                 self._notify_foreground_change(widget, not hidden and not standby)
                 audio = widget in self._audio and not hidden and not standby
-                if self._retry_audio.is_set():
+                retry = self._retry_audio.is_set()
+                if retry:
                     self._retry_audio.clear()
-                    if spectrum is not None and spectrum.status.get("state") == "permission_denied":
-                        spectrum.stop()
-                        self.spectrum = spectrum = None
-                if audio and spectrum is None:
-                    self.spectrum = spectrum = SpectrumProvider().start()
-                elif not audio and spectrum is not None:
-                    spectrum.stop()
-                    self.spectrum = spectrum = None
+                self.spectrum = spectrum = providers.demand_spectrum(audio, retry)
                 if standby:
                     pacing = idle = None
                     self._leave_page()
@@ -1150,11 +1154,8 @@ class WidgetRunner:
                 self._sender = None
             if self.standby is not None:
                 self.standby.close()
-            system.stop()
-            media.stop()
+            providers.close()
             self.media = self.spectrum = None
-            if spectrum is not None:
-                spectrum.stop()
             if self.paged and self.screen.lost is None:
                 try:
                     self.screen.set_pages(1)  # leave the slot as other apps expect it
@@ -1369,6 +1370,8 @@ class WidgetRunner:
             if alias not in subs:
                 delta[alias] = None
         for alias, (source_key, authorized) in subs.items():
+            if alias.startswith("/"):
+                continue
             if not source_key:
                 env = {"v": feeds_mod.FEED_VERSION, "rev": 0, "state": "empty", "value": None}
                 token = ("!empty", 0)
@@ -1378,6 +1381,11 @@ class WidgetRunner:
             else:
                 env = self.feeds.get(source_key)
                 token = (source_key, int(env["rev"]))
+                fallback = subs.get("/" + alias)
+                if fallback and fallback[0] and fallback[1]:
+                    base = self.feeds.get(fallback[0])
+                    token = (source_key + "/" + str(base["rev"]), int(env["rev"]))
+                    env = contracts.combine(alias, env, base)
             if prev_map.get(alias) != token:
                 delta[alias] = env
             next_revs[alias] = token
@@ -1398,8 +1406,10 @@ class WidgetRunner:
                 payload["feeds"] = delta
                 if reset:
                     payload["feeds_reset"] = True
+            contracts.project_frame(payload, data, self._frame_contracts.get(widget, {}),
+                                    self._feed_subs.get(widget, {}), self.feeds)
         render.update_widget(page, payload)
-        self._tab_artwork_id[page] = art_id
+        self._tab_artwork_id[page] = payload.get("artwork_id", art_id)
 
     @staticmethod
     def _can_update_options_inplace(old_pages: Sequence[library.Widget], new_pages: Sequence[library.Widget],
@@ -1446,8 +1456,9 @@ class WidgetRunner:
             if old in self._quality:
                 self._quality[new] = self._quality.pop(old)
             old_spec = self._feed_specs.pop(old, None)
+            self._frame_contracts.pop(old, None)
             old_subs = self._feed_subs.pop(old, None)
-            if old_spec:
+            if old_spec is not None:
                 self._resolve_widget_feeds(new, old_spec)
             if self._feed_subs.get(new) != old_subs:
                 self._tab_feed_revs.pop(page, None)
@@ -1503,7 +1514,7 @@ class WidgetRunner:
             self._max_fps[widget] = ceiling
         else:
             self._max_fps.pop(widget, None)
-        if page.evaluate("() => 'knobInput' in document.body.dataset && typeof window.neos75Update === 'function'"):
+        if page.evaluate("() => 'knobInput' in document.body.dataset && (typeof window.screenUpdate === 'function' || typeof window.neos75Update === 'function')"):
             self._input_pages.add(widget)
         else:
             self._input_pages.discard(widget)
@@ -1511,7 +1522,7 @@ class WidgetRunner:
             self._audio.add(widget)
         else:
             self._audio.discard(widget)
-        if (widget.path.resolve() == (library.ROOT / "design/neos/neos_pip.html").resolve()
+        if (contracts.uses(widget.path, "screen.pip@1")
                 and page.evaluate("() => 'nativePip' in document.body.dataset")):
             self._native_pip.add(widget)
         else:
@@ -1547,6 +1558,7 @@ class WidgetRunner:
         self._quality.pop(widget, None)
         self._input_pages.discard(widget)
         self._live_options.discard(widget)
+        self._frame_contracts.pop(widget, None)
         self._feed_specs.pop(widget, None)
         self._feed_subs.pop(widget, None)
         self._preview_policy.pop(widget, None)

@@ -71,7 +71,8 @@ class CDPError(RuntimeError):
 def update_widget(page: Page, data: dict) -> None:
     """Lay out the new text before checking fonts: a title can introduce a new Unicode subset."""
     page.evaluate("""async d => {
-        if (window.neos75Update) await window.neos75Update(d);
+        if (typeof window.screenUpdate === "function") await window.screenUpdate(d);
+        else if (window.neos75Update) await window.neos75Update(d);
         void document.body.offsetWidth;
         if (document.fonts.status === 'loading') {
             let timer;

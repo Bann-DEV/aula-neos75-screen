@@ -4,7 +4,7 @@ const Q = new URLSearchParams(location.search);
 // The same option aliases are used by the catalog, standalone previews and in-place edits.
 function pageOptions(values) {
   const opts = { ...values };
-  const raw = document.querySelector('meta[name="neos75:options"]')?.content;
+  const raw = document.querySelector('meta[name="screen:options"],meta[name="neos75:options"]')?.content;
   if (!raw?.includes('"aliases"')) return opts;
   let schema;
   try { schema = JSON.parse(raw); } catch { return opts; }

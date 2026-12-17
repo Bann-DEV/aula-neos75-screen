@@ -54,7 +54,8 @@ def sanitize_preview_data(data: dict | None, sensitive_topics: Iterable[str] = P
             continue
         low = key.strip().lower()
         base = low.split(":", 1)[0]
-        if low in sensitive or base in sensitive:
+        # Contract aliases may carry private plugin output, even when their provider changes.
+        if "." in base or low in sensitive or base in sensitive:
             continue
         kept[key] = value
     cleaned = dict(data)

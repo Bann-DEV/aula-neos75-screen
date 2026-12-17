@@ -1,14 +1,14 @@
 <!doctype html>
-<!-- A Néos page for the AULA Neos75 screen (480x360). Made by `neos75ctl new`; edit freely.
+<!-- A Néos page for the keyboard screen (480x360). Made by `screenctl new`; edit freely.
      Layout like stock page 5: the official left strip (page pill, chrome ring, NÉOS) and your content on the
-     right (x 130..460). Live data: window.render() runs on every neos75Update (see ../widgets/data.js for
+     right (x 130..460). Live data: window.render() runs on each update (see ../widgets/data.js for
      the fields: time/hms/weekday/day/month/year, cpu/gpu/mem/temp/disk/net, title/artist/pos/dur/playing,
      kb_battery/kb_charging/kb_link, page_label, lvl_l/lvl_r, spec[24]).
-     Options: ?label=... (see neos75:options below; read them with new URLSearchParams(location.search)). -->
+     Options: ?label=... (see screen:options below; read them with new URLSearchParams(location.search)). -->
 <html><head><meta charset="utf-8">
-<meta name="neos75:title" content="{{TITLE}}">
-<meta name="neos75:description" content="{{DESCRIPTION}}">
-<meta name="neos75:options" content='[{"key": "label", "type": "text", "label": "标题", "default": "CPU"}]'>
+<meta name="screen:title" content="{{TITLE}}">
+<meta name="screen:description" content="{{DESCRIPTION}}">
+<meta name="screen:options" content='[{"key": "label", "type": "text", "label": "标题", "default": "CPU"}]'>
 <link rel="stylesheet" href="../neos/neos.css">
 <style>
 .panel { position: absolute; left: 130px; top: 20px; width: 330px; height: 320px; }

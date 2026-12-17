@@ -17,6 +17,7 @@ class Context:
 
     def __init__(self):
         self.page = None
+        self._visible = False
         self.options = {}
         self._actions = {}
         self._timers = []
@@ -25,10 +26,13 @@ class Context:
 
     @property
     def visible(self):
-        return self.page is not None
+        return self._visible
 
-    def publish(self, data):
-        self._data = {"data": data}
+    def publish(self, data, *, capability=None):
+        if capability is None:
+            self._data["data"] = data
+        else:
+            self._data.setdefault("outputs", {})[capability] = data
 
     def every(self, seconds, callback):
         if not callable(callback) or not 0.25 <= seconds <= 86400:
@@ -42,7 +46,8 @@ class Context:
         self._cleanup.callback(callback)
 
     def _tick(self, state):
-        changed = (self.page, self.options) != (state["page"], state["options"])
+        changed = self.visible != state["visible"] or (self.page, self.options) != (state["page"], state["options"])
+        self._visible = state["visible"]
         self.page, self.options = state["page"], state["options"]
         for event in state["actions"]:
             handler = self._actions.get(event["action"])

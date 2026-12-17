@@ -39,7 +39,7 @@ for (const [response, action] of [[0, "run"], [1, "install"], [2, "cancel"]]) {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "neos-consent-"));
     t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
     const calls = [];
-    const spec = { ...require("../examples/storage/neos75.json"), digest: "approved" };
+    const spec = { ...require("../examples/storage/plugin.json"), digest: "approved" };
     const result = await confirmPlugin({ folder: "/test" }, {
       dataDir,
       prompt: async options => {

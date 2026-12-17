@@ -213,7 +213,7 @@ BUILTIN: dict[str, dict] = {
     "retro_clock": {"title": "经典 · 辉光管座钟", "description": "复古辉光管时钟", "credits": [_CREDIT_NIXIE]},
 }
 
-_META = re.compile(r"<meta\s+name=[\"']neos75:(title|description|category|options|variants|actions|credit|credits)[\"']\s+content=(\"[^\"]*\"|'[^']*')", re.I)
+_META = re.compile(r"<meta\s+name=[\"'](?:screen|neos75):(title|description|category|options|variants|actions|credit|credits)[\"']\s+content=(\"[^\"]*\"|'[^']*')", re.I)
 _TITLE = re.compile(r"<title>([^<]+)</title>", re.I)
 _INFERRED_QUICK_KEYS = frozenset({"style", "variant", "theme", "mode", "layout", "cover"})
 
@@ -580,6 +580,11 @@ def describe(name: str, path: Path, dirs: Sequence[Path] = ()) -> dict:
         "path": str(path),
         "mtime": st.st_mtime if st is not None else 0,
     }
+    if group == "neos":
+        from ..live import contracts
+        for cap in ("screen.pip@1", "radio.playback@1"):
+            if contracts.uses(path, cap):
+                entry["native_control"] = contracts.BUILTINS[cap].topic
     if group in ("custom", "extra"):
         from ..live import feeds
         if feeds.has_companion(path):

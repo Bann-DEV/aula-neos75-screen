@@ -22,13 +22,13 @@ from typing import Any
 
 from .. import keycodes, knobmap, via
 from ._provider_util import validate_json_value
-from . import library
+from . import contracts, library
 
 FEED_VERSION = 1
-SYSTEM_TOPICS = frozenset({"traffic", "keymap"})
+SYSTEM_TOPICS = frozenset(c.topic for c in contracts.BUILTINS.values() if c.transport == "system")
 # Continuous samples refresh on the normal maintenance cycle unless a page opts in.
 STREAMING_TOPICS = frozenset({"traffic", "typing"})
-PROVIDER_TOPICS = frozenset({"audio", "lyrics", "media_history", "typing", "calendar", "weather", "timer", "state", "radio", "pip"})
+PROVIDER_TOPICS = frozenset(c.topic for c in contracts.BUILTINS.values() if c.transport in ("feed", "native"))
 BUILTIN_TOPICS = SYSTEM_TOPICS | PROVIDER_TOPICS
 RESERVED_TOPICS = frozenset({
     "traffic", "keymap", "system", "media", "media_history",
@@ -235,6 +235,8 @@ def parse_feed_specs(raw: str | None, query_opts: Mapping[str, str] | None = Non
 
 class FeedPolicy:
     """Authorization policy mapping `(widget, source_key) -> bool` using canonical paths, never stems."""
+
+    registry = None
 
     def __init__(self, grants: Mapping[str, list[str]] | None = None) -> None:
         self._lock = threading.Lock()

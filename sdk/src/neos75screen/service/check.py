@@ -26,12 +26,12 @@ SAMPLE = {"cpu": 37, "gpu": 52, "mem": 61, "temp": 58, "disk": 34, "net": 12.4, 
                    .52, .50, .54, .57, .52, .48, .42, .40, .33, .30, .25, .18]}
 
 _FULL_TEMPLATE = """<!doctype html>
-<!-- A Néos full-background page for the AULA Neos75 screen (480x360). Keeps the official status bar
+<!-- A Néos full-background page for the keyboard screen (480x360). Keeps the official status bar
      (battery, charging dot, Bluetooth / wired / 2.4G) and page pill via ../neos/status.js. -->
 <html><head><meta charset="utf-8">
-<meta name="neos75:title" content="{{TITLE}}">
-<meta name="neos75:description" content="{{DESCRIPTION}}">
-<meta name="neos75:options" content='[{"key": "label", "type": "text", "label": "标题", "default": "Overview"}]'>
+<meta name="screen:title" content="{{TITLE}}">
+<meta name="screen:description" content="{{DESCRIPTION}}">
+<meta name="screen:options" content='[{"key": "label", "type": "text", "label": "标题", "default": "Overview"}]'>
 <link rel="stylesheet" href="../neos/neos.css">
 <style>
 .content { position: absolute; left: 26px; top: 96px; width: 428px; height: 240px; }
@@ -60,26 +60,26 @@ render();
 """
 
 _BLANK_TEMPLATE = """<!doctype html>
-<!-- A full-bleed 480x360 blank canvas page for the AULA Neos75 screen. No status bar or page pill by default;
+<!-- A full-bleed 480x360 blank canvas page for the keyboard screen. No status bar or page pill by default;
      remove data-pill="off" (or set data-pill="21,20") to show the page number pill. -->
 <html><head><meta charset="utf-8">
-<meta name="neos75:title" content="{{TITLE}}">
-<meta name="neos75:description" content="{{DESCRIPTION}}">
-<meta name="neos75:options" content='[{"key": "label", "type": "text", "label": "标题", "default": "NEOS75"}]'>
+<meta name="screen:title" content="{{TITLE}}">
+<meta name="screen:description" content="{{DESCRIPTION}}">
+<meta name="screen:options" content='[{"key": "label", "type": "text", "label": "标题", "default": "ReNeo"}]'>
 <link rel="stylesheet" href="../neos/neos.css">
 <style>
 .wrap { position: absolute; inset: 24px; display: flex; flex-direction: column; justify-content: space-between; }
 </style></head>
 <body data-status="off" data-pill="off"{{BODY_ATTRS}}>
 <div class="wrap">
-  <div class="lbl" id="label">NEOS75</div>
+  <div class="lbl" id="label">ReNeo</div>
   <div class="big chrome-text" style="font-size:108px" id="clock">00:00</div>
   <div class="dim" style="font-size:14px" id="sub"></div>
 </div>
 <script src="../widgets/data.js"></script>
 <script>
 const OPT = new URLSearchParams(location.search);
-document.getElementById("label").textContent = OPT.get("label") || "NEOS75";
+document.getElementById("label").textContent = OPT.get("label") || "ReNeo";
 window.render = () => {
   clock.textContent = DATA.time.slice(0, 5);
   sub.textContent = `${DATA.weekday}  ·  ${DATA.month} ${DATA.day}  ·  CPU ${Math.round(DATA.cpu)}%`;
@@ -89,10 +89,10 @@ render();
 <script src="../neos/status.js"></script></body></html>
 """
 
-_OPTIONS_META_RE = re.compile(r"<meta\s+name=[\"']neos75:options[\"']\s+content=(\"[^\"]*\"|'[^']*')", re.I)
-_VARIANTS_META_RE = re.compile(r"<meta\s+name=[\"']neos75:variants[\"']\s+content=(\"[^\"]*\"|'[^']*')", re.I)
-_CATEGORY_META_RE = re.compile(r"<meta\s+name=[\"']neos75:category[\"']\s+content=(\"[^\"]*\"|'[^']*')", re.I)
-_CREDITS_META_RE = re.compile(r"<meta\s+name=[\"']neos75:(credit|credits)[\"']\s+content=(\"[^\"]*\"|'[^']*')", re.I)
+_OPTIONS_META_RE = re.compile(r"<meta\s+name=[\"'](?:screen|neos75):options[\"']\s+content=(\"[^\"]*\"|'[^']*')", re.I)
+_VARIANTS_META_RE = re.compile(r"<meta\s+name=[\"'](?:screen|neos75):variants[\"']\s+content=(\"[^\"]*\"|'[^']*')", re.I)
+_CATEGORY_META_RE = re.compile(r"<meta\s+name=[\"'](?:screen|neos75):category[\"']\s+content=(\"[^\"]*\"|'[^']*')", re.I)
+_CREDITS_META_RE = re.compile(r"<meta\s+name=[\"'](?:screen|neos75):(credit|credits)[\"']\s+content=(\"[^\"]*\"|'[^']*')", re.I)
 
 
 def new_page(name: str, title: str, description: str = "", folder: Path | None = None, force: bool = False,
@@ -176,29 +176,30 @@ def check(entry: str, out: Path | None = None, label: str = "Page 7", dirs=(),  
         raw_head = widget.path.read_text(encoding="utf-8", errors="replace")[:65536]
     except OSError:
         raw_head = ""
+    prefix = "screen" if 'name="screen:' in raw_head or "name='screen:" in raw_head else "neos75"
     for match in _CATEGORY_META_RE.finditer(raw_head):
         raw_cat = match.group(1)[1:-1].strip().lower()
         if raw_cat and raw_cat not in catalog.CATEGORY_LABELS:
             allowed = ", ".join(catalog.CATEGORY_LABELS)
-            warnings.append(f'unknown meta "neos75:category": {raw_cat!r} (expected one of: {allowed})')
+            warnings.append(f'unknown meta "{prefix}:category": {raw_cat!r} (expected one of: {allowed})')
     for match in _OPTIONS_META_RE.finditer(raw_head):
         raw_json = match.group(1)[1:-1].replace("&quot;", '"')
         try:
             parsed = json.loads(raw_json)
             if not isinstance(parsed, list):
-                problems.append('meta "neos75:options" must be a JSON array')
+                problems.append(f'meta "{prefix}:options" must be a JSON array')
         except ValueError as exc:
-            problems.append(f'invalid JSON in meta "neos75:options": {exc}')
+            problems.append(f'invalid JSON in meta "{prefix}:options": {exc}')
     for match in _VARIANTS_META_RE.finditer(raw_head):
         raw_json = match.group(1)[1:-1].replace("&quot;", '"')
         try:
             parsed = json.loads(raw_json)
             if not isinstance(parsed, list):
-                problems.append('meta "neos75:variants" must be a JSON array')
+                problems.append(f'meta "{prefix}:variants" must be a JSON array')
         except ValueError as exc:
-            problems.append(f'invalid JSON in meta "neos75:variants": {exc}')
+            problems.append(f'invalid JSON in meta "{prefix}:variants": {exc}')
     for match in _CREDITS_META_RE.finditer(raw_head):
-        tag_name = f"neos75:{match.group(1).lower()}"
+        tag_name = f"{prefix}:{match.group(1).lower()}"
         raw_val = match.group(2)[1:-1].replace("&quot;", '"').replace("&#39;", "'").strip()
         if not raw_val:
             continue
@@ -269,14 +270,14 @@ def check(entry: str, out: Path | None = None, label: str = "Page 7", dirs=(),  
                 page.wait_for_function("document.fonts && document.fonts.status === 'loaded'", timeout=5)
             except Exception:  # noqa: BLE001
                 warnings.append("web fonts still loading after 5 s")
-            has_update = bool(page.evaluate("() => typeof window.neos75Update === 'function'"))
+            has_update = bool(page.evaluate("() => (typeof window.screenUpdate === 'function' || typeof window.neos75Update === 'function')"))
             if not has_update:
-                warnings.append("no window.neos75Update: the page gets no live data (include ../widgets/data.js)")
+                warnings.append("no window.screenUpdate: the page gets no live data (include ../widgets/data.js)")
             t0 = time.monotonic()
             try:
                 render.update_widget(page, sample)
             except Exception as exc:  # noqa: BLE001
-                problems.append(f"neos75Update threw: {exc}")
+                problems.append(f"screen update threw: {exc}")
             update_ms = round((time.monotonic() - t0) * 1000, 1)
             if SETTLE_S > 0:
                 render.wait_for_paint(page, SETTLE_S)
@@ -306,7 +307,7 @@ def check(entry: str, out: Path | None = None, label: str = "Page 7", dirs=(),  
                     if w > 480 or h > 360:
                         warnings.append(f"idle content is {w}x{h}: anything outside 480x360 is cut off")
                 except Exception as exc:  # noqa: BLE001
-                    problems.append(f"idle neos75Update threw: {exc}")
+                    problems.append(f"idle screen update threw: {exc}")
             with lock:
                 sheets = remote_sheets.copy()
             for sheet_id, url in sheets.items():
@@ -330,7 +331,7 @@ def check(entry: str, out: Path | None = None, label: str = "Page 7", dirs=(),  
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(png)
     if meta["title"] == widget.stem:
-        warnings.append('no <meta name="neos75:title">: the app shows the file name')
+        warnings.append('no <meta name="screen:title">: the app shows the file name')
     return {"ok": not problems_copy, "entry": entry, "path": str(widget.path), "url": widget.url,
             "problems": problems_copy, "warnings": warnings, "console": console_copy, "has_update": has_update,
             "update_ms": update_ms, "content_size": size, "body": body_info, "meta": meta,

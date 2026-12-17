@@ -31,6 +31,7 @@ from ..live.platform_mac import helper_path
 from ..live.providers import ExternalMedia
 from ..live.runner import WidgetRunner
 from .companions import Companions
+from .registry import Registry
 from .standby import Standby
 from . import API_VERSION, catalog
 from .paths import Settings, cache_dir, data_dir, pages_file, remaining_reboot_silence, state_dir
@@ -318,6 +319,9 @@ class Engine:
             self.feeds, cache_root=cache_dir(), log=self.log, cycle_scoped=True
         )
         self._register_builtin_providers()
+        self.registry = Registry(self)
+        self.feed_policy.registry = self.registry
+        self._visible_widget = None
         self.capabilities.configure_all(self.settings.capabilities)
         self._sync_cycle_topics()
         if self.previewer is not None and hasattr(self.previewer, "set_sensitive_topics"):
@@ -374,43 +378,8 @@ class Engine:
         self._refresh_keymap_feed()
 
     def _register_builtin_providers(self) -> None:
-        from ..live import (
-            audio_endpoint,
-            calendar_provider,
-            lyrics_provider,
-            media_history_provider,
-            pip_provider,
-            radio_provider,
-            typing_provider,
-            weather_provider,
-        )
-
-        root = self.capabilities.cache_root
-        providers: tuple[capabilities_mod.FeedProvider, ...] = (
-            weather_provider.WeatherProvider(self.feeds, cache_root=root, log=self.log),
-            calendar_provider.CalendarProvider(self.feeds, cache_root=root, log=self.log),
-            audio_endpoint.AudioEndpointProvider(self.feeds, cache_root=root, log=self.log),
-            lyrics_provider.LyricsProvider(self.feeds, cache_root=root, log=self.log),
-            media_history_provider.MediaHistoryProvider(self.feeds, cache_root=root, log=self.log),
-            typing_provider.TypingProvider(self.feeds, cache_root=root, log=self.log),
-            radio_provider.RadioProvider(
-                self.feeds, cache_root=self.state_dir, log=self.log,
-                on_change=lambda payload: self.bus.publish("radio", payload),
-            ),
-            pip_provider.PipProvider(
-                self.feeds, cache_root=root, log=self.log,
-                on_change=lambda payload: self.bus.publish("pip", payload),
-            ),
-            state_provider.StateStoreProvider(self.feeds, cache_root=self.state_dir, log=self.log, cycle_scoped=True),
-            timer_provider.TimerProvider(
-                self.feeds, cache_root=self.state_dir, log=self.log, on_status_link=self._on_timer_status_link, cycle_scoped=True
-            ),
-        )
-        for provider in providers:
-            try:
-                self.capabilities.register(provider)
-            except Exception as exc:  # noqa: BLE001 - one broken provider must not break the service
-                self.log(f"capability {provider.name} init failed: {exc!r}")
+        from ..live.contracts import register_providers
+        register_providers(self)
 
     def radio_provider(self):  # noqa: ANN201
         return self.capabilities.get("radio")
@@ -560,12 +529,8 @@ class Engine:
         topics: set[str] = set()
         for widget in widgets:
             info = catalog.describe(widget.stem, widget.path, self.settings.dirs)
-            opts = dict(parse_qsl(widget.query, keep_blank_values=True))
-            raw_feeds = " ".join(info.get("feeds") or ())
-            if raw_feeds:
-                for _alias, source_key in feeds_mod.parse_feed_specs(raw_feeds, opts).items():
-                    if source_key and self.feed_policy.is_authorized(widget, source_key):
-                        topics.add(source_key)
+            plan = self.registry.resolve(widget)
+            topics.update(topic for topic, allowed in plan.feeds.values() if topic and allowed)
             control = self._resolve_control_target(widget, info.get("control"))
             if control and self.feed_policy.is_authorized(widget, control):
                 topics.add(control)
@@ -610,8 +575,24 @@ class Engine:
     def selection(self) -> list[dict]:
         return catalog.selection(self.pages(), self.settings.dirs)
 
+    def routes_changed(self):
+        if self._runner is not None:
+            self._runner.invalidate_feeds()
+        elif self._visible_widget:
+            self._on_foreground_change(self._visible_widget, True)
+        self._sync_cycle_topics()
+        self.bus.publish("plugins")
+
     def widgets(self) -> list[dict]:
-        return catalog.widgets(self.settings.dirs)
+        entries = catalog.widgets(self.settings.dirs)
+        for entry in entries:
+            widget = library.Widget(Path(entry["path"]))
+            deps = self.registry.resolve(widget).dependencies
+            if deps:
+                entry["dependencies"] = deps
+            if owner := self.registry.owner(widget.path):
+                entry["plugin"] = owner
+        return entries
 
     def _stamp(self) -> tuple[int, int] | None:
         try:
@@ -1279,20 +1260,20 @@ class Engine:
 
     def _on_foreground_change(self, widget: library.Widget | None, active: bool) -> None:
         current = widget if active else None
+        self._visible_widget = current
+        plan = self.registry.resolve(current) if current else None
         info = catalog.describe(current.stem, current.path, self.settings.dirs) if current else {}
         companion = info.get("companion")
         opts = dict(parse_qsl(current.query, keep_blank_values=True)) if current and companion else {}
         self.companions.foreground(companion, {
             opt["key"]: opts.get(opt["key"], catalog._option_default(opt))
             for opt in info.get("options", ()) if companion and opt.get("key")
-        }, current.stem if current and companion else None)
+        }, current.stem if current and companion else None, readers=plan.readers if plan else ())
         builtin = current and feeds_mod.is_builtin_page(current.path)
-        pip = self.pip_provider()
-        if pip:
-            pip.set_foreground(bool(builtin and current.stem == "neos_pip"))
-        radio = self.radio_provider()
-        if radio:
-            radio.set_foreground(bool(builtin and current.stem == "neos_radio"))
+        for topic in ("pip", "radio"):
+            provider = self.capabilities.get(topic)
+            if provider:
+                provider.set_foreground(bool(builtin and info.get("native_control") == topic))
         if widget is None or not active:
             self.action_router.set_foreground([], control=None, active=False)
             return

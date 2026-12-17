@@ -27,10 +27,15 @@ class Link:
     name: str
     digest: str
     managed: bool = False
+    exports: tuple[str, ...] = ()
     seen: float | None = None
     events: deque = field(default_factory=deque)
     sequence: int = 0
     epoch: str = field(default_factory=lambda: secrets.token_hex(8))
+
+
+def export_topic(key, capability):
+    return f"companion:{key}:{capability}"
 
 
 class Companions:
@@ -46,6 +51,7 @@ class Companions:
         self.links: dict[str, Link] = {}
         self.pending: dict[str, tuple[str, str, float]] = {}
         self.visible: str | None = None
+        self.readers: set[str] = set()
         self.options: dict[str, str] = {}
         saved = read_json_file(path)
         if isinstance(saved, dict):
@@ -59,7 +65,7 @@ class Companions:
             raise ValueError("无法保存页面配对，请检查应用数据目录")
         self.links = links
 
-    def attach(self, key: str, name: str) -> str:
+    def attach(self, key: str, name: str, exports=()) -> str:
         """Issue a process-lifetime credential. Never persist or expose it to the renderer."""
         with self.lock:
             if key not in self.links and len(self.links.keys() | self.pending.keys()) >= MAX_LINKS:
@@ -68,14 +74,19 @@ class Companions:
             if key in self.links and not self.links[key].managed:
                 self.revoke(key)
             token = secrets.token_urlsafe(32)
-            self.links[key] = Link(name, _digest(token), managed=True)
+            self.links[key] = Link(name, _digest(token), managed=True, exports=tuple(exports))
             return token
 
     def detach(self, key: str) -> None:
         with self.lock:
             if key in self.links and self.links[key].managed:
-                del self.links[key]
-                self.hub.clear_provider("companion:" + key)
+                link = self.links.pop(key)
+                self._clear(key, link)
+
+    def _clear(self, key, link, state="empty"):
+        self.hub.clear_provider("companion:" + key, state=state)
+        for capability in link.exports:
+            self.hub.clear_provider(export_topic(key, capability), state=state)
 
     def online(self, key: str) -> bool:
         with self.lock:
@@ -130,7 +141,7 @@ class Companions:
                 if link.seen is not None and now - link.seen >= LEASE_SECONDS:
                     link.seen = None
                     link.events.clear()
-                    self.hub.clear_provider("companion:" + key, state="stale")
+                    self._clear(key, link, state="stale")
                     self.on_change()
 
     def status(self) -> dict:
@@ -140,9 +151,10 @@ class Companions:
                                "visible": k == self.visible}
                               for k, v in self.links.items() if not v.managed]}
 
-    def foreground(self, key: str | None, options: dict[str, str], page: str | None = None) -> None:
+    def foreground(self, key: str | None, options: dict[str, str], page: str | None = None, *, readers=()) -> None:
         with self.lock:
             self.visible = key
+            self.readers = set(readers)
             self.page = page
             self.options = options
 
@@ -169,16 +181,24 @@ class Companions:
             if not key:
                 raise PermissionError("配对已失效，请重新配对")
             link = self.links[key]
-            if set(body) - {"ack", "epoch", "data"}:
+            if set(body) - {"ack", "epoch", "data", "outputs"}:
                 raise ValueError("不支持的同步字段")
             ack = body.get("ack", 0)
             if type(ack) is not int or ack < 0:
                 raise ValueError("ack 必须是非负整数")
             topic = "companion:" + key
             self.hub.check_rate(topic)
+            outputs = body.get("outputs", {})
+            if not isinstance(outputs, dict) or not outputs.keys() <= set(link.exports):
+                raise ValueError("服务未声明此输出能力")
+            values = {name: feeds.validate_custom_payload({"data": value})["value"] for name, value in outputs.items()}
             if "data" in body:
                 parsed = feeds.validate_custom_payload({"data": body["data"]})
                 self.hub.publish_provider(topic, parsed["value"])
+                if len(link.exports) == 1:
+                    values.setdefault(link.exports[0], parsed["value"])
+            for name, value in values.items():
+                self.hub.publish_provider(export_topic(key, name), value)
             if body.get("epoch") == link.epoch and ack <= link.sequence:
                 while link.events and link.events[0]["seq"] <= ack:
                     link.events.popleft()
@@ -186,6 +206,6 @@ class Companions:
                 self.on_change()
             link.seen = self.now()
             visible = self.visible == key
-            return {"v": 1, "epoch": link.epoch, "visible": visible,
+            return {"v": 1, "epoch": link.epoch, "visible": visible or key in self.readers,
                     "page": self.page if visible else None,
                     "options": self.options if visible else {}, "actions": list(link.events)}

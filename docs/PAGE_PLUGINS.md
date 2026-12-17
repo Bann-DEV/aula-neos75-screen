@@ -4,25 +4,65 @@
 
 ## 在桌面端试用
 
-1. 在左侧选择「插件」，点磁盘空间旁的「安装示例」。安装其他插件时选「安装插件」，然后选择含 `neos75.json` 的文件夹。
+1. 在左侧选择「插件」，点磁盘空间旁的「安装示例」。安装其他插件时选「安装插件」，然后选择含 `plugin.json` 的文件夹。
 2. 核对来源与后台程序，选「安装并启动」。应用使用自带的 Python，启动后显示「运行中」。选择「仅安装」可以稍后再授权。取消会保留安装前的状态。
 3. 点「磁盘占用」或「可用空间」的缩略图打开页面详情，将它们加入旋钮循环。切到对应页面后查看主目录所在磁盘的统计，点「切换单位」或使用绑定的旋钮动作在 GiB 和 GB 之间切换。两张页面共用一个服务。插件页和页面库的缩略图使用标明「示例」的演示数据。
 4. 在页面旁或「插件」页中点「停止」。下次打开应用时，只有之前启用的插件会恢复运行。「撤销授权」会停止服务并保留页面。移除插件前先把相关页面移出旋钮循环，移除只删除安装副本并撤销授权，原目录会保留。
 
-## 用 Agent 创建插件
+## 选择插件形态
 
-从空目录的上一级运行以下命令。使用安装版时，以「复制 AI 提示词」中的 CLI 路径为准。`new` 和 `check` 可离线运行，其他命令连接本机服务。
+插件是安装单位，页面通过有版本的能力标识订阅数据。普通 HTML 可以继续独立导入。安装时请选包含 `plugin.json` 的目录。旧版 `neos75.json`、`neos75:*`、`window.neos75Update` 和 `neos75ctl` 仍可使用，同一目录只保留一份清单。
+
+| 目标 | 模板 | 声明 |
+|---|---|---|
+| 复用已有数据 | `page` | 只有 `pages`，不启动进程 |
+| 给其他页面提供数据 | `provider` | 只有 `services`，公开 `provides` |
+| 一次安装即可试用 | `bundle`（默认） | 两者都有。同包自动连接，其他页面也能选择它 |
+
+先请 Agent 查询已有能力，再决定是否创建服务。下面的命令会创建两个可以独立安装的插件，使用安装版时以「复制 AI 提示词」中给出的命令路径为准。
 
 ```sh
-neos75ctl plugin new ./myclock --json
-neos75ctl plugin check ./myclock --json
-neos75ctl plugin install ./myclock --json
-neos75ctl plugin list --json
+screenctl capability list --json
+screenctl capability describe media.lyrics@1 --json
+screenctl capability providers media.artwork --json
+screenctl plugin new ./clocksource --template provider --json
+screenctl plugin new ./dial --template page --json
+screenctl plugin check ./clocksource --json
+screenctl plugin check ./dial --json
 ```
 
-`new` 用目录名作为插件 ID，生成时间页面、Python 入口和清单。它不会覆盖已有目录。修改文件后用 `check` 检查清单、页面与服务绑定、入口语法和文件摘要。检查过程不执行插件。安装需要用户同意，CLI 安装只复制文件。后台执行需用户在桌面应用点击「授权并启动」。
+在「插件」安装两个目录，授权启动时钟服务。在「数据源」为表盘选中时钟服务并确认读取，最后把表盘添加到旋钮。也可以在用户要求安装时用 `screenctl plugin install ./dial --json` 复制文件，运行授权由用户在桌面端确认。
 
-`list` 的 `host` 包含 `authorized`、`enabled`、`state`、`error`。启动后等待 `running`，不要把 `starting` 当成就绪。若为 `error`，查看 `diagnostic` 中的入口、异常类型、文件和行号（若可用）。避免将账号信息或令牌写进调试输出。已获授权的插件可使用 `plugin start|stop|restart <id> --json` 管理。`plugin revoke <id> --json` 撤销授权，`plugin remove <id> --json` 卸载。每次修改已安装的文件后再次启动，都需要对新内容重新授权。
+```sh
+screenctl plugin list --json
+screenctl plugin dependencies dial --json
+screenctl plugin logs clocksource --json
+```
+
+`new` 和 `check` 支持离线使用，不执行插件入口。其余命令连接本机服务。`logs` 显示本次运行最近的 50 条生命周期事件，不保存脚本输出。启动后等待 `host.state` 变为 `running`。出错时查看 `host.diagnostic` 中的入口、异常类型、文件和行号。已获授权的插件可用 `plugin start|stop|restart <id> --json` 管理。`plugin revoke <id> --json` 撤销运行授权，`plugin remove <id> --json` 卸载。更改安装副本后再次运行需要重新授权。
+
+## 声明依赖和读取数据
+
+```json
+{
+  "schema": 1,
+  "id": "desk",
+  "name": "桌面仪表",
+  "version": "1.0.0",
+  "pages": [{
+    "file": "desk_main.html",
+    "requires": ["system.stats@1"],
+    "optional": ["storage.disk@1", "audio.spectrum@1"]
+  }]
+}
+```
+
+- `requires` 缺失时桌面端提示安装、选择或启用。页面仍可打开以便用户排查。可选能力 `optional` 缺失时页面自行降级。
+- 每种依赖列表最多 16 项。标识使用点分小写名称及正整数主版本，精确匹配。一张页面不能同时请求同名的不同版本。服务可用 `fields` 为每项输出列出字段名，供开发工具发现。字段名用作说明，宿主不校验业务字段类型。
+- 入口使用 `window.screenUpdate(frame)`。读取 `frame.feeds?.["system.stats"]?.value` 和 `frame.feeds?.["storage.disk"]?.value`。键名省略版本。数据按增量发送，缺省时保留上一帧，收到 `feeds_reset` 或空值时清理旧值。图片、频谱等高频数据保留帧通道，已有页面的顶层字段和 `data-feeds` 继续工作。
+- 自定义服务只可发布清单声明的能力。声明一个输出时 `ctx.publish(value)` 即可。多个输出用 `ctx.publish(value, capability="home.climate@1")` 分别发布。同包优先使用自己的服务。跨插件订阅需要为每张页面选择来源，不会因安装同名服务而自动换源。
+- 外部订阅只传递前台需求，服务可检查 `ctx.visible`。只有同包显式绑定的 `service` 能接收页面标识、选项和旋钮操作。不要依赖其他插件的路径、进程或令牌。
+- 「内置插件」列出各项能力的使用页面和开关。「数据源」可为内置页面选择歌词和封面的优先来源，内置日历可以合并另一来源的日程。原生天气按城市选项分实例。第三方天气输出为共享快照。投屏画面和设备控制保留在宿主内。停用、撤销和卸载不会自动授权其他第三方服务。
 
 ## 托管服务的入口
 
@@ -41,7 +81,7 @@ def apply(ctx):
 
 | 接口 | 行为 |
 |---|---|
-| `ctx.every(seconds, callback)` | 进入关联页面、切换页面或选项变化时立即执行，之后按间隔执行，后台暂停。支持 0.25 至 86400 秒 |
+| `ctx.every(seconds, callback)` | 出现前台需求、同包绑定页面或其选项变化时立即执行，之后按间隔执行，后台暂停。支持 0.25 至 86400 秒 |
 | `ctx.publish(value)` | 发布可序列化的完整 JSON 快照。一个同步周期只保留最新值，请为协议字段预留空间，整条消息最多 16 KiB |
 | `ctx.on_action("units", handler)` | 接收页面声明的旋钮或桌面操作，参数包含 `seq`、`page` 和 `action` |
 | `ctx.page`、`ctx.visible`、`ctx.options` | 当前页面标识、是否在前台、已声明的选项。初始化时为空，进入前台后填充 |
@@ -51,7 +91,7 @@ def apply(ctx):
 
 ## 声明一个包
 
-在普通文件夹中放入 `neos75.json` 和声明的文件。以下是随软件提供的完整示例清单。
+在普通文件夹中放入 `plugin.json` 和声明的文件。以下是随软件提供的完整示例清单。
 
 ```json
 {
@@ -60,19 +100,22 @@ def apply(ctx):
   "name": "磁盘空间",
   "version": "1.0.0",
   "pages": [
-    { "file": "storage_meter.html", "service": "disk" },
-    { "file": "storage_free.html", "service": "disk" }
+    { "file": "storage_meter.html", "service": "disk", "requires": ["storage.disk@1"] },
+    { "file": "storage_free.html", "service": "disk", "requires": ["storage.disk@1"] }
   ],
-  "services": [{ "id": "disk", "name": "磁盘统计", "runtime": "python", "entry": "disk.py" }],
+  "services": [
+    { "id": "disk", "name": "磁盘统计", "runtime": "python", "entry": "disk.py",
+      "provides": ["storage.disk@1"], "fields": {"storage.disk@1": ["total", "used", "free", "unit"]} }
+  ],
   "files": ["storage.css", "storage.js"]
 }
 ```
 
-- `pages` 声明 1 至 32 张页面。已有页面库按文件名识别页面，因此使用 `插件id_页面名.html`，重名会拒绝安装。插件与服务 ID 使用小写字母开头的英文字母、数字、短横线、下划线，最长 48 字符。
-- `services` 可省略。一个插件能组合多项服务，一张页面最多绑定一项，多张页面可共享一项。每个服务必须被引用。`runtime: "python"` 和 `entry` 指定托管入口，每包最多 8 个。未声明 `runtime` 的服务沿用外部配对协议，宿主不会尝试运行它。
+- `pages` 声明 0 至 32 张页面。至少提供一个服务或一张页面。已有页面库按文件名识别页面，因此使用 `插件id_页面名.html`，重名会拒绝安装。插件与服务 ID 使用小写字母开头的英文字母、数字、短横线、下划线，最长 48 字符。
+- `services` 可省略。页面可以读取多个能力，最多绑定一项同包交互服务。未绑定页面的服务需声明公开能力。`runtime: "python"` 和 `entry` 指定托管入口，每包最多 8 个。未声明 `runtime` 的服务沿用外部配对协议，宿主不会尝试运行它。
 - `files` 可包含脚本、样式、图片和说明等附属文件。每个文件只列一次。第一版限同级普通文件，支持英文、数字、点、短横线、下划线，拒绝链接、路径和重名。清单上限 64 KiB，全包至多 128 个文件、32 MiB。
 - 安装前检查清单，确认时重新计算全部文件摘要，再从暂存目录整体换入。版本号用于展示，升级需先移除旧版。安装后只读取安装副本。可编辑源码目录中的原件并重新安装。
-- 插件目录中的 HTML 使用相对路径加载同包文件。沿用 `neos75:title`、`neos75:options` 和 `neos75:actions`。关联服务的页面在 body 声明 `data-feeds="companion"`，需要接收操作时加 `data-control="companion"`。在 `window.neos75Update(frame)` 中处理 `frame.feeds.companion.value`。更新是增量的，省略该字段时保留旧值，收到空值或 `feeds_reset` 时重置。独立 HTML 也可以这样声明，配对只绑定该文件的规范路径。
+- 插件目录中的 HTML 使用相对路径加载同包文件。使用 `screen:title`、`screen:options` 和 `screen:actions`。关联服务的页面在 body 声明 `data-feeds="companion"`，需要接收操作时加 `data-control="companion"`。在 `window.screenUpdate(frame)` 中处理 `frame.feeds.companion.value`。更新是增量的，省略该字段时保留旧值，收到空值或 `feeds_reset` 时重置。独立 HTML 也可以这样声明，配对只绑定该文件的规范路径。
 
 ## 可选的外部程序接入
 
@@ -96,6 +139,6 @@ def apply(ctx):
 | 数据根目录 | `~/Library/Application Support/neos75screen` | `%APPDATA%\neos75screen` |
 | 可重建预览 | `~/Library/Caches/neos75screen/previews` | `%LOCALAPPDATA%\neos75screen\previews` |
 
-安装版沿用根目录中的 `settings.json`、`pages.json`、`knobs.json`、`service.json` 和 `design/custom/`。插件副本在 `plugins/<id>/`。授权记录（`plugin-grants.json`）、外部配对摘要、电台收藏、持久页面状态和计时器在 `state/`。首次启动将预览目录里旧的页面状态、计时器、电台数据复制到新位置，跳过已有目标，保留旧文件供回滚。完成后写入标记，避免已清除的数据再次出现。数据目录包含本机授权、备份和私人电台链接，分享时只打包自己的插件源码。
+安装版沿用根目录中的 `settings.json`、`pages.json`、`knobs.json`、`service.json` 和 `design/custom/`。插件副本在 `plugins/<id>/`。数据源选择（`plugin-sources.json`）、授权记录（`plugin-grants.json`）、外部配对摘要、电台收藏、持久页面状态和计时器在 `state/`。首次启动将预览目录里旧的页面状态、计时器、电台数据复制到新位置，跳过已有目标，保留旧文件供回滚。完成后写入标记，避免已清除的数据再次出现。数据目录包含本机授权、备份和私人电台链接，分享时只打包自己的插件源码。
 
 开发时可用 `NEOS75_HOME` 隔离数据和预览，`NEOS75_CUSTOM` 指定单文件页面目录。安装包的内置示例位于资源目录 `examples/storage`。

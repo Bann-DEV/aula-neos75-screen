@@ -238,7 +238,10 @@ A `: ping` comment every 15 s keeps idle connections open.
 
 | 请求 | 用法 |
 |---|---|
-| `GET /api/plugins` | 返回 `plugins` 清单列表及各项的 `host` 运行状态 |
+| `GET /api/plugins` | 返回 `plugins` 清单、运行状态、页面依赖和 `contracts` 能力目录 |
+| `GET /api/plugins/<id>/dependencies` | 查询每页的依赖、缺失项、来源和反向使用关系 |
+| `GET /api/plugins/<id>/logs` | 本次会话的生命周期事件和脱敏异常位置 |
+| `PUT /api/plugins/sources` | 经用户确认后发送 `{"consumer":"dial_main","capability":"clock.local@1","source":"clocksource/clock"}`，来源空串恢复默认。内置页面共用 `consumer=builtin` |
 | `POST /api/plugins/<id>/review` | 复查安装内容和摘要，不执行代码 |
 | `POST /api/plugins/<id>/start`、`restart`、`stop`、`revoke` | 启动已授权版本、重启、停止或撤销授权。桌面端独立确认执行授权，普通 API 令牌不能授予新权限 |
 | `POST /api/plugins/inspect` | 发送 `{"folder":"绝对路径"}`，检查文件，返回清单和 `digest` |

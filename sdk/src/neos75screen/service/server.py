@@ -140,6 +140,7 @@ class Service:
             return {
                 "v": feeds_mod.FEED_VERSION,
                 "capabilities": e.list_capabilities(),
+                "contracts": e.registry.describe()[0],
                 "external_families": list(feeds_mod.EXTERNAL_PREFIXES),
             }
         if path.startswith("/api/capabilities/"):
@@ -309,6 +310,21 @@ class Service:
                 if method == "GET" and path == "/api/plugins":
                     return self.plugins.list()
                 parts = path.split("/")
+                if path == "/api/plugins/sources" and method == "PUT":
+                    with plugins.LOCK:
+                        e.registry.choose(_field(body, "capability", str), _field(body, "source", str),
+                                          _field(body, "consumer", str))
+                        e.routes_changed()
+                    return {"ok": True}
+                if len(parts) == 5 and method == "GET":
+                    uid = plugins.identifier(parts[3])
+                    pkg = next((item for item in self.plugins.list()["plugins"] if item["id"] == uid), None)
+                    if not pkg:
+                        raise ApiError(404, "插件未安装")
+                    if parts[4] == "dependencies":
+                        return {key: pkg[key] for key in ("id", "dependencies", "consumers")}
+                    if parts[4] == "logs":
+                        return {"events": list(self.plugins.history.get(uid, [])), "host": pkg["host"]}
                 if len(parts) == 5 and method == "POST":
                     uid, action = parts[3:]
                     if action == "review":
@@ -318,14 +334,16 @@ class Service:
                     expected = _field(body, "digest", str) if path.endswith("/install") else None
                     spec = plugins.inspect(Path(_field(body, "folder", str)), e.settings.dirs, expected=expected)
                     if expected:
+                        with plugins.LOCK:
+                            self.plugins.refresh_routes()
                         e.bus.publish("plugin-library")
                     return spec
                 if method == "DELETE" and len(parts) == 4:
-                    result = plugins.remove(parts[3], e, before_remove=lambda uid: self.plugins.control(uid, "revoke"))
+                    result = self.plugins.remove(parts[3])
                     e.bus.publish("plugin-library")
                     return result
             except OSError as exc:
-                raise ApiError(400, "请检查插件目录、neos75.json 和文件权限") from exc
+                raise ApiError(400, "请检查插件目录、插件清单和文件权限") from exc
             raise ApiError(404, "未知的插件操作")
         if path == "/api/companions" and method == "GET":
             return e.companions.status()

@@ -125,9 +125,13 @@ def test_plugin_install_shared_service_and_removal(tmp_path, monkeypatch):
     monkeypatch.setattr(library, "CUSTOM_DIR", tmp_path / "custom")
     folder = tmp_path / "source"
     shutil.copytree(Path(__file__).resolve().parents[2] / "examples" / "storage", folder)
-    manifest = folder / "neos75.json"
+    manifest = (folder / "plugin.json").rename(folder / "neos75.json")
     spec = json.loads(manifest.read_text(encoding="utf-8"))
+    for page in spec["pages"]:
+        page.pop("requires")
     spec["services"][0].pop("runtime")
+    spec["services"][0].pop("provides")
+    spec["services"][0].pop("fields")
     manifest.write_text(json.dumps(spec), encoding="utf-8")
 
     def post(port, route, token, body):

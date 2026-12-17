@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "id": "storage",
+  "name": "磁盘空间",
+  "version": "1.0.0",
+  "pages": [
+    { "file": "storage_meter.html", "service": "disk", "requires": ["storage.disk@1"] },
+    { "file": "storage_free.html", "service": "disk", "requires": ["storage.disk@1"] }
+  ],
+  "services": [
+    { "id": "disk", "name": "磁盘统计", "runtime": "python", "entry": "disk.py",
+      "provides": ["storage.disk@1"], "fields": {"storage.disk@1": ["total", "used", "free", "unit"]} }
+  ],
+  "files": ["storage.css", "storage.js"]
+}

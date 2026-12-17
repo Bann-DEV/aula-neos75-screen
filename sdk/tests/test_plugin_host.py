@@ -146,3 +146,168 @@ def test_cli_scaffold_and_cleanup(app, tmp_path, capsys, monkeypatch):
     wait_for(lambda: svc.plugins.status("myclock")["state"] == "running")
     assert cli.main(["plugin", "remove", "myclock", "--json"]) == 0
     assert flag.exists() and not svc.plugins.runs and not svc.plugins.grants
+
+
+def test_standalone_providers_are_scoped_and_composable(app, tmp_path, capsys, monkeypatch):
+    from neos75screen.live.runner import WidgetRunner
+
+    svc, api = app()
+    monkeypatch.setattr(cli, "_client", lambda: api)
+
+    def command(*args):
+        assert cli.main([*args, "--json"]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    for uid in ("dial", "first", "second"):
+        folder = tmp_path / uid
+        template = "page" if uid == "dial" else "provider"
+        spec = command("plugin", "new", str(folder), "--template", template)
+        assert (folder / "plugin.json").is_file()
+        if uid == "dial":
+            spec["pages"][0]["requires"].append("lab.counter@1")
+            spec["pages"][0]["optional"] = ["lab.other@2", "audio.spectrum@1"]
+        else:
+            assert spec["pages"] == []
+            if uid == "second":
+                spec["services"][0]["provides"].append("lab.counter@1")
+            (folder / "clock.py").write_text(
+                "def apply(ctx):\n"
+                "    def tick():\n"
+                "        assert ctx.page is None and not ctx.options\n"
+                f"        ctx.publish({{'name': '{uid}'}}, capability='clock.local@1')\n"
+                + ("        ctx.publish(42, capability='lab.counter@1')\n" if uid == "second" else "")
+                + "    ctx.every(1, tick)\n")
+        for key in ("digest", "folder"):
+            spec.pop(key)
+        (folder / "plugin.json").write_text(json.dumps(spec))
+        installed = install(api, folder)
+        if uid == "dial":
+            assert command("plugin", "dependencies", uid)["dependencies"][0]["state"] == "missing"
+        else:
+            api.post(f"/api/plugins/{uid}/authorize", receipt(svc, installed))
+            wait_for(lambda: svc.plugins.status(uid)["state"] == "running")
+            assert command("plugin", "logs", uid)["events"][-1]["event"] == "running"
+
+    assert len(command("capability", "providers", "clock.local")["providers"]) == 2
+    assert "title" in command("capability", "describe", "media.now-playing@1")["providers"][0]["fields"]
+    widget, = library.resolve(["dial_main?private=secret"])
+    engine = svc.engine
+    runner = WidgetRunner([widget], out_dir=tmp_path, feeds=engine.feeds, feed_policy=engine.feed_policy)
+    engine._on_foreground_change(widget, True)
+    assert not engine.companions.readers
+    assert command("plugin", "dependencies", "dial")["dependencies"][0]["state"] == "unbound"
+
+    def choose(cap, source):
+        api.put("/api/plugins/sources", {"consumer": "dial_main", "capability": cap, "source": source})
+        runner._resolve_widget_feeds(widget, "")
+
+    with pytest.raises(ApiFailure):
+        choose("lab.other@2", "first/clock")
+    choose("clock.local@1", "first/clock")
+    choose("lab.counter@1", "second/clock")
+    assert len(engine.companions.readers) == 2 and widget in runner._audio
+    assert command("plugin", "dependencies", "first")["consumers"] == ["dial_main"]
+
+    def snapshot():
+        return runner._build_feed_delta(object(), widget)[0]
+
+    wait_for(lambda: snapshot()["clock.local"]["value"] and snapshot()["lab.counter"]["value"] == 42)
+    assert snapshot()["clock.local"]["value"] == {"name": "first"}
+    assert snapshot()["lab.other"]["state"] == "empty"
+    choose("clock.local@1", "second/clock")
+    assert snapshot()["clock.local"]["value"] == {"name": "second"}
+    assert len(engine.companions.readers) == 1
+    svc.shutdown()
+    svc, api = app()
+    wait_for(lambda: svc.plugins.status("second")["state"] == "running")
+    assert command("plugin", "dependencies", "dial")["dependencies"][0]["source"] == "second/clock"
+    api.post("/api/plugins/second/stop")
+    assert command("plugin", "dependencies", "dial")["dependencies"][0]["state"] == "offline"
+    api.delete("/api/plugins/second")
+    assert not svc.engine.registry.choices
+    assert command("plugin", "dependencies", "dial")["dependencies"][0]["state"] == "unbound"
+
+
+def test_builtin_contracts_and_overrides(app, tmp_path):
+    from neos75screen.live import contracts
+    from neos75screen.live.runner import WidgetRunner
+
+    svc, api = app()
+    engine = svc.engine
+    data = api.get("/api/plugins")
+    contracts_by_id = {c["id"]: c for c in data["contracts"]}
+    assert {c["topic"] for c in data["contracts"]} >= set(engine.capabilities.names())
+    for path in library.widgets().values():
+        if feeds.is_builtin_page(path):
+            declared = contracts.declarations(path)
+            keys = set(declared["requires"] + declared["optional"])
+            assert keys <= contracts_by_id.keys()
+            for name in feeds.parse_feed_specs(library.page_attributes(path).get("data-feeds")):
+                assert contracts.TOPICS[name].id in keys
+    assert len(contracts_by_id["media.now-playing@1"]["consumers"]) >= 5
+    folder = tmp_path / "song"
+    plugins.scaffold(folder, "provider")
+    path = folder / "plugin.json"
+    raw = path.read_text()
+    path.write_text(raw.replace("clock.local@1", "screen.pip@1"))
+    with pytest.raises(ValueError, match="内置"):
+        plugins.bundle(folder)
+    path.write_text(raw.replace("clock.local@1", "media.lyrics@1"))
+    (folder / "clock.py").write_text("def apply(ctx): ctx.publish({'lines': [1]})")
+    spec = install(api, folder)
+    api.post("/api/plugins/song/authorize", receipt(svc, spec))
+    wait_for(lambda: svc.plugins.status("song")["state"] == "running")
+    page, = library.resolve(["neos_lyrics"])
+    runner = WidgetRunner([page], out_dir=tmp_path, feeds=engine.feeds, feed_policy=engine.feed_policy)
+    runner._resolve_widget_feeds(page, "lyrics")
+    assert runner._feed_subs[page]["lyrics"] == ("lyrics", True)
+    api.put("/api/plugins/sources", {"consumer": "builtin", "capability": "media.lyrics@1", "source": "song/clock"})
+    runner._resolve_widget_feeds(page, "lyrics")
+    assert runner._build_feed_delta(object(), page)[0]["lyrics"]["value"]["lines"] == [1]
+    api.post("/api/plugins/song/stop")
+    runner._resolve_widget_feeds(page, "lyrics")
+    assert runner._feed_subs[page]["lyrics"] == ("lyrics", True)
+    result = contracts.combine("calendar", {"state": "ready", "value": {"items": [{"start": 2, "title": "b"}]}},
+                               {"value": {"items": [{"start": 1, "title": "a"}]}})
+    assert [row["title"] for row in result["value"]["items"]] == ["a", "b"]
+
+
+def test_new_and_legacy_manifests_and_named_frame_privacy(tmp_path):
+    from neos75screen.live import contracts
+    from neos75screen.service.preview import sanitize_preview_data
+
+    folder = tmp_path / "dial"
+    plugins.scaffold(folder, "page")
+    current, legacy = folder / "plugin.json", folder / "neos75.json"
+    assert (folder / "dial_main.html").read_text().find("window.screenUpdate") > 0
+    legacy.write_bytes(current.read_bytes())
+    with pytest.raises(ValueError, match="只保留一个"):
+        plugins.bundle(folder)
+    current.unlink()
+    assert plugins.bundle(folder)[0]["id"] == "dial"
+    payload = {}
+    contracts.project_frame(payload, {"spec": [1, 2], "title": "private"},
+                            {"audio.spectrum": contracts.BUILTINS["audio.spectrum@1"]}, {}, None)
+    assert payload["feeds"]["audio.spectrum"]["value"]["spec"] == [1, 2]
+    assert "title" not in payload["feeds"]["audio.spectrum"]["value"]
+    assert not sanitize_preview_data({"feeds": {**payload["feeds"], "private.account": {"value": 12}}})
+
+
+def test_binding_does_not_leak_private_fallback_and_exports_are_scoped(app, tmp_path):
+    svc, api = app()
+    folder = tmp_path / "desk"
+    plugins.scaffold(folder)
+    path = folder / "plugin.json"
+    path.write_text(path.read_text().replace("clock.local@1", "media.lyrics@1"))
+    spec = install(api, folder)
+    widget, = library.resolve(["desk_main"])
+    assert next(w for w in svc.engine.widgets() if w["name"] == widget.stem)["plugin"] == "desk"
+    api.post("/api/plugins/desk/authorize", receipt(svc, spec))
+    wait_for(lambda: svc.plugins.status("desk")["state"] == "running")
+    assert "/media.lyrics" not in svc.engine.registry.resolve(widget).feeds
+    api.post("/api/plugins/desk/stop")
+    assert svc.engine.registry.resolve(widget).feeds["media.lyrics"] == ("lyrics", False)
+    token = svc.engine.companions.attach("test", "only-test", ("lab.one@1",))
+    with pytest.raises(ValueError, match="未声明"):
+        svc.engine.companions.sync(token, {"outputs": {"lab.two@1": 1}})
+    svc.engine.companions.detach("test")

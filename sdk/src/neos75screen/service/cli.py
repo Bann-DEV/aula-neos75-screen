@@ -1,4 +1,4 @@
-"""`neos75ctl`: control the screen service from a terminal or an agent. Every command takes `--json` for
+"""`screenctl`: control the screen service from a terminal or an agent. Every command takes `--json` for
 machine-readable output (one JSON document; `events` prints one JSON object per line).
 
 Pages are numbered as on the screen: the stock pages are 1-6, yours are Page 7..14. Commands that change
@@ -516,7 +516,7 @@ def cmd_plugin(args: argparse.Namespace) -> None:
         if op in ("new", "check", "install"):
             folder = Path(args.folder).expanduser().resolve()
             if op == "new":
-                plugins.scaffold(folder)
+                plugins.scaffold(folder, args.template)
             if op == "install":
                 api = _client()
                 body = {"folder": str(folder)}
@@ -530,7 +530,10 @@ def cmd_plugin(args: argparse.Namespace) -> None:
         else:
             uid = plugins.identifier(args.id)
             path = "/api/plugins/" + uid
-            result = _client().delete(path) if op == "remove" else _client().post(path + "/" + op)
+            if op in ("dependencies", "logs"):
+                result = _client().get(path + "/" + op)
+            else:
+                result = _client().delete(path) if op == "remove" else _client().post(path + "/" + op)
     except OSError as exc:
         raise ValueError(f"无法访问插件文件：{exc}") from exc
     _out(args, result, json.dumps(result, ensure_ascii=False, indent=2))
@@ -538,6 +541,15 @@ def cmd_plugin(args: argparse.Namespace) -> None:
 
 def cmd_capability_list(args: argparse.Namespace) -> None:
     data = _client().get("/api/capabilities")
+    if args.capability_cmd in ("describe", "providers"):
+        matches = [c for c in data["contracts"] if args.name in (c["id"], c["alias"])]
+        if len(matches) != 1:
+            raise CliError("能力不存在或版本不明确，请通过 capability list 查看完整标识", EXIT_USAGE)
+        contract = matches[0]
+        if args.capability_cmd == "providers":
+            contract = {k: contract[k] for k in ("id", "providers", "selected")}
+        _out(args, contract, json.dumps(contract, ensure_ascii=False, indent=2))
+        return
     lines = [
         f"  {cap['name']:14} {cap.get('title', ''):10} [{'开启' if cap.get('enabled') else '关闭'}]  state={cap.get('state')}"
         + (f"  active={','.join(cap['active_keys'])}" if cap.get("active_keys") else "")
@@ -1110,7 +1122,7 @@ def _parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--json", action="store_true", dest="sub_json", default=False,
                         help="machine-readable output")
-    parser = argparse.ArgumentParser(prog="neos75ctl", parents=[root_common],
+    parser = argparse.ArgumentParser(prog="screenctl", parents=[root_common],
                                      description="Control the Neos75 screen service (neos75d)")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -1192,7 +1204,12 @@ def _parser() -> argparse.ArgumentParser:
     pg = add_group("plugin", "plugin_cmd", "create, validate and manage page plugins")
     add_sub(pg, "list", cmd_plugin, "list installed plugins, grants and runtime health")
     for op in ("new", "check", "install"):
-        add_sub(pg, op, cmd_plugin, op + " a plugin directory (installation does not grant execution)").add_argument("folder")
+        plugin_parser = add_sub(pg, op, cmd_plugin, op + " a plugin directory (installation does not grant execution)")
+        plugin_parser.add_argument("folder")
+        if op == "new":
+            plugin_parser.add_argument("--template", choices=("page", "provider", "bundle"), default="bundle")
+    for op in ("dependencies", "logs"):
+        add_sub(pg, op, cmd_plugin, "inspect plugin " + op).add_argument("id")
     for op in ("start", "restart", "stop", "revoke", "remove"):
         add_sub(pg, op, cmd_plugin, op + " an installed plugin").add_argument("id")
 
@@ -1219,8 +1236,10 @@ def _parser() -> argparse.ArgumentParser:
     fd_clear.add_argument("channel", help="channel name: agent[:slug], custom:<slug> or status[:slug]")
     fd_clear.add_argument("--part", choices=["task", "quota"], help="clear only task or only quota windows (agent only)")
 
-    cap_sub = add_group("capability", "capability_cmd", "inspect, configure, refresh or clear built-in data capabilities")
+    cap_sub = add_group("capability", "capability_cmd", "discover screen contracts or configure built-in services")
     add_sub(cap_sub, "list", cmd_capability_list, "list registered capabilities and their status")
+    for op in ("describe", "providers"):
+        add_sub(cap_sub, op, cmd_capability_list, "inspect a versioned contract").add_argument("name")
     cap_set = add_sub(cap_sub, "set", cmd_capability_set, "update capability config: NAME key=value ...")
     cap_set.add_argument("name", help="capability name (e.g. weather, calendar, audio, lyrics, media_history, typing)")
     cap_set.add_argument("pairs", nargs="+", help="key=value settings (JSON values supported)")

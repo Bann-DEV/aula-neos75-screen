@@ -1,8 +1,8 @@
 const free = document.body.classList.contains("free");
 const byId = id => document.getElementById(id);
-window.neos75Update = frame => {
-  if (!frame.feeds_reset && !Object.hasOwn(frame.feeds || {}, "companion")) return;
-  const data = frame.feeds?.companion?.value;
+window.screenUpdate = frame => {
+  if (!frame.feeds_reset && !Object.hasOwn(frame.feeds || {}, "storage.disk")) return;
+  const data = frame.feeds?.["storage.disk"]?.value;
   const ratio = data ? (free ? data.free : data.used) / data.total : 0;
   byId("value").textContent = data ? (free ? data.free : ratio * 100).toFixed(1) : "—";
   byId("value").style.fontSize = byId("value").textContent.length > 5 ? "64px" : "94px";

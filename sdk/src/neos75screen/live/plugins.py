@@ -10,9 +10,20 @@ import threading
 from functools import lru_cache
 from pathlib import Path
 
-from . import library
+from . import contracts, library
 
-MANIFEST = "neos75.json"
+MANIFEST = "plugin.json"
+LEGACY_MANIFEST = "neos75.json"
+
+
+def manifest_name(folder):
+    if (folder / LEGACY_MANIFEST).exists():
+        if (folder / MANIFEST).exists():
+            raise ValueError("请只保留一个插件清单")
+        return LEGACY_MANIFEST
+    return MANIFEST
+
+
 MAX_BYTES = 32 * 1024 * 1024
 LOCK = threading.RLock()
 
@@ -56,22 +67,22 @@ def _read(folder, name, limit):
     return data
 
 
-def _parse(raw):
+def _parse(raw, manifest=MANIFEST):
     try:
         spec = json.loads(raw.decode("utf-8-sig"))
     except (ValueError, RecursionError) as exc:
-        raise ValueError("无法解析 neos75.json") from exc
+        raise ValueError("无法解析插件清单") from exc
     if (not isinstance(spec, dict) or spec.get("schema") != 1 or isinstance(spec["schema"], bool)
             or set(spec) - {"schema", "id", "name", "version", "pages", "services", "files"}):
         raise ValueError("不支持此插件清单或字段，请使用 schema 1")
     uid = identifier(spec.get("id"))
     pages, services, files = spec.get("pages"), spec.get("services", []), spec.get("files", [])
-    if not all(isinstance(x, list) for x in (pages, services, files)) or not 1 <= len(pages) <= 32:
-        raise ValueError("插件需声明 1 到 32 张页面")
+    if not all(isinstance(x, list) for x in (pages, services, files)) or len(pages) > 32 or not (pages or services):
+        raise ValueError("至少提供一张页面或一项服务，页面最多 32 张")
     entries = {}
-    names = [MANIFEST, *map(_filename, files)]
+    names = [manifest, *map(_filename, files)]
     for service in services:
-        if not isinstance(service, dict) or set(service) - {"id", "name", "entry", "runtime"}:
+        if not isinstance(service, dict) or set(service) - {"id", "name", "entry", "runtime", "provides", "fields"}:
             raise ValueError("服务声明无效")
         key = identifier(service.get("id"))
         if key in entries:
@@ -81,13 +92,36 @@ def _parse(raw):
             if service["runtime"] != "python" or not _filename(service.get("entry")).endswith(".py"):
                 raise ValueError("托管服务需要 python 运行时和 .py 入口文件")
             entries[key]["runtime"] = "python"
+        exports = contracts.ids(service, "provides")
+        if exports:
+            if "runtime" not in service:
+                raise ValueError("只有托管服务可以公开能力")
+            for cap in exports:
+                if cap in contracts.BUILTINS and not contracts.BUILTINS[cap].replaceable:
+                    raise ValueError("此能力仅由内置服务提供")
+            entries[key]["provides"] = exports
+        if "fields" in service:
+            fields = service["fields"]
+            if not isinstance(fields, dict) or not fields.keys() <= set(exports):
+                raise ValueError("fields 应按提供的能力声明")
+            for values in fields.values():
+                if not isinstance(values, list) or len(values) > 64:
+                    raise ValueError("fields 应为字段名数组")
+                for value in values:
+                    _label(value)
+            entries[key]["fields"] = fields
         if "entry" in service:
             entries[key]["entry"] = _filename(service["entry"])
             names.append(service["entry"])
     used = set()
     for page in pages:
-        if not isinstance(page, dict) or set(page) - {"file", "service"}:
+        if not isinstance(page, dict) or set(page) - {"file", "service", "requires", "optional"}:
             raise ValueError("页面声明无效")
+        deps = contracts.ids(page, "requires") + contracts.ids(page, "optional")
+        if "screen.pip@1" in deps:
+            raise ValueError("投屏采集仅供内置页面使用")
+        if len({v.partition("@")[0] for v in deps}) != len(deps):
+            raise ValueError("同一页面不能重复引用同一能力或多个主版本")
         name = _filename(page.get("file"))
         if not re.fullmatch(re.escape(uid) + r"_[a-z0-9_-]+\.html", name):
             raise ValueError(f"页面请命名为 {uid}_页面标识.html，使用小写英文标识")
@@ -96,17 +130,20 @@ def _parse(raw):
             used.add(identifier(page["service"]))
     if sum("runtime" in s for s in entries.values()) > 8:
         raise ValueError("每个插件最多托管 8 项服务")
-    if used != entries.keys():
-        raise ValueError("每个服务需由页面引用，且必须在 services 中声明")
+    if not used <= entries.keys() or any(not entries[k].get("provides") for k in entries.keys() - used):
+        raise ValueError("页面引用的服务必须存在，独立服务需声明 provides")
+    if any(n.lower() in (MANIFEST, LEGACY_MANIFEST) for n in names[1:]):
+        raise ValueError("插件清单不能重复声明")
     if len(names) > 128 or len({n.lower() for n in names}) != len(names):
         raise ValueError("声明的文件重复或超过 128 个")
-    return {"id": uid, "name": _label(spec.get("name")), "version": _label(spec.get("version")),
+    return {"schema": 1, "id": uid, "name": _label(spec.get("name")), "version": _label(spec.get("version")),
             "pages": pages, "services": list(entries.values())}, names
 
 
 @lru_cache(maxsize=128)
 def _installed(folder, stamp):
-    return _parse(_read(folder, MANIFEST, 65536))[0]
+    manifest = manifest_name(folder)
+    return {**_parse(_read(folder, manifest, 65536), manifest)[0], "manifest": manifest}
 
 
 def installed():
@@ -115,8 +152,9 @@ def installed():
         try:
             if folder.is_symlink() or not folder.is_dir():
                 continue
-            stat = (folder / MANIFEST).stat()
-            spec = _installed(folder, (stat.st_mtime_ns, stat.st_size))
+            manifest = manifest_name(folder)
+            stat = (folder / manifest).stat()
+            spec = _installed(folder, (manifest, stat.st_mtime_ns, stat.st_size))
             if spec["id"] == folder.name:
                 result.append(spec)
         except (ValueError, OSError):
@@ -147,13 +185,14 @@ def bundle(folder):
     """Read the exact bytes that will be installed or run."""
     if folder.is_symlink():
         raise ValueError("请选择插件实际目录")
-    raw = _read(folder, MANIFEST, 65536)
-    spec, names = _parse(raw)
+    manifest = manifest_name(folder)
+    raw = _read(folder, manifest, 65536)
+    spec, names = _parse(raw, manifest)
     digest = hashlib.sha256()
-    data = {MANIFEST: raw}
+    data = {manifest: raw}
     remaining = MAX_BYTES - len(raw)
     for name in names:
-        if name != MANIFEST:
+        if name != manifest:
             data[name] = _read(folder, name, remaining)
             remaining -= len(data[name])
         digest.update(hashlib.sha256(data[name]).digest())
@@ -187,7 +226,7 @@ def inspect(folder, dirs=(), *, expected=None):
     from .feeds import is_builtin_page
 
     if not folder.is_absolute() or not folder.is_dir():
-        raise ValueError("请选择包含 neos75.json 的插件目录")
+        raise ValueError("请选择包含 plugin.json 的插件目录")
     with LOCK:
         spec, data, digest = bundle(folder)
         dest = root() / spec["id"]
@@ -233,15 +272,19 @@ def remove(uid, engine, *, before_remove=None):
         return {"ok": True}
 
 
-def scaffold(folder):
+def scaffold(folder, template="bundle"):
     """Create a standalone starter with no dependency on a source checkout."""
     uid = identifier(folder.name)
+    cap = "clock.local@1"
     manifest = {"schema": 1, "id": uid, "name": uid, "version": "1.0.0",
-                "pages": [{"file": uid + "_main.html", "service": "clock"}],
-                "services": [{"id": "clock", "name": "本机时间", "runtime": "python", "entry": "clock.py"}]}
+                "pages": [] if template == "provider" else [{"file": uid + "_main.html", "requires": [cap]}],
+                "services": [] if template == "page" else [
+                    {"id": "clock", "name": "本机时间", "runtime": "python", "entry": "clock.py",
+                     "provides": [cap], "fields": {cap: ["time"]}}]}
     folder.mkdir(parents=True, exist_ok=False)
     (folder / MANIFEST).write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    (folder / "clock.py").write_text('''from datetime import datetime
+    if template != "page":
+        (folder / "clock.py").write_text('''from datetime import datetime
 
 
 def apply(ctx):
@@ -250,19 +293,21 @@ def apply(ctx):
 
     ctx.every(1, tick)
 ''', encoding="utf-8")
+    if template == "provider":
+        return
     (folder / (uid + "_main.html")).write_text('''<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="neos75:title" content="本机时间">
+<meta name="screen:title" content="本机时间">
 <style>
 body { margin:0; width:480px; height:360px; display:grid; place-items:center;
        background:#15171b; color:#f5f5f5; font:600 72px monospace; }
 </style></head>
-<body data-feeds="companion" data-status="off" data-fps="1">
+<body data-status="off" data-fps="1">
 <time>--:--:--</time>
 <script>
-window.neos75Update = frame => {
-  if (frame.feeds_reset || Object.hasOwn(frame.feeds || {}, "companion")) {
-    document.querySelector("time").textContent = frame.feeds?.companion?.value?.time || "--:--:--";
+window.screenUpdate = frame => {
+  if (frame.feeds_reset || Object.hasOwn(frame.feeds || {}, "clock.local")) {
+    document.querySelector("time").textContent = frame.feeds?.["clock.local"]?.value?.time || "--:--:--";
   }
 };
 </script></body></html>

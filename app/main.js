@@ -234,7 +234,7 @@ function resolveSkillPaths() {
   const apiDoc = PACKAGED
     ? path.join(skillDir, "API.md")
     : path.join(ROOT, "sdk", "src", "neos75screen", "service", "API.md");
-  const venvCtl = !PACKAGED && path.join(ROOT, "sdk", ".venv", MAC ? "bin" : "Scripts", MAC ? "neos75ctl" : "neos75ctl.exe");
+  const venvCtl = !PACKAGED && path.join(ROOT, "sdk", ".venv", MAC ? "bin" : "Scripts", MAC ? "screenctl" : "screenctl.exe");
   const cli = (venvCtl && fs.existsSync(venvCtl)) ? venvCtl : `"${pythonPath()}" -B -m neos75screen.service.cli`;
   return { skillDir, skillFile, apiDoc, cli, customDir: resolveCustomDir() };
 }
@@ -250,7 +250,7 @@ function agentPrompt() {
     `- 运行 Skill 脚本的 Python：${pythonPath()}`,
     `- HTTP API 文档：${apiDoc}`,
     `- 项目工作目录：${ROOT}`,
-    `- 命令行：${cli}（下文的 \`neos75ctl\` 和 \`sdk/.venv/Scripts/neos75ctl\` 都指它）`,
+    `- 命令行：${cli}（下文的 \`screenctl\`、\`neos75ctl\` 和 \`sdk/.venv/Scripts/neos75ctl\` 都指它）`,
     `- 自定义屏幕页面目录：${customDir}`,
   ];
   if (FAKE || SHOTS || process.env.NEOS75_HOME) env.push(`- 服务数据目录环境变量 NEOS75_HOME=${dataDir()}`);
@@ -259,7 +259,7 @@ function agentPrompt() {
     env.push(`- 使用安装版的 CLI 或脚本前，请为子进程设置环境变量 ${vars}。`);
   }
   return [
-    "请按下方 neos75-screen Skill 帮我操作这台电脑上的 AULA Neos75。先运行 neos75ctl status --json。按我的需求主动读取对应章节链接的本机文档，references/ 和 scripts/ 路径以 Skill 所在目录为准。",
+    "请按下方 Skill 帮我操作当前连接的键盘和小屏。先运行 screenctl status --json。按我的需求主动读取对应章节链接的本机文档，references/ 和 scripts/ 路径以 Skill 所在目录为准。",
     "", "本机环境：", ...env, "", "---", "", skill.trimEnd(), "",
   ].join("\n");
 }
@@ -1054,6 +1054,12 @@ async function takeShots() {
   await run('window.__shots.setTheme("athena")');
   await wait(500);
   await shot("31-plugins-compact.png");
+  await run('document.querySelector("[data-plugin-tab=builtin]").click()');
+  await wait(300);
+  await shot("32-builtins.png");
+  await run('document.querySelector("[data-plugin-tab=sources]").click()');
+  await wait(300);
+  await shot("33-sources.png");
   win.setSize(originalWidth, originalHeight);
   for (const [theme, file] of [["selene", "13-theme-selene.png"], ["venus", "14-theme-venus.png"], ["athena", "15-theme-athena.png"]]) {
     await run(`window.__shots.setTheme('${theme}'); window.__shots.view('keys')`);

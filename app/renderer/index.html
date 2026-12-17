@@ -315,6 +315,11 @@
           安装插件
         </button>
       </div>
+      <div class="settings-nav" id="plugin-tabs" role="group" aria-label="插件管理">
+        <button data-plugin-tab="installed" aria-pressed="true">已安装</button>
+        <button data-plugin-tab="builtin" aria-pressed="false">内置插件</button>
+        <button data-plugin-tab="sources" aria-pressed="false">数据源</button>
+      </div>
       <div id="plugin-list"><p class="dim">正在加载插件…</p></div>
       <section class="panel" id="external-services" hidden>
         <h3>外部配对服务</h3>
@@ -496,7 +501,7 @@
       <div class="view-head"><h2>应用设置</h2></div>
       <div class="settings-nav" id="settings-nav" role="group" aria-label="设置分类">
         <button data-settings="general" aria-controls="s-general" aria-pressed="true">外观与通用</button>
-        <button data-settings="capabilities" aria-controls="s-capabilities" aria-pressed="false">页面数据源</button>
+        <button data-settings="capabilities" aria-controls="s-capabilities" aria-pressed="false">数据源设置</button>
         <button data-settings="permissions" aria-controls="s-mac-panel" aria-pressed="false">系统权限</button>
         <button data-settings="updates" aria-controls="s-updates" aria-pressed="false">更新与关于</button>
         <button data-settings="advanced" aria-controls="s-advanced" aria-pressed="false">高级</button>

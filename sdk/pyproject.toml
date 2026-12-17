@@ -72,6 +72,7 @@ Issues = "https://github.com/Tsukumi233/aula-neos75-screen/issues"
 [project.scripts]
 neos75 = "neos75screen.cli:main"
 neos75d = "neos75screen.service.server:main"      # screen service (localhost API), see service/API.md
+screenctl = "neos75screen.service.cli:main"
 neos75ctl = "neos75screen.service.cli:main"       # CLI for the service (--json for agents)
 
 [tool.setuptools.packages.find]

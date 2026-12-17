@@ -17,10 +17,10 @@ async function confirmPlugin({ folder, id }, { dataDir, prompt, post }) {
   const cancelId = buttons.length - 1;
   const source = install ? folder : path.join(dataDir, "plugins", spec.id);
   const detail = [
-    spec.version + "  ·  " + spec.pages.length + " 张页面",
+    spec.version + "  ·  " + (spec.pages.length ? spec.pages.length + " 张页面" : "后台服务"),
     managed && "后台程序：" + workers.map(s => s.name + " (" + s.entry + ")").join("、"),
     managed && "授权后，应用会在启动时运行这些程序。程序拥有你的系统用户权限，可以访问文件和网络。可随时停止或撤销授权。",
-    install && "预览也会运行页面脚本。请仅安装可信来源的插件。",
+    install && spec.pages.length > 0 && "预览也会运行页面脚本。请仅安装可信来源的插件。",
     source,
   ].filter(Boolean).join("\n\n");
   const { response } = await prompt({
@@ -32,7 +32,7 @@ async function confirmPlugin({ folder, id }, { dataDir, prompt, post }) {
     const result = await post("/api/plugins/install", { folder, digest: spec.digest });
     if (result.error) return { error: result.error };
   }
-  const result = { name: spec.name, page: spec.pages[0].file.slice(0, -5), started: false };
+  const result = { name: spec.name, installed: install, page: spec.pages[0]?.file.slice(0, -5), started: false };
   if (!managed || response !== 0) return result;
   const ticket = randomBytes(24).toString("hex");
   const dir = path.join(dataDir, "state");
