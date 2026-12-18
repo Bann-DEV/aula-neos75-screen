@@ -15,6 +15,7 @@
   let timeout;
   let fallback = () => {};
   let lastTuneSeq = -1;
+  let source = 0;
   let audioCtx = null;
 
   function playTuningNoise() {
@@ -50,7 +51,7 @@
       headers: { "Content-Type": "application/json", "X-Neos75-Token": apiToken },
       body: JSON.stringify({
         action: "report_player",
-        params: { session, status, error: error ? String(error) : null, signal: status === "playing" ? 5 : status === "buffering" ? 3 : 0 },
+        params: { session, source, status, error: error ? String(error) : null, signal: status === "playing" ? 5 : status === "buffering" ? 3 : 0 },
       }),
     }).catch(() => {});
   }
@@ -75,23 +76,28 @@
     clearTimeout(timeout);
     timeout = setTimeout(fallback, 16000);
   });
-  audio.addEventListener("error", () => { if (audio.error) fallback(); });
-  audio.addEventListener("ended", () => fallback());
+  audio.addEventListener("error", () => {
+    if (audio.error) fallback(audio.error.code === 3 ? "音频解码失败" : "音源无法加载");
+  });
+  audio.addEventListener("ended", () => fallback("音频流已结束"));
 
-  function play(sources, gen) {
+  function play(sources, gen, reason) {
     if (generation !== gen) return;
     reset();
     const next = sources.shift();
-    if (!next) return report("error", "电台暂时无法播放，请换台重试");
-    const advance = fallback = () => {
-      if (fallback === advance) play(sources, gen);
+    if (!next) return report("error", reason || "没有可用音源");
+    source = next.index;
+    const advance = fallback = (message = "电台连接超时") => {
+      if (fallback === advance) play(sources, gen, message);
     };
     timeout = setTimeout(advance, 16000);
-    const start = () => audio.play().catch(advance);
+    const start = () => audio.play().catch(() => advance("音源无法播放"));
     const url = apiBase + next.url;
     if (next.hls && window.Hls?.isSupported()) {
       hls = new Hls({ enableWorker: false, maxBufferLength: 15 });
-      hls.on(Hls.Events.ERROR, (_, data) => { if (data.fatal) advance(); });
+      hls.on(Hls.Events.ERROR, (_, data) => {
+        if (data.fatal) advance(data.type === Hls.ErrorTypes.NETWORK_ERROR ? "直播流加载失败" : "直播流解码失败");
+      });
       hls.on(Hls.Events.MANIFEST_PARSED, start);
       hls.loadSource(url);
       hls.attachMedia(audio);

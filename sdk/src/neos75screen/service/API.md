@@ -285,7 +285,9 @@ A `: ping` comment every 15 s keeps idle connections open.
 - `GET /api/radio` 返回播放状态、音量和电台摘要。`POST /api/radio/action` 接收 `{"action":"select","params":{"id":"cnr1","play":true}}`。另支持 `toggle`、`play`、`pause`、`next`、`prev`、`next_group`、`set_volume`、`toggle_mute` 和宿主的 `report_player`。
 - `GET/PUT/POST /api/radio/stations` 读取、替换、添加电台。`DELETE /api/radio/stations/<id>` 删除电台，`POST /api/radio/stations/reset` 重置列表。完整电台地址可能包含私人参数。
 - `POST /api/radio/import-m3u` 接收 `{"text":"播放列表","group":"自定义","replace":false}`。`GET /api/radio/search?q=&country=&tag=&limit=20` 搜索公共目录。`POST /api/radio/probe` 接受 `id` 或 `url`。
-- `POST /api/radio/playback` 返回当前会话的主备音源，播放器使用不含主令牌的 `GET /api/radio/play/<key>`。暂停或切台后旧地址失效。
+- `POST /api/radio/playback` 返回当前会话的主备音源，优先上次成功播放的来源。`sources[].index` 为原始序号（主源为 0），播放器在 `report_player` 中通过 `source` 回传，只有当前会话的 `playing` 确认会更新偏好。播放器使用不含主令牌的 `GET /api/radio/play/<key>`。暂停或切台后旧地址失效。
+- 内置电台与电台目录的固定 HTTPS 域名支持系统 HTTP CONNECT 代理和 TUN 的 Fake-IP。自定义域名仍需解析成公网 IP，重定向和 HLS 分片也逐次检查。运行日志记录连接失败的域名和原因，省略路径和查询参数。
+- 开发环境下可用 SDK 虚拟环境运行 `python tools/smoke_radio.py`，通过 Electron 静音实播每条内置音源。可附加电台 ID 仅测指定电台，例如 `python tools/smoke_radio.py cnr1 jazz24`。测试需要联网，不使用当前服务或键盘。
 
 ## 画中画投屏
 

@@ -29,7 +29,7 @@ from .capabilities import FeedProvider
 from .feeds import FeedHub
 from .radio_network import is_safe_stream_url, open_public
 
-STORAGE_VERSION = 1
+STORAGE_VERSION = 2
 STORAGE_FILENAME = "radio_state.json"
 MAX_STATIONS = 120
 MAX_M3U_BYTES = 256 * 1024
@@ -48,9 +48,9 @@ BUILTIN_STATIONS: tuple[dict[str, Any], ...] = (
         "short_name": "中国之声",
         "freq": "106.1",
         "group": "国内",
-        "url": "https://lhttp.qingting.fm/live/386/64k.mp3",
-        "fallback_urls": ["http://ngcdn001.cnr.cn/live/zgzs/index.m3u8"],
-        "format": "mp3",
+        "url": "https://ngcdn001.cnr.cn/live/zgzs/index.m3u8",
+        "fallback_urls": ["https://ngcdn002.cnr.cn/live/zgzs/index.m3u8"],
+        "format": "hls",
         "bitrate": 64,
         "builtin": True,
     },
@@ -60,9 +60,9 @@ BUILTIN_STATIONS: tuple[dict[str, Any], ...] = (
         "short_name": "经济之声",
         "freq": "96.6",
         "group": "国内",
-        "url": "https://lhttp.qingting.fm/live/387/64k.mp3",
-        "fallback_urls": ["http://ngcdn002.cnr.cn/live/jjzs/index.m3u8"],
-        "format": "mp3",
+        "url": "https://ngcdn002.cnr.cn/live/jjzs/index.m3u8",
+        "fallback_urls": ["https://ngcdn001.cnr.cn/live/jjzs/index.m3u8"],
+        "format": "hls",
         "bitrate": 64,
         "builtin": True,
     },
@@ -72,9 +72,9 @@ BUILTIN_STATIONS: tuple[dict[str, Any], ...] = (
         "short_name": "音乐之声",
         "freq": "90.0",
         "group": "音乐",
-        "url": "https://lhttp.qingting.fm/live/388/64k.mp3",
-        "fallback_urls": ["http://ngcdn003.cnr.cn/live/yyzs/index.m3u8"],
-        "format": "mp3",
+        "url": "https://ngcdn001.cnr.cn/live/yyzs/index.m3u8",
+        "fallback_urls": ["https://ngcdn002.cnr.cn/live/yyzs/index.m3u8"],
+        "format": "hls",
         "bitrate": 64,
         "builtin": True,
     },
@@ -84,9 +84,9 @@ BUILTIN_STATIONS: tuple[dict[str, Any], ...] = (
         "short_name": "北京音乐",
         "freq": "97.4",
         "group": "音乐",
-        "url": "https://lhttp.qingting.fm/live/332/64k.mp3",
+        "url": "https://ls.qingting.fm/live/332.m3u8",
         "fallback_urls": [],
-        "format": "mp3",
+        "format": "hls",
         "bitrate": 64,
         "builtin": True,
     },
@@ -96,9 +96,9 @@ BUILTIN_STATIONS: tuple[dict[str, Any], ...] = (
         "short_name": "动感 101",
         "freq": "101.7",
         "group": "音乐",
-        "url": "https://lhttp.qingting.fm/live/274/64k.mp3",
+        "url": "https://ls.qingting.fm/live/274.m3u8",
         "fallback_urls": [],
-        "format": "mp3",
+        "format": "hls",
         "bitrate": 64,
         "builtin": True,
     },
@@ -108,9 +108,9 @@ BUILTIN_STATIONS: tuple[dict[str, Any], ...] = (
         "short_name": "经典 947",
         "freq": "94.7",
         "group": "古典",
-        "url": "https://lhttp.qingting.fm/live/267/64k.mp3",
+        "url": "https://ls.qingting.fm/live/267.m3u8",
         "fallback_urls": [],
-        "format": "mp3",
+        "format": "hls",
         "bitrate": 64,
         "builtin": True,
     },
@@ -120,9 +120,9 @@ BUILTIN_STATIONS: tuple[dict[str, Any], ...] = (
         "short_name": "广东音乐",
         "freq": "99.3",
         "group": "音乐",
-        "url": "https://lhttp.qingting.fm/live/1260/64k.mp3",
+        "url": "https://ls.qingting.fm/live/1260.m3u8",
         "fallback_urls": [],
-        "format": "mp3",
+        "format": "hls",
         "bitrate": 64,
         "builtin": True,
     },
@@ -132,9 +132,9 @@ BUILTIN_STATIONS: tuple[dict[str, Any], ...] = (
         "short_name": "RTHK 2",
         "freq": "94.8",
         "group": "港台",
-        "url": "https://rthkaudio2-lh.akamaihd.net/i/radio2_1@355865/master.m3u8",
-        "fallback_urls": ["https://stm.rthk.hk/radio2"],
-        "format": "hls",
+        "url": "https://stm.rthk.hk/radio2",
+        "fallback_urls": ["https://rthkradio2-live.akamaized.net/hls/live/2040078/radio2/index_64_a.m3u8"],
+        "format": "mp3",
         "bitrate": 128,
         "builtin": True,
     },
@@ -180,7 +180,7 @@ BUILTIN_STATIONS: tuple[dict[str, Any], ...] = (
         "short_name": "Jazz24",
         "freq": "88.5",
         "group": "国际",
-        "url": "https://live.wostreaming.net/direct/ppm-jazz24mp3-ibc1",
+        "url": "https://knkx-live-a.edge.audiocdn.com/6285_128k",
         "fallback_urls": [],
         "format": "mp3",
         "bitrate": 128,
@@ -190,6 +190,18 @@ BUILTIN_STATIONS: tuple[dict[str, Any], ...] = (
 
 _ID_RE = re.compile(r"[^a-zA-Z0-9_-]+")
 _FREQ_RE = re.compile(r"(\d{2,3}(?:\.\d)?)")
+
+# v1 saved the entire catalog. Upgrade only unedited built-in sources, keeping
+# user names, groups, order, deletions, and any custom URL or backup intact.
+_V1_SOURCES = {
+    **{key: (f"https://lhttp.qingting.fm/live/{number}/64k.mp3", [])
+       for key, number in (("bj974", 332), ("sh1017", 274), ("sh947", 267), ("gd993", 1260))},
+    **{f"cnr{i}": (f"https://lhttp.qingting.fm/live/{385+i}/64k.mp3",
+                   [f"http://ngcdn00{i}.cnr.cn/live/{path}/index.m3u8"])
+       for i, path in enumerate(("zgzs", "jjzs", "yyzs"), 1)},
+    "rthk2": ("https://rthkaudio2-lh.akamaihd.net/i/radio2_1@355865/master.m3u8", ["https://stm.rthk.hk/radio2"]),
+    "jazz24": ("https://live.wostreaming.net/direct/ppm-jazz24mp3-ibc1", []),
+}
 
 
 def _infer_format(url: str, declared: str = "") -> str:
@@ -414,6 +426,7 @@ class RadioProvider(FeedProvider):
         self._station_id: str = self._stations[0]["id"]
         self._group_filter: str = "全部"
         self._playback_key = None
+        self._preferred: dict[str, int] = {}
         self._session = ""
         self._foreground = False
         self._playing: bool = False
@@ -466,6 +479,8 @@ class RadioProvider(FeedProvider):
 
     def _apply_loaded_locked(self, doc: Mapping[str, Any]) -> None:
         raw_stations = doc.get("stations")
+        preferred = doc.get("preferred_sources")
+        defaults = {s["id"]: s for s in BUILTIN_STATIONS}
         if isinstance(raw_stations, list) and raw_stations:
             parsed: list[dict[str, Any]] = []
             seen_ids: set[str] = set()
@@ -474,6 +489,15 @@ class RadioProvider(FeedProvider):
                     continue
                 st = normalize_station(item, index=idx)
                 if st is not None and st["id"] not in seen_ids:
+                    key = st["id"]
+                    if (doc.get("v", 1) == 1 and st["builtin"]
+                            and _V1_SOURCES.get(key) == (st["url"], st["fallback_urls"])):
+                        for field in ("url", "fallback_urls", "format", "bitrate"):
+                            st[field] = copy.deepcopy(defaults[key][field])
+                    elif isinstance(preferred, dict):
+                        slot = preferred.get(key)
+                        if type(slot) is int and 0 < slot <= len(st["fallback_urls"]):
+                            self._preferred[key] = slot
                     seen_ids.add(st["id"])
                     parsed.append(st)
             if parsed:
@@ -502,6 +526,7 @@ class RadioProvider(FeedProvider):
                     "volume": self._volume,
                     "muted": self._muted,
                     "stations": copy.deepcopy(self._stations),
+                    "preferred_sources": dict(self._preferred),
                 }
             write_json_atomic(path, doc, prefix=".radio_state.", log=self.log, label="radio")
 
@@ -528,7 +553,9 @@ class RadioProvider(FeedProvider):
 
     def playback(self):
         with self._lock:
-            return self._session, copy.deepcopy(self._current_station_locked()[1])
+            station = copy.deepcopy(self._current_station_locked()[1])
+            station["preferred"] = self._preferred.get(station["id"], 0)
+            return self._session, station
 
     def is_playing(self, session):
         with self._lock:
@@ -623,6 +650,7 @@ class RadioProvider(FeedProvider):
         if not parsed:
             raise ValueError("至少需要保留 1 个有效电台")
         with self._lock:
+            self._preferred.clear()
             self._stations = parsed
             if not any(s["id"] == self._station_id for s in self._stations):
                 self._station_id = self._stations[0]["id"]
@@ -660,6 +688,7 @@ class RadioProvider(FeedProvider):
             if not remaining:
                 raise ValueError("不能删除最后一个电台")
             self._stations = remaining
+            self._preferred.pop(station_id, None)
             if self._station_id == station_id:
                 self._station_id = self._stations[0]["id"]
                 self._tune_seq += 1
@@ -671,6 +700,7 @@ class RadioProvider(FeedProvider):
 
     def reset_stations(self) -> dict[str, Any]:
         with self._lock:
+            self._preferred.clear()
             self._stations = [copy.deepcopy(s) for s in BUILTIN_STATIONS]
             self._station_id = self._stations[0]["id"]
             self._group_filter = "全部"
@@ -702,6 +732,8 @@ class RadioProvider(FeedProvider):
                 base.append(st)
                 added += 1
             self._stations = base
+            if replace:
+                self._preferred.clear()
             if not any(s["id"] == self._station_id for s in self._stations):
                 self._station_id = self._stations[0]["id"]
             payload = self._payload_locked()
@@ -711,10 +743,17 @@ class RadioProvider(FeedProvider):
 
     def report_player(self, info: Mapping[str, Any]) -> dict[str, Any]:
         """Accept runtime telemetry from the Electron background audio host."""
+        persist = False
         with self._lock:
             if info.get("session", self._session) != self._session or not self._playing:
                 return self._payload_locked()
             status = str(info.get("status") or "").strip().lower()
+            slot = info.get("source")
+            station = self._current_station_locked()[1]
+            if (status == "playing" and type(slot) is int and 0 <= slot <= len(station["fallback_urls"])
+                    and self._preferred.get(self._station_id, 0) != slot):
+                self._preferred[self._station_id] = slot
+                persist = True
             if status in VALID_PLAYER_STATES:
                 self._player_status = status
                 if status in ("idle", "error"):
@@ -727,11 +766,15 @@ class RadioProvider(FeedProvider):
             if "signal" in info:
                 self._signal = _clamp_int(info["signal"], self._signal, 0, 5)
             payload = self._payload_locked()
+        if persist:
+            self._persist()
         self._publish(payload, notify_bus=True)
         return payload
 
     def invoke(self, action: str, params: Mapping[str, Any] | None = None) -> dict[str, Any]:
         p = dict(params or {})
+        if action == "report_player":
+            return self.report_player(p)
         persist = False
         notify_bus = True
         with self._lock:
@@ -825,8 +868,6 @@ class RadioProvider(FeedProvider):
                 self._muted = not self._muted
                 self._command_seq += 1
                 persist = True
-            elif action == "report_player":
-                return self.report_player(p)
             else:
                 raise ValueError(f"radio 不支持动作 {action!r}")
             payload = self._payload_locked()

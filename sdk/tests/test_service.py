@@ -614,7 +614,9 @@ def test_non_cycle_page_and_automation_share_rendering(service, home, monkeypatc
     original = (home / "pages.json").read_bytes()
     rule = dict(contract="agent.progress@1", field="state", value="waiting", enter=0, exit=0)
     api.put("/api/settings", {
-        "standby": {"enabled": True, "trigger": "idle", "mode": "saver", "scene": "page:neos_calendar"},
+        # Actual desktop media (including a radio stream) must not suppress this simulated idle event.
+        "standby": {"enabled": True, "trigger": "idle", "mode": "saver", "scene": "page:neos_calendar",
+                    "keep_media": False},
         "automation": {"enabled": True, "rules": [
             {**rule, "target": "neos_hifi_clock"},
             {**rule, "effect": "banner", "target": "请确认"},
