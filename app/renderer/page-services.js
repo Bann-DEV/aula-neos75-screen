@@ -257,7 +257,7 @@ const pageServices = (() => {
     if (w?.native_control === "pip") panels.set("pip", pip);
     if (w?.native_control === "radio") panels.set("radio", box => radio(box, id === "screen-service"));
     if (w?.companion && !w.service?.runtime) panels.set("companions", box => companion(box, w));
-    if (w?.service?.runtime || (w?.plugin && w.dependencies?.length)) panels.set("plugins", box => managedPage(box, w));
+    if (w?.service?.runtime || (w?.plugin && w.dependencies?.length)) panels.set("plugins", box => managedPage(box, w, id === "drawer-service"));
 
     const key = JSON.stringify([w?.name, w?.companion, w?.service, ...panels.keys()]);
     if (host.dataset.panels === key) return;
@@ -285,7 +285,7 @@ const pageServices = (() => {
       await loadWidgets();
       requests.delete("plugins");
       await refresh("plugins");
-      if (S.view === "plugins") workspace.select("plugins", result.id);
+      if (S.view === "plugins") workspace.select(result.id);
     }
     if (result.error) throw new Error(result.error);
     toast("已安装 " + result.name);
@@ -319,18 +319,45 @@ const pageServices = (() => {
     return [status, control];
   }
 
-  function managedPage(box, w) {
+  function managedPage(box, w, drawer) {
+    let last = "";
     return data => {
       const p = data.plugins.find(item => item.id === (w.plugin || w.service?.plugin));
+      const deps = p?.dependencies.filter(d => d.page === w.name) || [];
+      const routes = deps.map(dep => data.contracts?.find(c => c.id === dep.id));
+      const key = JSON.stringify([p?.host, deps, routes.map(c => c?.providers),
+        deps.map(dep => data.plugins.find(pkg => pkg.id === dep.provider)?.host)]);
+      if (last === key) return;
+      last = key;
+      const wasOpen = box.querySelector(".page-sources")?.open;
       box.replaceChildren();
-      if (!p) return;
+      if (!p) { box.hidden = true; return; }
       if (w.service?.runtime) {
         box.append(row(el("strong", "ps-fill", w.service.name), ...runtimeControls(p)));
         if (p.host.error) box.append(el("small", "dim", p.host.error));
       }
       const displayed = new Set(w.service?.runtime ? [p.id] : []);
-      for (const dep of p.dependencies) {
-        if (dep.page !== w.name || (dep.state === "offline" && displayed.has(dep.provider))) continue;
+      const advanced = el("details", "ps-more page-sources");
+      advanced.append(el("summary", "", "高级设置"));
+      advanced.open = !!wasOpen;
+      for (const [i, dep] of deps.entries()) {
+        const c = routes[i];
+        const needsAccess = ["unbound", "restricted"].includes(dep.state);
+        if (drawer && c && !c.host_only && c.providers.length) {
+          const label = el("span", "ps-fill", c.title);
+          if (c.providers.length > 1) {
+            advanced.append(row(label, sourcePicker(c, dep)));
+          } else if (needsAccess || dep.selected) {
+            const provider = c.providers[0];
+            const action = dep.selected ? "恢复默认" : "允许读取";
+            label.textContent = provider.name;
+            advanced.append(row(label, button(action, () =>
+              changeSource(c, dep.page, dep.selected ? "" : provider.id))));
+          }
+          if (dep.required && needsAccess) advanced.open = true;
+          if (needsAccess) continue;
+        }
+        if (dep.state === "offline" && displayed.has(dep.provider)) continue;
         const provider = dep.source === "builtin" ? null : data.plugins.find(pkg => pkg.id === dep.provider);
         if (dep.state !== "ready" && dep.required) box.append(resolveDependency(dep));
         else if (provider && !displayed.has(provider.id)) {
@@ -338,21 +365,29 @@ const pageServices = (() => {
           box.append(row(el("strong", "ps-fill", provider.name), ...runtimeControls(provider)));
         }
       }
+      if (advanced.childElementCount > 1) box.append(advanced);
       box.hidden = !box.childElementCount;
     };
   }
 
   function resolveDependency(dep) {
-    const labels = { unbound: "选择数据源", restricted: "确认读取权限", missing: "安装插件",
-      offline: "管理服务", disabled: "启用插件" };
+    const labels = { unbound: "选择来源", restricted: "确认读取权限", missing: "安装插件",
+      offline: "管理插件", disabled: "启用插件" };
     const action = () => {
       if (dep.state === "missing") return install();
-      if (S.view !== "plugins") showView("plugins");
-      if (dep.provider && ["disabled", "offline"].includes(dep.state)) workspace.select("plugins", dep.provider);
-      else workspace.select("sources", dep.id);
+      if (dep.provider && ["disabled", "offline"].includes(dep.state)) {
+        if (S.view !== "plugins") showView("plugins");
+        workspace.select(dep.provider, dep.state === "offline");
+      } else editPage(dep.page);
     };
     return row(el("span", "dim ps-fill", pageTitle(dep.page) + " 需要 " + dep.title),
       button(labels[dep.state], action));
+  }
+
+  function editPage(key) {
+    const index = S.pages.findIndex(p => p.name === key);
+    showView("screen");
+    openDrawer(index >= 0 ? { mode: "edit", index } : { mode: "add", name: key });
   }
 
   let workspace;
@@ -360,7 +395,7 @@ const pageServices = (() => {
 
   function section(title) {
     const block = el("section", "plugin-section");
-    block.append(el("h3", "", title));
+    if (title) block.append(el("h3", "", title));
     return block;
   }
 
@@ -393,10 +428,7 @@ const pageServices = (() => {
       copy.append(icon("m9 6 6 6-6 6"));
     }
     preview.append(thumb(previewUrl(used?.entry || key, used?.label || "Page 7", 240)), copy);
-    preview.onclick = () => {
-      showView("screen");
-      openDrawer(used ? { mode: "edit", index } : { mode: "add", name: key });
-    };
+    preview.onclick = () => editPage(key);
     return preview;
   }
 
@@ -408,82 +440,77 @@ const pageServices = (() => {
     return block;
   }
 
-  function jump(label, hint, topic, mode, id) {
-    const link = el("button", "plugin-jump");
-    link.type = "button";
-    const name = el("span", "ps-fill");
-    name.append(el("span", "ps-fill", label));
-    if (hint) name.append(el("span", "dim ps-fill", hint));
-    link.append(pluginArtwork(topic), name, icon("m9 6 6 6-6 6"));
-    link.onclick = () => workspace.select(mode, id);
-    return link;
+  // Keep one wired copy of each form in the document, even when filtering the directory.
+  function parkSettings(next) {
+    const depot = $("#plugin-settings");
+    const detail = $("#plugin-detail");
+    if (detail.dataset.key !== next) mount("plugin-media", null);
+    depot.append(...detail.querySelectorAll("[data-cap], #plugin-media"));
   }
 
   function showPlugin(p, data) {
     const managed = p.services.some(s => s.runtime === "python");
     const item = el("article", "ps-plugin");
     item.dataset.plugin = p.id;
-    const components = ["v" + p.version];
-    if (p.pages.length) components.push(p.pages.length + " 张页面");
-    if (p.services.length) components.push(p.services.length + " 项服务");
     const exports = data.contracts.filter(c => c.providers.some(s => s.plugin === p.id));
-    const heading = detailHeader(p.name, components.join(" · "), exports[0]?.topic ||
-      (p.services.length ? p.pages.length ? "plugin" : "service" : "pages"));
-    if (managed) heading.append(...runtimeControls(p));
+    const pages = p.pages.map(page => page.file.slice(0, -5));
+    const others = p.consumers.filter(key => !pages.includes(key));
+    const subtitle = pages.length === 1 ? (p.bundled ? "内置插件" : "自行安装") : pages.length ? pages.length + " 张屏幕页面" :
+      others.length ? "供 " + others.length + " 张页面使用" : "暂无页面使用";
+    const heading = detailHeader(p.name, subtitle, exports[0]?.topic ||
+      (p.services.length ? pages.length ? "plugin" : "service" : "pages"));
     item.append(heading);
+
+    const settings = el("div", "plugin-options");
     for (const c of exports) {
       const source = c.providers.find(s => s.plugin === p.id && s.id === "builtin");
-      if (!source) continue;
-      const settings = document.querySelector('[data-cap="' + c.topic + '"]');
-      if (settings) heading.append(button("设置", () => {
-        showView("settings");
-        selectSettings("capabilities");
-        settings.scrollIntoView({ block: "center" });
-      }, "ghost"));
-      if (c.configurable) {
-        heading.append(button(source.enabled ? "停用" : "启用", async () => {
-          const affected = c.consumers.filter(d => d.provider === p.id).map(d => pageTitle(d.page));
-          if (source.enabled && affected.length &&
-              !window.confirm("停用「" + c.title + "」会影响 " + affected.join("、") + "，继续吗？")) return;
-          await api("PUT", "/api/capabilities/" + c.topic, { enabled: !source.enabled });
-          requests.delete("plugins");
-          await refresh("plugins");
-        }, source.enabled ? "" : "primary"));
+      if (source) {
+        const form = document.querySelector('[data-cap="' + c.topic + '"]');
+        if (form) settings.append(form);
+        if (c.topic === "radio" || c.topic === "pip") {
+          mount("plugin-media", { name: p.id, native_control: c.topic });
+          settings.append($("#plugin-media"));
+        }
+        if (c.configurable && !form?.querySelector("[data-plugin-toggle]")) {
+          heading.append(button(source.enabled ? "停用" : "启用", async () => {
+            const affected = c.consumers.filter(d => d.provider === p.id).map(d => pageTitle(d.page));
+            if (source.enabled && affected.length &&
+                !window.confirm("停用「" + c.title + "」会影响 " + affected.join("、") + "，继续吗？")) return;
+            await api("PUT", "/api/capabilities/" + c.topic, { enabled: !source.enabled });
+            requests.delete("plugins");
+            await refresh("plugins");
+          }, source.enabled ? "" : "primary"));
+        }
+      }
+      if (c.replaceable && c.providers.length > 1) {
+        const label = { fallback: "优先使用", aggregate: "合并日程" }[c.strategy] || "默认来源";
+        settings.append(row(el("span", "ps-fill", (exports.length > 1 ? c.title + " · " : "") + label),
+          sourcePicker(c)));
       }
     }
-    if (p.host.error) item.append(el("div", "ps-error", p.host.error));
     for (const dep of p.dependencies) {
       if (dep.state === "ready" || !dep.required || (dep.provider === p.id && ["disabled", "offline"].includes(dep.state))) continue;
       item.append(resolveDependency(dep));
     }
-
-    const pages = p.pages.map(page => page.file.slice(0, -5));
-    const others = p.consumers.filter(key => !pages.includes(key));
-    if (pages.length) item.append(previews(pages, "屏幕页面"));
+    if (pages.length) item.append(previews(pages, pages.length === 1 ? "" : "屏幕页面"));
+    if (settings.childElementCount) item.append(settings);
     if (others.length) item.append(previews(others, "关联页面"));
 
-    const related = data.contracts.filter(c => p.dependencies.some(d => d.id === c.id) && !exports.includes(c));
-    if (exports.length || related.length) {
-      const services = section("服务与数据源");
-      const grid = el("div", "plugin-connections");
-      for (const c of exports) {
-        const count = c.consumers.filter(d => d.provider === p.id).length;
-        grid.append(jump(c.title, count ? "提供给 " + count + " 张页面" : "暂无页面使用", c.topic, "sources", c.id));
-      }
-      for (const c of related) {
-        const deps = p.dependencies.filter(d => d.id === c.id);
-        const names = [...new Set(deps.map(d => data.plugins.find(pkg => pkg.id === d.provider)?.name).filter(Boolean))];
-        const hint = names.length ? "来自 " + names.join("、") : deps.every(d => !d.required) ? "可选" : "未连接";
-        grid.append(jump(c.title, hint, c.topic, "sources", c.id));
-      }
-      services.append(grid);
-      item.append(services);
+    const group = el("details", "ps-more plugin-management");
+    group.append(el("summary", "", "高级管理"), el("div", "dim", "版本 " + p.version));
+    if (managed) group.append(row(el("span", "ps-fill", "后台服务"), ...runtimeControls(p)));
+    if (p.host.error) group.append(el("div", "ps-error", p.host.error));
+    const related = new Set(p.dependencies.map(d => d.provider));
+    const grid = el("div", "plugin-connections");
+    for (const pkg of data.plugins) {
+      if (pkg.id === p.id || !related.has(pkg.id)) continue;
+      const link = el("button", "plugin-jump");
+      link.type = "button";
+      link.append(el("span", "ps-fill", pkg.name), icon("m9 6 6 6-6 6"));
+      link.onclick = () => workspace.select(pkg.id);
+      grid.append(link);
     }
-    const group = el("details", "ps-more");
-    group.append(el("summary", "", "管理插件"));
-    if (managed && p.host.authorized) {
-      group.append(el("div", "dim", p.host.enabled ? "随应用启动，停止后不再自动启动。" : "已暂停自动启动。"));
-    }
+    if (grid.childElementCount) group.append(el("div", "dim", "使用的插件"), grid);
     const actions = row(button("查看文件", () => window.neos.showItem(p.folder + "/" + p.manifest)));
     if (managed && p.host.authorized) {
       if (p.host.enabled) actions.append(button("重启", () => operate(p.id, "restart")));
@@ -505,75 +532,40 @@ const pageServices = (() => {
     return item;
   }
 
-  function sourcePicker(c, page, selected, defaults) {
-    const select = field("select", (page === "builtin" ? "默认" : pageTitle(page)) + " · " + c.title + "数据源");
+  async function changeSource(c, page, source) {
+    const name = c.providers.find(p => p.id === source)?.name;
+    if (source && page !== "builtin" &&
+        !window.confirm("允许「" + pageTitle(page) + "」读取「" + name + "」的数据？")) return false;
+    await api("PUT", "/api/plugins/sources", { capability: c.id, source, consumer: page });
+    requests.delete("plugins");
+    await refresh("plugins");
+    toast("已更新来源");
+    return true;
+  }
+
+  function sourcePicker(c, dep = null) {
+    const page = dep?.page || "builtin";
+    const selected = dep ? dep.selected : c.selected;
+    const select = field("select", (dep ? pageTitle(page) : "默认") + " · " + c.title + "来源");
+    const current = c.providers.find(p => p.id === dep?.source);
+    const defaults = !dep ? (c.strategy === "aggregate" ? "不合并" : "系统默认") :
+      selected ? "恢复默认" : current ? current.name + "（默认）" : "选择来源";
     select.append(option("", defaults));
     for (const source of c.providers) {
-      if (source.id === "builtin" && (page === "builtin" || c.host_only)) continue;
+      if (source.id === "builtin" && !dep) continue;
       select.append(option(source.id, source.name + (source.enabled ? "" : "（已停止）")));
     }
-    select.value = selected;
+    select.value = selected || "";
     select.onchange = async () => {
-      const source = select.value;
-      const name = c.providers.find(p => p.id === source)?.name;
-      if (source && page !== "builtin" && !window.confirm("允许「" + pageTitle(page) + "」读取「" + name + "」的数据？")) {
-        select.value = selected;
-        return;
-      }
       select.disabled = true;
       try {
-        await api("PUT", "/api/plugins/sources", { capability: c.id, source, consumer: page });
-        requests.delete("plugins");
-        await refresh("plugins");
-        toast("已更新数据源");
+        if (!await changeSource(c, page, select.value)) select.value = selected;
       } catch (error) {
         select.value = selected;
         toast(errMessage(error), true);
       } finally { select.disabled = false; }
     };
     return select;
-  }
-
-  function showSource(c, data) {
-    const item = el("article", "ps-plugin");
-    item.dataset.contract = c.id;
-    const header = detailHeader(c.title, c.providers.length + " 个来源 · " + c.consumers.length + " 张页面", c.topic);
-    item.append(header);
-    if (c.providers.length) {
-      const providers = section("提供服务的插件");
-      for (const source of c.providers) {
-        const pkg = data.plugins.find(p => p.id === source.plugin);
-        if (!pkg) continue;
-        const link = jump(pkg.name, !source.enabled ? "已停用" : "", c.topic, "plugins", pkg.id);
-        providers.append(link);
-      }
-      item.append(providers);
-    } else {
-      item.append(row(el("span", "dim ps-fill", "尚未安装可用的数据源"), button("安装插件", () => install())));
-    }
-    const routes = section("页面连接");
-    if (canSelectSource(c)) {
-      const label = { fallback: "优先使用", aggregate: "合并日程", instance: "默认来源" }[c.strategy];
-      routes.append(row(el("span", "ps-fill", label || "默认来源"), sourcePicker(c, "builtin", c.selected, "系统默认")));
-    }
-    const fixed = [];
-    for (const dep of c.consumers) {
-      if (!canSelectSource(c, dep)) {
-        fixed.push(dep.page);
-        continue;
-      }
-      const current = c.providers.find(p => p.id === dep.source);
-      const label = pageTitle(dep.page) + (dep.required ? "" : " · 可选");
-      const defaults = dep.selected ? "恢复默认" : current ? current.name + "（默认）" :
-        dep.state === "unbound" ? "选择数据源" : "未授权";
-      const route = row(pagePreview(dep.page, false, label), sourcePicker(c, dep.page, dep.selected, defaults));
-      route.classList.add("plugin-route");
-      routes.append(route);
-    }
-    if (routes.childElementCount > 1) item.append(routes);
-    if (fixed.length) item.append(previews(fixed, "关联页面"));
-    if (!c.consumers.length) item.append(el("p", "dim", "暂无页面使用这个数据源。"));
-    return item;
   }
 
   function showLinks(links) {
@@ -596,7 +588,8 @@ const pageServices = (() => {
       mounted.delete("companion-list");
       return;
     }
-    workspace ||= createPluginWorkspace({ showPlugin, showSource, showLinks,
+    void loadCapabilities();
+    workspace ||= createPluginWorkspace({ showPlugin, parkSettings, showLinks,
       installExample: install });
     mounted.set("plugin-list", { type: "plugins", paint: refreshCatalog });
     mounted.set("companion-list", { type: "companions", paint: refreshCatalog });

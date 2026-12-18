@@ -3282,8 +3282,6 @@ function syncCapInput(input, value) {
 }
 
 function renderCapabilities() {
-  const panel = $("#s-capabilities");
-  if (!panel) return;
   const caps = S.capabilities || {};
 
   // Weather
@@ -3328,7 +3326,7 @@ function renderCapabilities() {
       : cal.backend === "ics_path" ? "本地文件"
       : "已连接";
     setCapChip($("#cap-calendar-state"), backendLabel, "on");
-    if (calDesc) calDesc.textContent = "优先读取本机系统日历，无需手动导出；也可补充订阅链接。";
+    if (calDesc) calDesc.textContent = "可读取电脑上的日历，也可添加订阅链接。";
   } else if (cal?.state === "stale") {
     setCapChip($("#cap-calendar-state"), "使用缓存", "warn", cal.error || "");
     if (calDesc) calDesc.textContent = "暂时无法刷新远端日历，当前显示最近一次缓存。";
@@ -3339,12 +3337,12 @@ function renderCapabilities() {
     setCapChip($("#cap-calendar-state"), calSrc === "system" ? "未检测到日历" : "", calSrc === "system" ? "warn" : "");
     if (calDesc) {
       calDesc.textContent = calSrc === "system"
-        ? "未检测到本机系统日历账号；可切回「自动」并填写订阅链接。"
-        : "未检测到系统日历；可在下方填写 ICS 订阅链接。";
+        ? "未检测到系统日历，可切回「自动」并填写订阅链接。"
+        : "未检测到系统日历，可在下方填写订阅链接。";
     }
   } else {
     setCapChip($("#cap-calendar-state"), "");
-    if (calDesc) calDesc.textContent = "优先读取本机系统日历，无需手动导出；也可补充订阅链接。";
+    if (calDesc) calDesc.textContent = "可读取电脑上的日历，也可添加订阅链接。";
   }
 
   // Lyrics
@@ -3530,7 +3528,6 @@ function selectSettings(group) {
     const target = document.getElementById(button.getAttribute("aria-controls"));
     if (target) target.hidden = !active;
   }
-  if (group === "capabilities" && S.base) void loadCapabilities();
 }
 
 function syncHideDockControl() {
@@ -3563,7 +3560,6 @@ function renderTransferMode() {
 
 async function openSettings() {
   void refreshMacPermissions();
-  void loadCapabilities();
   const [settings, appSettings] = await Promise.all([api("GET", "/api/settings"), window.neos.appSettings()]);
   S.appSettings = appSettings;
   if (appSettings.theme && appSettings.theme !== S.themePref) applyTheme(appSettings.theme, { persist: false });
@@ -5065,7 +5061,7 @@ function connectEvents() {
         if (e.name && e.capability && typeof e.capability === "object") {
           S.capabilities[e.name] = e.capability;
           renderCapabilities();
-        } else if (S.view === "settings") {
+        } else if (S.view === "plugins") {
           void loadCapabilities();
         }
         break;

@@ -71,19 +71,7 @@ function createCapabilitiesHarness(platform = "win32") {
     return el;
   };
 
-  make("s-capabilities", "section").hidden = true;
-  make("s-general", "section");
   make("toast", "div").classList.add("hidden");
-
-  // Settings nav buttons
-  const navGeneral = new Element("button");
-  navGeneral.dataset.settings = "general";
-  navGeneral.setAttribute("aria-controls", "s-general");
-  navGeneral.setAttribute("aria-pressed", "true");
-  const navCaps = new Element("button");
-  navCaps.dataset.settings = "capabilities";
-  navCaps.setAttribute("aria-controls", "s-capabilities");
-  navCaps.setAttribute("aria-pressed", "false");
 
   // Weather
   make("cap-weather-state", "span").classList.add("chip", "hidden");
@@ -153,7 +141,6 @@ function createCapabilitiesHarness(platform = "win32") {
     querySelectorAll: sel => {
       if (sel === "#cap-calendar-source button[data-source]") return calSourceBtns;
       if (sel === "#cap-history-ttl button[data-ttl]") return historyTtlBtns;
-      if (sel === "#settings-nav button") return [navGeneral, navCaps];
       return [];
     },
   };
@@ -190,18 +177,16 @@ function createCapabilitiesHarness(platform = "win32") {
     byId,
     calSourceBtns,
     historyTtlBtns,
-    navGeneral,
-    navCaps,
     pickCalls,
     setNextPickedFile(v) { nextPickedFile = v; },
     setNextPickedFolder(v) { nextPickedFolder = v; },
   };
 }
 
-test("Settings HTML includes restrained 页面数据源 panel with system-calendar-first controls and opt-in typing privacy copy", () => {
+test("plugin forms replace the duplicate settings and source tabs and keep opt-in privacy controls", () => {
   const html = read("app/renderer/index.html");
-  assert.match(html, /data-settings="capabilities"\s+aria-controls="s-capabilities"/);
-  assert.match(html, /id="s-capabilities"/);
+  assert.doesNotMatch(html, /data-settings="capabilities"|data-plugin-tab|id="s-capabilities"/);
+  assert.match(html, /data-view="plugins">[\s\S]*?id="plugin-settings" hidden/);
   assert.match(html, /id="cap-weather-city"/);
   assert.match(html, /id="cap-weather-refresh"/);
   assert.match(html, /id="cap-calendar-source"[^>]*role="radiogroup"/);
@@ -278,19 +263,13 @@ test("loadCapabilities renders weather, calendar (system-first & states), lyrics
   assert.equal(h.byId.get("cap-typing-enabled").checked, false);
   assert.ok(h.byId.get("cap-typing-state").classList.contains("hidden"));
 
-  // Switching tab via selectSettings("capabilities") reveals panel and refreshes capabilities.
-  h.run('selectSettings("capabilities")');
-  assert.equal(h.byId.get("s-capabilities").hidden, false);
-  assert.equal(h.byId.get("s-general").hidden, true);
-  assert.equal(calls.length, 2);
-
-  // Incoming SSE `capability` event updates the open Settings panel live without waiting for reload.
+  // Live capability events update the plugin controls without reloading.
   let sseInstance = null;
   h.context.EventSource = class FakeEventSource {
     constructor(u) { this.url = u; this.readyState = 1; sseInstance = this; }
     close() { this.readyState = 2; }
   };
-  h.run('S.view = "settings"; connectEvents();');
+  h.run('S.view = "plugins"; connectEvents();');
   assert.ok(sseInstance && typeof sseInstance.onmessage === "function");
   sseInstance.onmessage({
     data: JSON.stringify({
@@ -630,7 +609,7 @@ test("neos_calendar.html distinguishes permission_required, empty, ready-no-item
     feeds: { calendar: { v: 1, rev: 3, state: "empty", value: null } },
     frame: { active: true, dt_ms: 0, inputs: [] },
   });
-  assert.equal(nodes.message.textContent, "未检测到系统日历，可在应用设置中配置订阅链接");
+  assert.equal(nodes.message.textContent, "未检测到日历，可在「插件 → 日程日历」添加订阅");
 
   await ctx.neos75Update({
     now: nowMs,

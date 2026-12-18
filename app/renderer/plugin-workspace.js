@@ -25,40 +25,15 @@ function pluginArtwork(topic) {
   return icon(paths[key] || paths.service);
 }
 
-function canSelectSource(contract, consumer) {
-  const providers = contract.providers;
-  if (!consumer) return contract.replaceable && providers.length > 1;
-  return !contract.host_only && providers.length > 0 &&
-    (!consumer.inherits || providers.length > 1 || providers[0].id !== "builtin");
-}
-
-function createPluginWorkspace({ showPlugin, showSource, showLinks, installExample }) {
+function createPluginWorkspace({ showPlugin, showLinks, installExample, parkSettings }) {
   const rail = $("#plugin-list");
   const detail = $("#plugin-detail");
   const search = $("#plugin-query");
-  const tabs = $$("#plugin-tabs button");
-  const selected = { plugins: "", sources: "" };
-  const offsets = { plugins: 0, sources: 0 };
-  const queries = { plugins: "", sources: "" };
-  let mode = "plugins", data, links = [];
+  let selected = "", data, links = [];
   let lastRender = "", lastDetail = "";
 
   function entryGroups() {
     const titles = keys => keys.map(key => widget(key)?.title || key);
-    if (mode === "sources") {
-      function sourceName(c) {
-        if (c.providers.length !== 1) return c.title;
-        const provider = data.plugins.find(p => p.id === c.providers[0].plugin);
-        return provider && provider.name !== c.title ? c.title + " · " + provider.name : c.title;
-      }
-      const sources = data.contracts.map(c => ({
-        id: c.id, name: sourceName(c), topic: c.topic || "service",
-        keywords: [...c.providers.map(p => p.name), ...titles(c.consumers.map(d => d.page))],
-        editable: !c.providers.length || canSelectSource(c) || c.consumers.some(d => canSelectSource(c, d)),
-        render: () => showSource(c, data),
-      }));
-      return [["可配置", sources.filter(c => c.editable)], ["默认连接", sources.filter(c => !c.editable)]];
-    }
     const entries = data.plugins.map(p => {
       const names = p.pages.map(page => page.file.slice(0, -5));
       const sources = data.contracts.filter(c => c.providers.some(s => s.plugin === p.id));
@@ -72,7 +47,7 @@ function createPluginWorkspace({ showPlugin, showSource, showLinks, installExamp
     });
     const groups = [
       ["自行安装", entries.filter(p => !p.bundled)],
-      ["随应用安装", entries.filter(p => p.bundled)],
+      ["内置插件", entries.filter(p => p.bundled)],
     ];
     if (links.length) groups.push(["外部服务", [{
       id: "/links", name: "已配对服务", topic: "service", keywords: links.map(l => l.name),
@@ -90,11 +65,9 @@ function createPluginWorkspace({ showPlugin, showSource, showLinks, installExamp
     for (const [label, items] of entryGroups()) {
       const matches = items.filter(item => [item.name, item.id, ...item.keywords]
         .some(text => text.toLowerCase().includes(query)));
-      const examples = label === "自行安装" ? (S.info?.examplePlugins || []).filter(example =>
-        !data.plugins.some(p => p.id === example.id) && example.name.toLowerCase().includes(query)) : [];
-      if (!matches.length && !examples.length) continue;
+      if (!matches.length) continue;
       const title = el("h3", "", label);
-      if (matches.length) title.append(el("span", "", matches.length));
+      title.append(el("span", "", matches.length));
       content.append(title);
       for (const item of matches) {
         const node = el("button", "plugin-entry");
@@ -108,18 +81,26 @@ function createPluginWorkspace({ showPlugin, showSource, showLinks, installExamp
           node.append(dot);
         }
         node.onclick = () => {
-          selected[mode] = item.id;
+          selected = item.id;
           display(item);
         };
         list.push(item);
         content.append(node);
       }
+    }
+    const examples = (S.info?.examplePlugins || []).filter(example =>
+      !data.plugins.some(p => p.id === example.id) && example.name.toLowerCase().includes(query));
+    if (examples.length) {
+      const fold = el("details", "ps-more plugin-examples");
+      fold.open = !!query;
+      fold.append(el("summary", "", "示例插件"));
       for (const example of examples) {
         const add = el("button", "plugin-entry plugin-example", "安装" + example.name + "示例");
         add.prepend(icon("M12 5v14M5 12h14"));
         add.onclick = () => act(() => installExample(example.folder));
-        content.append(add);
+        fold.append(add);
       }
+      content.append(fold);
     }
     function display(item) {
       for (const node of rail.querySelectorAll("[data-entry]")) {
@@ -128,59 +109,52 @@ function createPluginWorkspace({ showPlugin, showSource, showLinks, installExamp
         node.tabIndex = chosen ? 0 : -1;
         if (chosen && reveal) node.scrollIntoView({ block: "nearest" });
       }
-      const key = mode + "/" + item.id;
+      const key = item.id;
       if (lastDetail === key) return;
       const same = detail.dataset.key === key;
       const offset = same ? detail.scrollTop : 0;
-      const expanded = same && detail.querySelector("details[open]");
+      const expanded = same && detail.querySelector(".plugin-management[open]");
       const focus = same && detail.contains(previousFocus) && previousFocus instanceof HTMLElement
-        ? previousFocus.getAttribute("aria-label") || previousFocus.textContent : null;
+        ? previousFocus.id || previousFocus.getAttribute("aria-label") || previousFocus.textContent : null;
+      parkSettings(item.id);
       detail.replaceChildren(item.render());
       detail.dataset.key = lastDetail = key;
-      if (expanded && detail.querySelector("details")) detail.querySelector("details").open = true;
+      const management = detail.querySelector(".plugin-management");
+      if (expanded && management instanceof HTMLDetailsElement) management.open = true;
       detail.scrollTop = offset;
-      if (focus) [...detail.querySelectorAll("button, select, summary")].find(node =>
-        (node.getAttribute("aria-label") || node.textContent) === focus)?.focus({ preventScroll: true });
+      if (focus) [...detail.querySelectorAll("button, select, summary, input, textarea")].find(node =>
+        (node.id || node.getAttribute("aria-label") || node.textContent) === focus)?.focus({ preventScroll: true });
     }
     const offset = rail.scrollTop;
     rail.replaceChildren(content);
     rail.scrollTop = offset;
-    const current = list.find(item => item.id === selected[mode]) ||
+    const current = list.find(item => item.id === selected) ||
       list.find(item => !item.bundled && item.pages?.length > 1) ||
       list.find(item => !item.bundled && item.pages?.length) ||
       list.find(item => !item.bundled) || list.find(item => item.pages?.length > 1) || list[0];
     if (current) {
-      if (!query) selected[mode] = current.id;
+      if (!query) selected = current.id;
       display(current);
       if (focusId) [...rail.querySelectorAll("[data-entry]")].find(n => n.dataset.entry === focusId)?.focus({ preventScroll: true });
     } else {
       lastDetail = "";
+      parkSettings("");
       detail.replaceChildren(el("p", "dim plugin-empty", query ? "没有匹配的结果" : "暂无可显示的内容"));
     }
   }
 
-  function select(next, id = "") {
-    offsets[mode] = rail.scrollTop;
-    queries[mode] = search.value;
-    mode = next;
-    if (id) {
-      selected[mode] = id;
-      queries[mode] = "";
-    }
-    search.value = queries[mode];
-    search.placeholder = mode === "plugins" ? "搜索插件或页面" : "搜索数据源或页面";
-    search.setAttribute("aria-label", search.placeholder);
-    for (const tab of tabs) {
-      const active = tab.dataset.pluginTab === mode;
-      tab.setAttribute("aria-pressed", String(active));
-      tab.classList.toggle("active", active);
-    }
+  function select(id, manage = false) {
+    selected = id;
+    search.value = "";
     render(true);
-    if (id) detail.focus({ preventScroll: true });
-    else if (offsets[mode]) rail.scrollTop = offsets[mode];
+    const management = detail.querySelector(".plugin-management");
+    if (manage && management instanceof HTMLDetailsElement) {
+      management.open = true;
+      management.scrollIntoView({ block: "nearest" });
+    }
+    detail.focus({ preventScroll: true });
   }
 
-  for (const tab of tabs) tab.onclick = () => select(tab.dataset.pluginTab);
   search.oninput = () => { rail.scrollTop = 0; render(true); };
   search.onkeydown = e => {
     if (e.isComposing || !["ArrowDown", "Enter"].includes(e.key)) return;

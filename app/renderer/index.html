@@ -327,14 +327,110 @@
     <section class="view" data-view="plugins">
       <div class="view-head">
         <h2>插件</h2>
-        <div class="seg" id="plugin-tabs" role="group" aria-label="插件管理">
-          <button class="pill active" data-plugin-tab="plugins" aria-pressed="true">插件库</button>
-          <button class="pill" data-plugin-tab="sources" aria-pressed="false">数据源</button>
-        </div>
         <button class="pill primary" type="button" id="btn-install-plugin">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>
           安装插件
         </button>
+      </div>
+      <div id="plugin-settings" hidden>
+        <div class="page-service" id="plugin-media" hidden></div>
+        <div class="setting col cap-section" data-cap="weather">
+          <div class="cap-head">
+            <div>
+              <div class="cap-title"><span>默认城市</span><span class="chip hidden" id="cap-weather-state"></span></div>
+              <div class="dim">未指定城市的页面会使用这里的设置。</div>
+            </div>
+            <button type="button" class="pill ghost" id="cap-weather-refresh">立即刷新</button>
+          </div>
+          <div class="cap-row">
+            <label class="visually-hidden" for="cap-weather-city">默认城市</label>
+            <input class="field" type="text" id="cap-weather-city" placeholder="输入城市，如上海" autocomplete="off" spellcheck="false">
+            <button type="button" class="pill" id="cap-weather-save">保存</button>
+          </div>
+        </div>
+
+        <div class="setting col cap-section" data-cap="calendar">
+          <div class="cap-head">
+            <div>
+              <div class="cap-title"><span>日历设置</span><span class="chip hidden" id="cap-calendar-state"></span></div>
+              <div class="dim" id="cap-calendar-desc">可读取电脑上的日历，也可添加订阅链接。</div>
+            </div>
+            <button type="button" class="pill ghost" id="cap-calendar-refresh">立即刷新</button>
+          </div>
+          <div class="cap-inline">
+            <span class="cap-lbl" id="cap-calendar-source-lbl">日历来源</span>
+            <div class="seg" id="cap-calendar-source" role="radiogroup" aria-labelledby="cap-calendar-source-lbl">
+              <button type="button" class="pill active" data-source="auto" role="radio" aria-checked="true">自动（系统日历优先）</button>
+              <button type="button" class="pill" data-source="system" role="radio" aria-checked="false">仅系统日历</button>
+              <button type="button" class="pill" data-source="ics" role="radio" aria-checked="false">仅订阅链接</button>
+            </div>
+          </div>
+          <div class="cap-sub" id="cap-calendar-ics-box">
+            <div class="cap-row">
+              <label class="visually-hidden" for="cap-calendar-url">日历订阅链接（ICS URL）</label>
+              <input class="field" type="url" id="cap-calendar-url" placeholder="粘贴日历订阅链接" autocomplete="off" spellcheck="false">
+              <button type="button" class="pill" id="cap-calendar-url-save">保存</button>
+            </div>
+            <details class="cap-fold" id="cap-calendar-local-fold">
+              <summary>使用本地 .ics 文件</summary>
+              <div class="file-row">
+                <label class="visually-hidden" for="cap-calendar-path">本地 .ics 文件路径</label>
+                <input class="field" type="text" id="cap-calendar-path" placeholder="选择本地 .ics 文件" autocomplete="off" spellcheck="false">
+                <button type="button" class="pill" id="cap-calendar-pick">选择…</button>
+                <button type="button" class="pill ghost hidden" id="cap-calendar-path-clear">清除</button>
+              </div>
+            </details>
+          </div>
+        </div>
+
+        <div class="setting col cap-section" data-cap="lyrics">
+          <div class="cap-head">
+            <div>
+              <div class="cap-title"><span>歌词设置</span><span class="chip hidden" id="cap-lyrics-state"></span></div>
+              <div class="dim">优先使用本地歌词，找不到时可联网查找。</div>
+            </div>
+            <div class="cap-inline-switch">
+              <label class="cap-switch-lbl" for="cap-lyrics-online">允许联网查词</label>
+              <label class="switch"><input type="checkbox" id="cap-lyrics-online" role="switch" checked><i></i></label>
+            </div>
+          </div>
+          <div class="file-row">
+            <label class="visually-hidden" for="cap-lyrics-dir">本地歌词文件夹</label>
+            <input class="field" type="text" id="cap-lyrics-dir" placeholder="可选：本地歌词文件夹" autocomplete="off" spellcheck="false">
+            <button type="button" class="pill" id="cap-lyrics-pick">选择文件夹…</button>
+            <button type="button" class="pill ghost hidden" id="cap-lyrics-clear">清除</button>
+          </div>
+        </div>
+
+        <div class="setting col cap-section" data-cap="media_history">
+          <div class="cap-head">
+            <div>
+              <div class="cap-title"><label for="cap-history-enabled" class="setting-label">记录播放历史</label><span class="chip hidden" id="cap-history-state"></span></div>
+              <div class="dim">在封面流中显示最近播放的曲目和封面。</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="cap-history-enabled" data-plugin-toggle role="switch" checked><i></i></label>
+          </div>
+          <div class="cap-inline">
+            <div class="cap-inline-group">
+              <span class="cap-lbl" id="cap-history-ttl-lbl">保留时长</span>
+              <div class="seg" id="cap-history-ttl" role="radiogroup" aria-labelledby="cap-history-ttl-lbl">
+                <button type="button" class="pill" data-ttl="24" role="radio" aria-checked="false">24 小时</button>
+                <button type="button" class="pill active" data-ttl="168" role="radio" aria-checked="true">7 天</button>
+                <button type="button" class="pill" data-ttl="720" role="radio" aria-checked="false">30 天</button>
+                <button type="button" class="pill" data-ttl="0" role="radio" aria-checked="false">永久</button>
+              </div>
+            </div>
+            <button type="button" class="pill ghost" id="cap-history-clear" disabled>清空历史</button>
+          </div>
+        </div>
+
+        <div class="setting cap-section" data-cap="typing">
+          <div>
+            <div class="cap-title"><label for="cap-typing-enabled" class="setting-label">统计打字节奏</label><span class="chip hidden" id="cap-typing-state"></span></div>
+            <div class="dim">默认关闭。仅统计敲击频次，绝不记录键值或字符内容。</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="cap-typing-enabled" data-plugin-toggle role="switch"><i></i></label>
+        </div>
       </div>
       <div class="plugin-workspace">
         <div class="plugin-directory">
@@ -522,7 +618,6 @@
       <div class="view-head"><h2>应用设置</h2></div>
       <div class="settings-nav" id="settings-nav" role="group" aria-label="设置分类">
         <button data-settings="general" aria-controls="s-general" aria-pressed="true">外观与通用</button>
-        <button data-settings="capabilities" aria-controls="s-capabilities" aria-pressed="false">数据源设置</button>
         <button data-settings="permissions" aria-controls="s-mac-panel" aria-pressed="false">系统权限</button>
         <button data-settings="updates" aria-controls="s-updates" aria-pressed="false">更新与关于</button>
         <button data-settings="advanced" aria-controls="s-advanced" aria-pressed="false">高级</button>
@@ -541,106 +636,6 @@
             <label class="switch"><input type="checkbox" id="s-hide-dock" role="switch" aria-describedby="s-hide-dock-desc" checked><i></i></label></div>
           <div class="setting"><div><label for="s-run" class="setting-label">启动后自动开始显示</label><div class="dim">关闭后需在「屏幕页面」手动开启</div></div>
             <label class="switch"><input type="checkbox" id="s-run"><i></i></label></div>
-        </section>
-
-        <section class="panel narrow-panel" id="s-capabilities" aria-label="页面数据源" hidden>
-          <div class="setting col cap-section" data-cap="weather">
-            <div class="cap-head">
-              <div>
-                <div class="cap-title"><span>逐时天气</span><span class="chip hidden" id="cap-weather-state"></span></div>
-                <div class="dim">按默认城市拉取实况与逐小时温度，不会自动获取定位。</div>
-              </div>
-              <button type="button" class="pill ghost" id="cap-weather-refresh">立即刷新</button>
-            </div>
-            <div class="cap-row">
-              <label class="visually-hidden" for="cap-weather-city">默认城市</label>
-              <input class="field" type="text" id="cap-weather-city" placeholder="默认城市，如 香港、上海、Tokyo" autocomplete="off" spellcheck="false">
-              <button type="button" class="pill" id="cap-weather-save">保存</button>
-            </div>
-          </div>
-
-          <div class="setting col cap-section" data-cap="calendar">
-            <div class="cap-head">
-              <div>
-                <div class="cap-title"><span>日程日历</span><span class="chip hidden" id="cap-calendar-state"></span></div>
-                <div class="dim" id="cap-calendar-desc">优先读取本机系统日历，无需手动导出；也可补充订阅链接。</div>
-              </div>
-              <button type="button" class="pill ghost" id="cap-calendar-refresh">立即刷新</button>
-            </div>
-            <div class="cap-inline">
-              <span class="cap-lbl" id="cap-calendar-source-lbl">日历来源</span>
-              <div class="seg" id="cap-calendar-source" role="radiogroup" aria-labelledby="cap-calendar-source-lbl">
-                <button type="button" class="pill active" data-source="auto" role="radio" aria-checked="true">自动（系统日历优先）</button>
-                <button type="button" class="pill" data-source="system" role="radio" aria-checked="false">仅系统日历</button>
-                <button type="button" class="pill" data-source="ics" role="radio" aria-checked="false">仅订阅链接</button>
-              </div>
-            </div>
-            <div class="cap-sub" id="cap-calendar-ics-box">
-              <div class="cap-row">
-                <label class="visually-hidden" for="cap-calendar-url">日历订阅链接（ICS URL）</label>
-                <input class="field" type="url" id="cap-calendar-url" placeholder="可选：ICS 订阅链接（Google / iCloud / Outlook / 飞书 / 钉钉）" autocomplete="off" spellcheck="false">
-                <button type="button" class="pill" id="cap-calendar-url-save">保存</button>
-              </div>
-              <details class="cap-fold" id="cap-calendar-local-fold">
-                <summary>使用本地 .ics 文件</summary>
-                <div class="file-row">
-                  <label class="visually-hidden" for="cap-calendar-path">本地 .ics 文件路径</label>
-                  <input class="field" type="text" id="cap-calendar-path" placeholder="选择本地 .ics 文件" autocomplete="off" spellcheck="false">
-                  <button type="button" class="pill" id="cap-calendar-pick">选择…</button>
-                  <button type="button" class="pill ghost hidden" id="cap-calendar-path-clear">清除</button>
-                </div>
-              </details>
-            </div>
-          </div>
-
-          <div class="setting col cap-section" data-cap="lyrics">
-            <div class="cap-head">
-              <div>
-                <div class="cap-title"><span>同步歌词</span><span class="chip hidden" id="cap-lyrics-state"></span></div>
-                <div class="dim">优先读取本地 LRC 或 TTML 歌词，找不到时可联网查词。</div>
-              </div>
-              <div class="cap-inline-switch">
-                <label class="cap-switch-lbl" for="cap-lyrics-online">允许联网查词</label>
-                <label class="switch"><input type="checkbox" id="cap-lyrics-online" role="switch" checked><i></i></label>
-              </div>
-            </div>
-            <div class="file-row">
-              <label class="visually-hidden" for="cap-lyrics-dir">本地歌词文件夹</label>
-              <input class="field" type="text" id="cap-lyrics-dir" placeholder="可选：本地歌词文件夹" autocomplete="off" spellcheck="false">
-              <button type="button" class="pill" id="cap-lyrics-pick">选择文件夹…</button>
-              <button type="button" class="pill ghost hidden" id="cap-lyrics-clear">清除</button>
-            </div>
-          </div>
-
-          <div class="setting col cap-section" data-cap="media_history">
-            <div class="cap-head">
-              <div>
-                <div class="cap-title"><label for="cap-history-enabled" class="setting-label">播放历史</label><span class="chip hidden" id="cap-history-state"></span></div>
-                <div class="dim">记录最近播放的曲目与封面，供封面流等页面跨页与重启后保留。</div>
-              </div>
-              <label class="switch"><input type="checkbox" id="cap-history-enabled" role="switch" checked><i></i></label>
-            </div>
-            <div class="cap-inline">
-              <div class="cap-inline-group">
-                <span class="cap-lbl" id="cap-history-ttl-lbl">保留时长</span>
-                <div class="seg" id="cap-history-ttl" role="radiogroup" aria-labelledby="cap-history-ttl-lbl">
-                  <button type="button" class="pill" data-ttl="24" role="radio" aria-checked="false">24 小时</button>
-                  <button type="button" class="pill active" data-ttl="168" role="radio" aria-checked="true">7 天</button>
-                  <button type="button" class="pill" data-ttl="720" role="radio" aria-checked="false">30 天</button>
-                  <button type="button" class="pill" data-ttl="0" role="radio" aria-checked="false">永久</button>
-                </div>
-              </div>
-              <button type="button" class="pill ghost" id="cap-history-clear" disabled>清空历史</button>
-            </div>
-          </div>
-
-          <div class="setting cap-section" data-cap="typing">
-            <div>
-              <div class="cap-title"><label for="cap-typing-enabled" class="setting-label">打字节奏统计</label><span class="chip hidden" id="cap-typing-state"></span></div>
-              <div class="dim">默认关闭。仅统计敲击频次，绝不记录键值或字符内容。</div>
-            </div>
-            <label class="switch"><input type="checkbox" id="cap-typing-enabled" role="switch"><i></i></label>
-          </div>
         </section>
 
         <section class="panel narrow-panel" id="s-updates" hidden>

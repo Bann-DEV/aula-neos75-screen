@@ -123,9 +123,9 @@ window.render = () => {
   if (!month && !next) {
     if (env?.state === "permission_required") message = "请在系统设置中允许访问日历";
     else if (env?.state === "unauthorized") message = "未授权读取日历";
-    else if (env?.state === "disabled") message = "日程日历已在应用设置中关闭";
+    else if (env?.state === "disabled") message = "请在「插件 → 日程日历」启用日历";
     else if (env?.state === "error") message = "日历暂时无法更新";
-    else if (env?.state === "empty" || !data) message = "未检测到系统日历，可在应用设置中配置订阅链接";
+    else if (env?.state === "empty" || !data) message = "未检测到日历，可在「插件 → 日程日历」添加订阅";
     else message = "暂无后续日程";
   }
   $("message").hidden = !message;

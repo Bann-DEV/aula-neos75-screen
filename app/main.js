@@ -1104,9 +1104,12 @@ async function takeShots() {
   await run('document.querySelector(\'[data-entry="screen-calendar"]\')?.click()');
   await run("window.__shots.ready(15000)");
   await shot("32-single.png");
-  await run('document.querySelector("[data-plugin-tab=sources]").click()');
-  await run("window.__shots.ready(15000)");
-  await shot("33-sources.png");
+  for (const [id, file] of [["weather", "33-weather.png"], ["radio", "33-radio.png"],
+                            ["lyrics", "33-lyrics.png"], ["media-history", "33-history.png"], ["typing", "33-typing.png"]]) {
+    await run(`document.querySelector('[data-entry="screen-${id}"]').click()`);
+    await run("window.__shots.ready(15000)");
+    await shot(file);
+  }
   win.setSize(originalWidth, originalHeight);
   for (const [theme, file] of [["selene", "13-theme-selene.png"], ["venus", "14-theme-venus.png"], ["athena", "15-theme-athena.png"]]) {
     await run(`window.__shots.setTheme('${theme}'); window.__shots.view('keys')`);

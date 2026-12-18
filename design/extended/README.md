@@ -28,7 +28,7 @@
 
 底层按页订阅协议（[feeds.py](../../sdk/src/neos75screen/live/feeds.py)）与服务接口（[API.md](../../sdk/src/neos75screen/service/API.md)）现已泛化为完整平台：
 
-1. **内置数据源能力管理（`/api/capabilities`）**：服务端统一管理内置数据源（`weather`、`calendar`、`audio`、`lyrics`、`media_history`、`typing`），应用设置中的「页面数据源」提供统一的配置、开关、刷新与清空入口，CLI 提供 `neos75ctl capability list|set|refresh|clear`。
+1. **内置数据源能力管理（`/api/capabilities`）**：服务端统一管理内置数据源（`weather`、`calendar`、`audio`、`lyrics`、`media_history`、`typing`），桌面端在「插件」中提供相应的设置、开关、刷新与清空入口，CLI 提供 `neos75ctl capability list|set|refresh|clear`。
 2. **三类外部推送频道（`/api/widget/feeds/{channel}`）**：
    - `agent` / `agent:<名称>`：结构化 AI 任务进度与套餐用量。
    - `status` / `status:<名称>`：状态灯牌临时覆盖（`mode` + 可选 `sub` + `ttl`）。

@@ -87,11 +87,11 @@ window.render = () => {
     return;
   }
   if (env?.state === "disabled") {
-    showEmpty("逐时天气已在应用设置中关闭");
+    showEmpty("请在「插件 → 天气」启用天气");
     return;
   }
   if (!data) {
-    showEmpty(env?.state === "error" ? "天气暂时无法更新" : "在应用设置中填写默认城市，或在上方输入城市");
+    showEmpty(env?.state === "error" ? "天气暂时无法更新" : "请在「插件 → 天气」填写默认城市");
     return;
   }
   showEmpty("");

@@ -91,7 +91,7 @@ has the status bar; `<body data-status="off">` for pages without it), or none of
 
 正在播放的黑胶露出约 42% 的直径，中心孔藏在封套内。封套和圆形唱片标签使用同一张图片。标签随播放转动，暂停时定格，继续播放时从原来的角度转动。
 
-封面流居中显示当前专辑，订阅内置 `media_history` 数据源展示最近播放的最多四张不同历史封面（自动排除当前曲目，缺位用几何图案填充）。历史记录由服务端统一采集并持久化，支持跨页、切换唱机样式、播放器暂停清空及应用重启后保留；可在桌面端「应用设置 → 页面数据源 → 播放历史」或 `neos75ctl capability set|clear media_history` 调整保留时长或手动清空。脱离服务直接打开 HTML 时保留页面内离线回退。
+封面流居中显示当前专辑，订阅内置 `media_history` 数据源展示最近播放的最多四张不同历史封面（自动排除当前曲目，缺位用几何图案填充）。历史记录由服务端统一采集并持久化，支持跨页、切换唱机样式、播放器暂停清空及应用重启后保留；可在桌面端「插件 → 播放历史」或 `neos75ctl capability set|clear media_history` 调整保留时长或手动清空。脱离服务直接打开 HTML 时保留页面内离线回退。
 
 ## 通用渲染能力
 
@@ -125,7 +125,7 @@ has the status bar; `<body data-status="off">` for pages without it), or none of
 - 世界时钟按顺序读取逗号分隔的 IANA 时区，例如 `zones=北京=Asia/Shanghai,Asia/Tokyo,Europe/London,America/Los_Angeles`。名称可以省略。昼夜标记按当地 6 点和 18 点划分，时差以电脑所在时区为准。
 - 键位速查只消费已发生的键盘读取与写入缓存及电脑端旋钮配置，不会在渲染期间额外轮询 VIA，也不暴露宏正文或程序路径；首次使用前打开桌面端「键盘」页同步一次即可看到宏、高级键和层键位。
 - 「任务与额度」可用页面库的「复制 AI 提示词」接入，详见 [Skill 接入指南](../../.claude/skills/neos75-screen/references/agent-usage.md)。只看额度时选 `neos_agent?view=quota`。例如已用 60% 可推送 `neos75ctl feed push agent --source Codex --window "5 小时:60" --json`。任务和用量独立过期，`neos75ctl feed clear agent --part quota --json` 只清用量。
-- 逐时天气、日程日历、同步歌词、播放历史与打字节奏均可在桌面端「应用设置 → 页面数据源」或 `neos75ctl capability list|set|refresh|clear|action` 中管理：天气不会按 IP 自动定位；日历优先读取本机系统日历（可选 ICS 订阅链接或本地 `.ics` 文件，链接仅保留在服务端）；播放历史默认开启（保留 7 天，可改 24 小时 / 30 天 / 永久或随时清空）；打字节奏统计默认关闭，开启后仅传递无参敲击脉冲，绝不记录键值或字符。
-- Apple Music 播放时，Windows 通过系统媒体会话、macOS 通过「音乐」自动化或「系统媒体信息」获取曲目与进度。在「随歌」页按行显示歌词，逐字 TTML 会合并成行。可在「应用设置 → 页面数据源 → 同步歌词」指定文件夹，文件名可用 `歌手 - 歌名.ttml`、`歌名 - 歌手.lrc` 或 `歌名.lrc`，三种命名都支持两种扩展名。
+- 逐时天气、日程日历、同步歌词、播放历史与打字节奏均可在桌面端「插件」的对应详情页或 `neos75ctl capability list|set|refresh|clear|action` 中管理：天气不会按 IP 自动定位；日历优先读取本机系统日历（可选 ICS 订阅链接或本地 `.ics` 文件，链接仅保留在服务端）；播放历史默认开启（保留 7 天，可改 24 小时 / 30 天 / 永久或随时清空）；打字节奏统计默认关闭，开启后仅传递无参敲击脉冲，绝不记录键值或字符。
+- Apple Music 播放时，Windows 通过系统媒体会话、macOS 通过「音乐」自动化或「系统媒体信息」获取曲目与进度。在「随歌」页按行显示歌词，逐字 TTML 会合并成行。可在「插件 → 同步歌词」指定文件夹，文件名可用 `歌手 - 歌名.ttml`、`歌名 - 歌手.lrc` 或 `歌名.lrc`，三种命名都支持两种扩展名。
 - 本地文件优先。macOS 还会尝试只读匹配「音乐」已有的同步歌词缓存，缓存缺失或格式变化时会跳过。打开「允许联网查词」后，未匹配到本地歌词时会用歌名和歌手查询网易云音乐，Apple Music 曲目还可回退到 LRCLIB，查询时会附带可用的专辑和时长。关闭开关后仅使用本地来源。可用 `neos75ctl capability refresh lyrics --json` 重新匹配当前曲目。
 - 自定义页面可声明 `<body data-feeds="custom:myfeed">` 接入外部脚本推送（`neos75ctl feed push custom:myfeed --json '{"temp":26}'`），或声明 `<meta name="neos75:actions">` + `data-feeds="state:my_app" data-control="state:my_app"` 零后端代码实现跨重启持久化与硬件按键交互，均无需额外授权。
