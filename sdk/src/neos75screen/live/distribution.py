@@ -28,7 +28,7 @@ def _assets(design):
     for group in ("neos", "widgets"):
         base = design / group
         for path in sorted([*base.glob("*"), *(base / "third_party").rglob("*")]):
-            if path.is_file() and path.suffix in {".css", ".js", ".jpg", ".woff"}:
+            if path.is_file() and path.suffix in {".css", ".js", ".jpg", ".png", ".woff"}:
                 key = path.relative_to(design).as_posix()
                 assets[key] = path
     return assets

@@ -103,6 +103,8 @@ irm https://raw.githubusercontent.com/Tsukumi233/aula-neos75-screen/main/tools/b
 
 页面库还提供 Hi-Fi 表盘（`neos_hifi_clock`）、数码管时钟（`neos_nixie`）、时钟（`neos_clock`）、系统监控（`neos_system`）和本地图片、动图与视频播放（`neos_media`）。
 
+社区用户 **coolmanman** 提供的 **Pip-Boy 3000**（`neos_pipboy`）在「系统与键盘」分类下。用「屏幕上一项 / 下一项」切换系统监控、时钟和音乐波形，按「屏幕确认」切换荧光绿、琥珀黄和冰蓝。也可以在页面设置中用本地动图替换小人。
+
 「网络收音机」可搜索、导入和收藏电台，自选切页后是否继续播放。「画中画投屏」需手动开始，仅在该页显示时采集所选来源，切回后恢复，重启后需重新授权。
 
 也可以选用[专注计时、立体声电平、世界时钟和状态灯牌](design/neos/README.md)，或把「沉浸封面」切换为「大封套」与「黑胶唱盘」。这些选项不会改变默认轮播。

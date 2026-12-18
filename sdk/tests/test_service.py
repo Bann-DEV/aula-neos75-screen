@@ -1083,6 +1083,45 @@ def test_worldclock_offsets_overnight_and_bad_zone_offline() -> None:
 
 
 @browser
+def test_pipboy_controls_and_mascot_offline(tmp_path: Path) -> None:
+    info = next(w for w in catalog.widgets() if w["name"] == "neos_pipboy")
+    assert info["category"] == "system"
+    assert [v["options"]["color"] for v in info["variants"]] == ["green", "amber", "blue"]
+    assert {a["id"]: a["triggers"] for a in info["actions"]} == {
+        "next_tab": ["screen:next"], "prev_tab": ["screen:prev"], "next_color": ["screen:primary"],
+    }
+    sprite = Path(info["path"]).with_name("pipboy-walk.png")
+    custom = tmp_path / "头像 #1.png"
+    custom.write_bytes(sprite.read_bytes())
+    with contextlib.closing(cdp.launch(["--allow-file-access-from-files"])) as chrome, \
+            contextlib.closing(offline_tab(chrome, "neos_pipboy")) as tab:
+        state = "() => document.body.className"
+        health = "() => document.getElementById('v-health').textContent"
+        position = "() => document.getElementById('mascot-sprite').style.backgroundPosition"
+        initial = tab.evaluate(position)
+        cdp.update_widget(tab, {"has_media": False, "frame": page_frame("cw", dt=125, active=False)})
+        assert tab.evaluate(state) == "t-stat c-green" and tab.evaluate(position) == initial
+        assert tab.evaluate(health) == "SYS NOMINAL"
+        cdp.update_widget(tab, {"kb_charging": True, "frame": page_frame(dt=125)})
+        assert tab.evaluate(position) != initial and "CHARGING" in tab.evaluate(health)
+        cdp.update_widget(tab, {"temp": 86})
+        assert tab.evaluate(health) == "OVERHEAT!"
+        cdp.update_widget(tab, {"frame": page_frame("cw", actions=[{"action": "next_tab"}])})
+        assert tab.evaluate(state) == "t-data c-green"
+        cdp.update_widget(tab, {"frame": page_frame("cw", "press")})
+        assert tab.evaluate(state) == "t-radio c-amber"
+        assert tab.evaluate("() => document.getElementById('r-title').textContent") == "NO RADIO SIGNAL"
+        cdp.update_widget(tab, {"frame": page_frame(actions=[{"action": "prev_tab"}, {"action": "next_color"}])})
+        assert tab.evaluate(state) == "t-data c-blue"
+        tab.evaluate("o => neos75SetOptions(o)", {"tab": "stat", "color": "green", "mascot": str(custom)})
+        assert tab.evaluate(state) == "t-stat c-green"
+        visible = "() => document.getElementById('mascot-sprite').hidden && !document.getElementById('mascot-img').hidden"
+        assert tab.evaluate(visible)
+        tab.evaluate("() => neos75SetOptions({})")
+        assert tab.evaluate("() => !document.getElementById('mascot-sprite').hidden")
+
+
+@browser
 def test_onair_and_audio_variants_offline() -> None:
     with contextlib.closing(cdp.launch(["--allow-file-access-from-files"])) as chrome:
         with contextlib.closing(offline_tab(chrome, "neos_onair")) as tab:
@@ -1538,6 +1577,7 @@ def test_builtin_geometry_and_media_states_offline() -> None:
         "neos_cassette": tape, "retro_player": tape + ",.bar",
         "hifi_system": ".vu-meter,#eq,.fader,.fader .track",
         "neos_system": ".row,.track,.foot > div,.foot span",
+        "neos_pipboy": ".tabs,.limb,.limb-bar,#mascot-sprite,#fx-canvas,.hud-blk",
         "neos_clock": ".bg,.pill,.big",
         "neos_hifi_clock": "svg,#ticks,#nums",
         "neos_hifi_meters": ".vu,.fader,.fader .track",
@@ -2556,7 +2596,7 @@ def test_builtin_widget_credits_cover_msh_coolmanman_and_third_party() -> None:
     coolmanman_pages = {
         "neos_cover", "neos_pomodoro", "neos_vu", "neos_worldclock", "neos_onair",
         "neos_network", "neos_agent", "neos_weather", "neos_calendar", "neos_meeting",
-        "neos_keymap", "neos_lyrics", "neos_typing", "neos_aquarium", "neos_rain",
+        "neos_keymap", "neos_lyrics", "neos_typing", "neos_aquarium", "neos_rain", "neos_pipboy",
     }
     third_party_authors = {
         "neos_cassette": ("Tom Hazledine", "https://codepen.io/tomhazledine/pen/RwxeVw"),

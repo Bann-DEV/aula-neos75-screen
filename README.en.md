@@ -87,6 +87,8 @@ Music pages show system artwork first and replace it when a sharper copy is avai
 
 The library also includes an analog dial (`neos_hifi_clock`), a digital clock (`neos_nixie`), the stock-style clock and system monitor (`neos_clock`, `neos_system`), and a local image, GIF and video player (`neos_media`).
 
+**Pip-Boy 3000** (`neos_pipboy`), contributed by **coolmanman**, is in the System & Keyboard category. Use the previous and next screen actions to switch between system stats, the clock and a music visualizer. The primary action cycles through green, amber and blue. You can also choose a local animation to replace the walking character.
+
 [Focus timer, stereo peak meters, world clock and a status sign](design/neos/README.md) are optional. Immersive Cover also offers a centered sleeve and turntable view. The default rotation stays the same.
 
 By streaming only changed 16×16 tiles with an in-RAM page cache, small animations reach **~47 FPS**, 24-band audio spectrum **~13–17 FPS**, and page switching takes **~5 ms**.

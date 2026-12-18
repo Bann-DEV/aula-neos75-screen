@@ -1,0 +1,607 @@
+<!doctype html>
+<!-- AULA Neos75 · Pip-Boy 3000，原页由社区用户 coolmanman 提供。 -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Pip-Boy 3000</title>
+<meta name="neos75:title" content="Pip-Boy 3000">
+<meta name="neos75:description" content="在《辐射 4》风格的终端上查看系统负载、时间和音乐波形。">
+<meta name="neos75:category" content="system">
+<meta name="neos75:credits" content='[{"label":"页面提供","text":"社区用户 coolmanman"}]'>
+<meta name="neos75:options" content='[
+  {"key":"color","type":"select","label":"屏幕配色","quick":true,"default":"green","choices":[["green","荧光绿"],["amber","琥珀黄"],["blue","冰蓝"]]},
+  {"key":"tab","type":"select","label":"默认标签","default":"stat","choices":[["stat","STAT · 系统监控"],["data","DATA · 时钟状态"],["radio","RADIO · 音乐示波"]]},
+  {"key":"mascot","type":"file","label":"自定义图片或动图","accept":["gif","webp","apng","png","jpg","jpeg"]},
+  {"key":"mood","type":"select","label":"小人状态","default":"auto","choices":[["auto","自动联动"],["walk","行走"],["hot","过热"],["music","音乐律动"],["boost","充能"]]},
+  {"key":"vault","type":"text","label":"避难所编号","default":"75"},
+  {"key":"pill","type":"bool","label":"显示页码","on":"1","off":"","default":false}
+]'>
+<meta name="neos75:actions" content='[
+  {"id":"prev_tab","label":"上一标签","triggers":["screen:prev"]},
+  {"id":"next_tab","label":"下一标签","triggers":["screen:next"]},
+  {"id":"next_color","label":"切换配色","triggers":["screen:primary"]}
+]'>
+<link rel="stylesheet" href="neos.css">
+<style>
+  :root {
+    --c: #2aff64;
+    --c-bright: #5cff8a;
+    --c-dim: rgba(42, 255, 100, 0.36);
+    --c-fill: rgba(42, 255, 100, 0.16);
+    --c-glow: rgba(42, 255, 100, 0.55);
+    --bg-a: #0a2a12;
+    --bg-b: #051809;
+    --bg-c: #020b04;
+  }
+  body.c-amber {
+    --c: #ffb627;
+    --c-bright: #ffd166;
+    --c-dim: rgba(255, 182, 39, 0.38);
+    --c-fill: rgba(255, 182, 39, 0.16);
+    --c-glow: rgba(255, 182, 39, 0.52);
+    --bg-a: #291b06;
+    --bg-b: #160e03;
+    --bg-c: #090501;
+  }
+  body.c-blue {
+    --c: #38e8ff;
+    --c-bright: #80f3ff;
+    --c-dim: rgba(56, 232, 255, 0.38);
+    --c-fill: rgba(56, 232, 255, 0.16);
+    --c-glow: rgba(56, 232, 255, 0.52);
+    --bg-a: #07222b;
+    --bg-b: #031218;
+    --bg-c: #01080b;
+  }
+
+  body {
+    background: radial-gradient(ellipse at 50% 48%, var(--bg-a) 0%, var(--bg-b) 62%, var(--bg-c) 100%);
+    font-family: "Arial Narrow", "Roboto Condensed", "Consolas", MiSans, sans-serif;
+    color: var(--c);
+    text-shadow: 0 0 6px var(--c-glow);
+  }
+  /* CRT Scanlines + Vignette */
+  body::after {
+    content: "";
+    position: absolute; inset: 0; pointer-events: none; z-index: 30;
+    background:
+      repeating-linear-gradient(180deg, rgba(0,0,0,0.24) 0 1.5px, transparent 1.5px 3.5px),
+      radial-gradient(ellipse at center, transparent 58%, rgba(0,0,0,0.5) 100%);
+  }
+
+  /* Top notched Fallout 4 tab bar */
+  .tabs {
+    position: absolute; top: 8px; left: 16px; right: 16px; height: 28px;
+    display: flex; align-items: flex-end; justify-content: space-around;
+    font-size: 16px; font-weight: 700; letter-spacing: 0.08em; z-index: 5;
+  }
+  .tab {
+    color: var(--c-dim); padding: 2px 14px 4px; border: 2px solid transparent;
+    border-bottom: none; border-radius: 2px 2px 0 0;
+  }
+  .tab.on {
+    color: var(--c-bright);
+    border-color: var(--c);
+    background: var(--bg-b);
+    position: relative;
+    z-index: 6;
+  }
+  .top-rule {
+    position: absolute; top: 34px; left: 14px; right: 14px; height: 2px;
+    background: var(--c); box-shadow: 0 0 6px var(--c-glow); z-index: 4;
+  }
+  .top-tick-l, .top-tick-r {
+    position: absolute; top: 34px; width: 2px; height: 10px; background: var(--c); z-index: 4;
+  }
+  .top-tick-l { left: 14px; } .top-tick-r { right: 14px; }
+
+  .subtabs {
+    position: absolute; top: 42px; left: 26px;
+    display: flex; gap: 18px; font-size: 12px; letter-spacing: 0.1em; font-weight: 700;
+  }
+  .sub { color: var(--c-dim); }
+  .sub.on { color: var(--c-bright); }
+  #page-label {
+    position: absolute; right: 24px; top: 42px;
+    font: bold 12px Consolas, monospace; text-transform: uppercase;
+  }
+
+  /* Panels */
+  .panel { position: absolute; inset: 60px 14px 52px; display: none; }
+  body.t-stat #p-stat, body.t-data #p-data, body.t-radio #p-radio { display: block; }
+
+  /* STAT Panel: Center Mascot + 5 Limb Condition Bars */
+  #mascot-sprite {
+    position: absolute; left: 182px; top: 38px;
+    width: 88px; height: 172px;
+    background-image: url("pipboy-walk.png");
+    background-repeat: no-repeat;
+    background-size: 1408px 172px;
+    background-position: 0px 0px;
+    filter: drop-shadow(0 0 6px var(--c-glow));
+  }
+  #fx-canvas {
+    position: absolute; left: 120px; top: 14px; width: 212px; height: 210px;
+    pointer-events: none; z-index: 8;
+  }
+  #mascot-sprite.shake {
+    transform: translate(var(--sx, 0px), var(--sy, 0px));
+  }
+  .pip-tag.alert {
+    background: var(--c); color: #020b04; text-shadow: none;
+  }
+  #mascot-img {
+    position: absolute; left: 162px; top: 38px; width: 128px; height: 174px;
+    object-fit: contain;
+    mix-blend-mode: screen;
+    filter: drop-shadow(0 0 6px var(--c-glow));
+  }
+  body.c-amber #mascot-sprite, body.c-amber #mascot-img {
+    filter: hue-rotate(-78deg) saturate(1.45) brightness(1.12) drop-shadow(0 0 6px var(--c-glow));
+  }
+  body.c-blue #mascot-sprite, body.c-blue #mascot-img {
+    filter: hue-rotate(68deg) saturate(1.35) brightness(1.15) drop-shadow(0 0 6px var(--c-glow));
+  }
+  .limb {
+    position: absolute; width: 92px; display: flex; flex-direction: column; gap: 3px;
+  }
+  .limb-lbl {
+    display: flex; justify-content: space-between;
+    font-family: "Consolas", monospace; font-size: 11px; font-weight: 700;
+    color: var(--c-bright); font-variant-numeric: tabular-nums;
+  }
+  .limb-bar {
+    height: 8px; border: 1.5px solid var(--c); padding: 1px;
+    background: rgba(0,0,0,0.25); box-shadow: 0 0 5px var(--c-glow);
+  }
+  .limb-fill { height: 100%; background: var(--c); }
+  .mid-strip {
+    position: absolute; left: 4px; right: 4px; bottom: 0;
+    display: flex; justify-content: space-between; align-items: center;
+    font-family: "Consolas", monospace; font-size: 11.5px;
+  }
+  #v-clock-mini { position: absolute; left: 50%; transform: translateX(-50%); }
+  .pip-tag {
+    padding: 2px 8px; background: var(--c-fill); border: 1px solid var(--c);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 160px;
+  }
+
+  /* DATA Panel: Clock & Date */
+  .data-wrap {
+    height: 100%; display: flex; flex-direction: column; justify-content: center;
+    padding: 0 18px; gap: 16px;
+  }
+  .data-time {
+    font-family: "Consolas", monospace; font-size: 80px; font-weight: 700; line-height: 1;
+    color: var(--c-bright); letter-spacing: 0.02em; font-variant-numeric: tabular-nums;
+  }
+  .data-row {
+    display: flex; justify-content: space-between; font-family: "Consolas", monospace;
+    font-size: 14px; border-top: 1px solid var(--c-dim); padding-top: 12px;
+  }
+
+  /* RADIO Panel: Now Playing + Live Oscilloscope */
+  .radio-wrap {
+    height: 100%; display: flex; flex-direction: column; justify-content: space-between;
+    padding: 6px 10px 4px;
+  }
+  .radio-title {
+    font-size: 22px; font-weight: 700; color: var(--c-bright);
+    overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  }
+  .radio-sub {
+    font-family: "Consolas", monospace; font-size: 13px; color: var(--c);
+    opacity: 0.85; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  }
+  #scope {
+    width: 432px; height: 138px;
+    border: 1.5px solid var(--c); background: rgba(0,0,0,0.26);
+    box-shadow: inset 0 0 14px rgba(0,0,0,0.5);
+  }
+
+  /* Bottom 3-block Fallout 4 HUD Bar */
+  .hud-bot {
+    position: absolute; left: 14px; right: 14px; bottom: 10px; height: 34px;
+    display: grid; grid-template-columns: 122px 1fr 122px; gap: 6px;
+    font-family: "Consolas", monospace; font-variant-numeric: tabular-nums;
+  }
+  .hud-blk {
+    background: var(--c-fill); border-top: 2px solid var(--c);
+    padding: 0 10px; display: flex; align-items: center; justify-content: space-between;
+    font-size: 12.5px; font-weight: 700; color: var(--c-bright);
+  }
+  .mem-bar { flex: 1; height: 10px; margin-left: 8px; border: 1.5px solid var(--c); padding: 1px; }
+  .mem-fill { height: 100%; background: var(--c); }
+</style>
+</head>
+<body class="t-stat" data-status="off" data-pill="off" data-fps="15" data-max-fps="24" data-quality="78"
+      data-requires="system.stats@1" data-optional="clock.time@1 keyboard.status@1 media.now-playing@1 audio.spectrum@1"
+      data-preview-fields="title,artist,playing,has_media" data-watch="pipboy-walk.png" data-order="25"
+      data-audio data-knob-input data-live-options>
+  <div class="tabs">
+    <div class="tab on" id="tab-stat">STAT</div>
+    <div class="tab" id="tab-inv">INV</div>
+    <svg width="56" height="20" viewBox="0 0 56 20" style="margin-bottom:5px;flex-shrink:0">
+      <circle cx="28" cy="10" r="6" fill="none" stroke="currentColor" stroke-width="2.2"/>
+      <circle cx="28" cy="10" r="2" fill="currentColor"/>
+      <path d="M4 6h14M7 10h11M10 14h8M38 6h14M38 10h11M38 14h8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+    </svg>
+    <div class="tab" id="tab-data">DATA</div>
+    <div class="tab" id="tab-radio">RADIO</div>
+  </div>
+  <div class="top-rule"></div>
+  <div class="top-tick-l"></div>
+  <div class="top-tick-r"></div>
+  <span id="page-label"></span>
+
+  <div class="subtabs" id="subtabs">
+    <span class="sub on">STATUS</span>
+    <span class="sub">SPECIAL</span>
+    <span class="sub">PERKS</span>
+  </div>
+
+  <!-- STAT PANEL -->
+  <div class="panel" id="p-stat">
+    <div id="mascot-sprite"></div>
+    <img id="mascot-img" alt="" hidden>
+    <canvas id="fx-canvas" width="212" height="210"></canvas>
+
+    <div class="limb" style="left:180px;top:2px">
+      <div class="limb-lbl"><span>CPU</span><span id="v-cpu">34%</span></div>
+      <div class="limb-bar"><div class="limb-fill" id="b-cpu" style="width:34%"></div></div>
+    </div>
+    <div class="limb" style="left:18px;top:66px">
+      <div class="limb-lbl"><span>GPU</span><span id="v-gpu">52%</span></div>
+      <div class="limb-bar"><div class="limb-fill" id="b-gpu" style="width:52%"></div></div>
+    </div>
+    <div class="limb" style="right:18px;top:66px">
+      <div class="limb-lbl"><span>TEMP</span><span id="v-temp">56°C</span></div>
+      <div class="limb-bar"><div class="limb-fill" id="b-temp" style="width:56%"></div></div>
+    </div>
+    <div class="limb" style="left:18px;top:156px">
+      <div class="limb-lbl"><span>DISK</span><span id="v-disk">41%</span></div>
+      <div class="limb-bar"><div class="limb-fill" id="b-disk" style="width:41%"></div></div>
+    </div>
+    <div class="limb" style="right:18px;top:156px">
+      <div class="limb-lbl"><span>NET</span><span id="v-net">12.4M</span></div>
+      <div class="limb-bar"><div class="limb-fill" id="b-net" style="width:62%"></div></div>
+    </div>
+
+    <div class="mid-strip">
+      <span class="pip-tag" id="v-link">NEOS-75 · 2.4G</span>
+      <span id="v-clock-mini">21:42</span>
+      <span class="pip-tag" id="v-health">SYS NOMINAL</span>
+    </div>
+  </div>
+
+  <!-- DATA PANEL -->
+  <div class="panel" id="p-data">
+    <div class="data-wrap">
+      <div class="data-time" id="d-time">21:42:18</div>
+      <div class="data-row">
+        <span id="d-date">THURSDAY · DEC 17, 2026</span>
+        <span id="d-next">WEEK 51</span>
+      </div>
+      <div class="data-row">
+        <span id="d-sys">CPU 34% · GPU 52% · 56°C</span>
+        <span id="d-net">DL 12.4 MB/S</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- RADIO PANEL -->
+  <div class="panel" id="p-radio">
+    <div class="radio-wrap">
+      <div>
+        <div class="radio-title" id="r-title">DIAMOND CITY RADIO</div>
+        <div class="radio-sub" id="r-artist">SIGNAL LOCKED · 98.4 MHZ</div>
+      </div>
+      <canvas id="scope" width="432" height="138"></canvas>
+      <div style="display:flex;justify-content:space-between;font-family:monospace;font-size:11.5px">
+        <span id="r-pos">02:14</span>
+        <span id="r-state">BROADCAST LIVE</span>
+        <span id="r-dur">05:38</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- BOTTOM 3-BLOCK HUD -->
+  <div class="hud-bot">
+    <div class="hud-blk"><span>BAT</span><span id="h-bat">86/100</span></div>
+    <div class="hud-blk">
+      <span id="h-mem">MEM 61%</span>
+      <div class="mem-bar"><div class="mem-fill" id="h-mem-fill" style="width:61%"></div></div>
+    </div>
+    <div class="hud-blk"><span>TEMP</span><span id="h-temp">56°C</span></div>
+  </div>
+
+<script src="../widgets/data.js"></script>
+<script>
+(() => {
+  const TABS = ["stat", "data", "radio"];
+  const SUBTABS = {
+    stat: ["STATUS", "SPECIAL", "PERKS"],
+    data: ["CLOCK", "SYSTEM", "QUESTS"],
+    radio: ["BROADCAST", "SPECTRUM", "SIGNAL"]
+  };
+  const COLORS = ["green", "amber", "blue"];
+  const mSprite = document.getElementById("mascot-sprite");
+  const fxCanvas = document.getElementById("fx-canvas");
+  const fxCtx = fxCanvas.getContext("2d");
+  let boostMs = 0;
+  const mImg = document.getElementById("mascot-img");
+  const sCanvas = document.getElementById("scope");
+  const sCtx = sCanvas.getContext("2d");
+
+  let tab, color, lastTab, lastColor;
+  let animT = 0;
+
+  function themeHex() {
+    return color === "amber" ? "#ffb627" : color === "blue" ? "#38e8ff" : "#2aff64";
+  }
+
+  function handleInputs() {
+    const {options, frame} = DATA;
+    // Keep temporary navigation across unrelated option edits.
+    if (!tab || options.tab !== lastTab) {
+      lastTab = options.tab;
+      tab = TABS.includes(lastTab) ? lastTab : "stat";
+    }
+    if (!color || options.color !== lastColor) {
+      lastColor = options.color;
+      color = COLORS.includes(lastColor) ? lastColor : "green";
+      boostMs = 0;
+    }
+    if (!frame?.active) return;
+    const events = frame.actions?.length ? frame.actions : frame.inputs || [];
+    for (const {action, gesture} of events) {
+      if (action === "next_tab" || gesture === "cw") {
+        tab = TABS[(TABS.indexOf(tab) + 1) % TABS.length];
+      } else if (action === "prev_tab" || gesture === "ccw") {
+        tab = TABS[(TABS.indexOf(tab) + TABS.length - 1) % TABS.length];
+      } else if (action === "next_color" || gesture === "press") {
+        color = COLORS[(COLORS.indexOf(color) + 1) % COLORS.length];
+        boostMs = 2600;
+      }
+    }
+  }
+
+  // The file picker returns a native path, which may contain #, ? or %.
+  const mascotURL = widgetMemo(value => {
+    const path = (value || "").trim().replace(/\\/g, "/");
+    if (/^file:\/\//i.test(path)) return path;
+    if (!/^(?:[a-z]:\/|\/)/i.test(path)) return "";
+    return (path.startsWith("/") ? "file://" : "file:///") + encodeURI(path).replace(/[#?]/g, encodeURIComponent);
+  });
+  function showMascot() {
+    mImg.hidden = !mImg.naturalWidth;
+    mSprite.hidden = !mImg.hidden;
+  }
+  mImg.onload = mImg.onerror = showMascot;
+
+  // Effects over the sprite or the selected local image.
+  function drawFx(t, mode, spec) {
+    const ctx = fxCtx;
+    const w = fxCanvas.width, h = fxCanvas.height;
+    const col = themeHex();
+    ctx.clearRect(0, 0, w, h);
+    if (mode === "walk") return;
+
+    ctx.save();
+    ctx.strokeStyle = col;
+    ctx.fillStyle = col;
+    ctx.shadowColor = col;
+    ctx.shadowBlur = 6;
+    ctx.lineCap = "round";
+
+    if (mode === "hot") {
+      // Orbiting dizzy stars above Vault Boy's head
+      for (let i = 0; i < 3; i++) {
+        const a = t * 4.5 + i * (Math.PI * 2 / 3);
+        const sx = 106 + Math.cos(a) * 34;
+        const sy = 30 + Math.sin(a) * 4;
+        ctx.font = "bold 11px Consolas, monospace";
+        ctx.textAlign = "center";
+        ctx.globalAlpha = 0.65 + 0.35 * Math.sin(a);
+        ctx.fillText(i % 2 === 0 ? "★" : "✦", sx, sy);
+      }
+      // Falling CRT sweat drops on both sides of head
+      ctx.globalAlpha = 0.92;
+      for (let i = 0; i < 3; i++) {
+        const p = (t * 1.45 + i * 0.33) % 1;
+        const dx = i === 0 ? 58 : i === 1 ? 152 : 162;
+        const dy = 38 + p * 46;
+        ctx.globalAlpha = Math.sin(p * Math.PI);
+        ctx.beginPath();
+        ctx.moveTo(dx, dy - 6);
+        ctx.quadraticCurveTo(dx + 4, dy + 2, dx, dy + 4);
+        ctx.quadraticCurveTo(dx - 4, dy + 2, dx, dy - 6);
+        ctx.fill();
+      }
+      // Radiation / Overheat warning badge pulsing on right
+      const pulse = 0.5 + 0.5 * Math.sin(t * 9);
+      ctx.globalAlpha = 0.45 + 0.55 * pulse;
+      ctx.font = "bold 18px Consolas, monospace";
+      ctx.textAlign = "center";
+      ctx.fillText("☢", 174, 48);
+    } else if (mode === "music") {
+      // Floating CRT musical notes rising from both sides
+      const notes = ["♪", "♫", "♪", "♬"];
+      for (let i = 0; i < 4; i++) {
+        const p = (t * 0.65 + i * 0.25) % 1;
+        const side = i % 2 === 0 ? -1 : 1;
+        const nx = 106 + side * (56 + Math.sin(p * 6 + i) * 10);
+        const ny = 128 - p * 98;
+        ctx.globalAlpha = Math.sin(p * Math.PI) * 0.95;
+        ctx.font = "bold 16px Consolas, monospace";
+        ctx.textAlign = "center";
+        ctx.fillText(notes[i], nx, ny);
+      }
+      // Compact spectrum beneath the feet
+      const bass = spec?.length >= 3 ? (spec[0] + spec[1] + spec[2]) / 3 : 0;
+      ctx.globalAlpha = 0.72;
+      ctx.lineWidth = 1.8;
+      for (let b = 0; b < 9; b++) {
+        const v = spec?.[b * 2] ?? 0;
+        const bh = Math.max(3, Math.round(v * 13 * (0.7 + bass * 0.6)));
+        const bx = 56 + b * 12;
+        ctx.fillRect(bx, 208 - bh, 6, bh);
+      }
+    } else if (mode === "boost") {
+      // Expanding Vault-Tec energy rings + lightning sparks + OK badge
+      for (let i = 0; i < 2; i++) {
+        const p = (t * 0.9 + i * 0.5) % 1;
+        ctx.globalAlpha = (1 - p) * 0.75;
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.ellipse(106, 118, 44 + p * 44, 66 + p * 26, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      // Floating badge and lightning bolts
+      ctx.globalAlpha = 0.95;
+      ctx.font = "bold 14px Consolas, monospace";
+      ctx.textAlign = "center";
+      const bob = Math.sin(t * 6) * 3;
+      ctx.fillText("⚡", 48, 72 + bob);
+      ctx.fillText("⚡", 164, 72 - bob);
+      ctx.strokeRect(146, 20 + bob, 56, 22);
+      ctx.font = "bold 12px Consolas, monospace";
+      ctx.fillText("OK! +1", 174, 35 + bob);
+    }
+    ctx.restore();
+  }
+
+  // Live Fallout Radio Oscilloscope
+  function drawScope(t, playing) {
+    const w = sCanvas.width, h = sCanvas.height;
+    const col = themeHex();
+    sCtx.clearRect(0, 0, w, h);
+
+    // Fine graticule grid
+    sCtx.strokeStyle = col;
+    sCtx.globalAlpha = 0.14;
+    sCtx.lineWidth = 1;
+    for (let x = 36; x < w; x += 36) { sCtx.beginPath(); sCtx.moveTo(x, 0); sCtx.lineTo(x, h); sCtx.stroke(); }
+    for (let y = 28; y < h; y += 28) { sCtx.beginPath(); sCtx.moveTo(0, y); sCtx.lineTo(w, y); sCtx.stroke(); }
+
+    // Audio-reactive waveform
+    sCtx.globalAlpha = 1;
+    sCtx.strokeStyle = col;
+    sCtx.lineWidth = 2.2;
+    sCtx.beginPath();
+    const spec = DATA.spec || [];
+    const mid = h / 2;
+    for (let x = 0; x <= w; x += 4) {
+      const u = x / w;
+      const bi = Math.min(23, Math.floor(u * 24));
+      const amp = playing ? (0.15 + (spec[bi] || 0) * 0.75) : 0.04;
+      const env = Math.sin(u * Math.PI);
+      const y = mid + Math.sin(u * 22 + t * 9) * (mid - 14) * amp * env
+                    + Math.cos(u * 48 - t * 14) * 10 * amp * env;
+      if (x === 0) sCtx.moveTo(x, y); else sCtx.lineTo(x, y);
+    }
+    sCtx.stroke();
+  }
+
+  const LINK_MAP = { 1: "BT1", 2: "BT2", 3: "BT3", 4: "2.4G", 5: "WIRED" };
+
+  window.render = () => {
+    handleInputs();
+    widgetDOM.text(document.getElementById("page-label"), DATA.options.pill === "1" ? DATA.page_label : "");
+    widgetDOM.attr(document.body, "class", `t-${tab} c-${color}`);
+    for (const name of TABS) {
+      document.getElementById("tab-" + name).classList.toggle("on", name === tab);
+    }
+    const subs = document.getElementById("subtabs").children;
+    SUBTABS[tab].forEach((label, i) => widgetDOM.text(subs[i], label));
+
+    const dtMs = widgetFrameMs(150);
+    if (dtMs > 0) {
+      animT += dtMs / 1000;
+      if (boostMs > 0) boostMs = Math.max(0, boostMs - dtMs);
+    }
+
+    // Telemetry values
+    const cpu = Math.max(0, Math.min(100, Math.round(DATA.cpu || 0)));
+    const gpu = DATA.gpu != null ? Math.max(0, Math.min(100, Math.round(DATA.gpu))) : null;
+    const mem = Math.max(0, Math.min(100, Math.round(DATA.mem || 0)));
+    const disk = Math.max(0, Math.min(100, Math.round(DATA.disk || 0)));
+    const temp = DATA.temp != null ? Math.round(DATA.temp) : null;
+    const net = Number(DATA.net || 0);
+    // Bottom HUD is common to all three tabs.
+    const bat = DATA.kb_battery != null ? Math.round(DATA.kb_battery) : "--";
+    widgetDOM.text(document.getElementById("h-bat"), `${bat}/100`);
+    widgetDOM.text(document.getElementById("h-mem"), `MEM ${mem}%`);
+    widgetDOM.style(document.getElementById("h-mem-fill"), "width", mem + "%");
+    widgetDOM.text(document.getElementById("h-temp"), `${temp ?? "--"}°C`);
+
+    if (tab === "stat") {
+      const moodOpt = DATA.options.mood || "auto";
+      const autoHot = (temp != null && temp >= 80) || cpu >= 90 || (gpu != null && gpu >= 90);
+      const autoMusic = Boolean(DATA.has_media && DATA.playing);
+      const autoBoost = Boolean(DATA.kb_charging || boostMs > 0);
+      const mode = moodOpt !== "auto"
+        ? moodOpt
+        : autoHot ? "hot" : autoBoost ? "boost" : autoMusic ? "music" : "walk";
+
+      widgetDOM.text(document.getElementById("v-cpu"), cpu + "%");
+      widgetDOM.style(document.getElementById("b-cpu"), "width", cpu + "%");
+      widgetDOM.text(document.getElementById("v-gpu"), gpu != null ? gpu + "%" : "--");
+      widgetDOM.style(document.getElementById("b-gpu"), "width", (gpu ?? 0) + "%");
+      widgetDOM.text(document.getElementById("v-temp"), temp != null ? temp + "°C" : "--");
+      widgetDOM.style(document.getElementById("b-temp"), "width", temp != null ? Math.min(100, temp) + "%" : "0%");
+      widgetDOM.text(document.getElementById("v-disk"), disk + "%");
+      widgetDOM.style(document.getElementById("b-disk"), "width", disk + "%");
+      widgetDOM.text(document.getElementById("v-net"), net.toFixed(1) + "M");
+      widgetDOM.style(document.getElementById("b-net"), "width", Math.min(100, Math.round(net * 5)) + "%");
+
+      const link = LINK_MAP[DATA.kb_link] || "--";
+      const vaultNum = String(DATA.options.vault || "75").trim() || "75";
+      widgetDOM.text(document.getElementById("v-link"), `VAULT-${vaultNum} · ${link}`);
+      widgetDOM.text(document.getElementById("v-clock-mini"), (DATA.time || "00:00").slice(0, 5));
+      const healthEl = document.getElementById("v-health");
+      const healthTxt = mode === "hot" ? "OVERHEAT!" : mode === "boost" ? (DATA.kb_charging ? "CHARGING ⚡" : "POWER UP")
+                      : mode === "music" ? "RADIO SYNC" : "SYS NOMINAL";
+      widgetDOM.text(healthEl, healthTxt);
+      healthEl.classList.toggle("alert", mode === "hot" && Math.floor(animT * 3) % 2 === 0);
+
+      const src = mascotURL(DATA.options.mascot);
+      if (src !== (mImg.getAttribute("src") || "")) {
+        widgetDOM.image(mImg, src);
+        showMascot();
+      }
+      if (!mSprite.hidden) {
+        // Adaptive walk cadence: relaxed when idle, brisk when loaded/hot, bouncy with music
+        const walkFps = mode === "hot" ? 15 : mode === "music" ? 12 : (cpu > 60 ? 13 : 9);
+        const frameIdx = Math.floor(animT * walkFps) % 16;
+        widgetDOM.style(mSprite, "background-position", `-${frameIdx * 88}px 0px`);
+        mSprite.classList.toggle("shake", mode === "hot");
+        if (mode === "hot") {
+          widgetDOM.style(mSprite, "--sx", Math.round(Math.sin(animT * 34) * 1.5) + "px");
+          widgetDOM.style(mSprite, "--sy", Math.round(Math.sin(animT * 28)) + "px");
+        }
+      }
+      drawFx(animT, mode, DATA.spec);
+    } else if (tab === "data") {
+      widgetDOM.text(document.getElementById("d-time"), DATA.time || "00:00:00");
+      widgetDOM.text(document.getElementById("d-date"), `${(DATA.weekday || "").toUpperCase()} · ${(DATA.month || "").slice(0,3).toUpperCase()} ${DATA.day || ""}, ${DATA.year || ""}`);
+      widgetDOM.text(document.getElementById("d-next"), (DATA.next || "READY").toUpperCase());
+      widgetDOM.text(document.getElementById("d-sys"), `CPU ${cpu}% · GPU ${gpu ?? "--"}% · ${temp ?? "--"}°C`);
+      widgetDOM.text(document.getElementById("d-net"), `DL ${net.toFixed(1)} MB/S`);
+    } else if (tab === "radio") {
+      const playing = DATA.has_media && DATA.playing;
+      widgetDOM.text(document.getElementById("r-title"), DATA.has_media ? (DATA.title || "UNKNOWN TRACK") : "NO RADIO SIGNAL");
+      widgetDOM.text(document.getElementById("r-artist"), DATA.has_media ? (DATA.artist || DATA.app || "BROADCAST") : "STANDBY · TUNING...");
+      widgetDOM.text(document.getElementById("r-pos"), DATA.has_media ? mmss(DATA.pos || 0) : "0:00");
+      widgetDOM.text(document.getElementById("r-dur"), DATA.has_media && DATA.dur ? mmss(DATA.dur) : "--:--");
+      widgetDOM.text(document.getElementById("r-state"), playing ? "BROADCAST LIVE" : DATA.has_media ? "PAUSED" : "IDLE");
+      drawScope(playing ? animT : 0, playing);
+    }
+  };
+
+  render();
+})();
+</script>
+<script src="status.js"></script>
+</body>
+</html>

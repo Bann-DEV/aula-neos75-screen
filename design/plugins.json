@@ -245,6 +245,7 @@
     "pages": [
       "neos/neos_system.html",
       "neos/neos_hifi_meters.html",
+      "neos/neos_pipboy.html",
       "widgets/hifi_system.html"
     ]
   },
