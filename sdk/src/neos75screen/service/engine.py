@@ -624,7 +624,7 @@ class Engine:
         caps_changed = updated.capabilities != self.settings.capabilities
         updated.save(self.settings_path)
         self.settings = updated
-        if changes.keys() & {"standby", "automation"} and self._runner is not None:
+        if "automation" in changes and self._runner is not None:
             self._runner.request_repaint()
         if grants_changed:
             self.feed_policy.set_grants(updated.feed_grants)

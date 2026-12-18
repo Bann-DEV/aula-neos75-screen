@@ -23,7 +23,7 @@ function addPageChoices(select, prefix, selected) {
 }
 
 const screenRules = (() => {
-  const labels = { idle:"空闲秒数", locked:"已锁定", display_off:"显示器熄灭", event:"新通知", playing:"正在播放", app:"应用", title:"标题", artist:"歌手", state:"任务状态",
+  const labels = { inactive:"锁定或显示器熄灭", idle:"无操作", idle_quiet:"无操作", locked:"已锁定", display_off:"显示器熄灭", event:"新通知", playing:"正在播放", app:"应用", title:"标题", artist:"歌手", state:"任务状态",
     project:"项目", items:"日程", phase:"计时阶段", focusing:"专注状态", gpu:"GPU 占用率", cpu:"CPU 占用率",
     mem:"内存占用率", temp:"温度", muted:"静音", volume:"音量", mode:"状态", up:"上传速度", down:"下载速度" };
   const actions = {page:"临时显示", saver:"显示屏保", banner:"顶部提醒", off:"关闭背光", hold:"保持亮屏", status:"同步状态"};
@@ -38,9 +38,10 @@ const screenRules = (() => {
     "focus.timer@1/phase":{work:"专注", break:"短休", long:"长休"},
     "desktop.session@1/display_off":{true:"已熄灭", false:"已点亮"},
     "desktop.session@1/locked":{true:"已锁定"},
+    "desktop.session@1/inactive":{true:"锁定或显示器熄灭"},
   };
   let draft, sources, generation = 0;
-  const isPage = effect => effect === "page" || effect === "saver";
+  const isPage = action => action === "page" || action === "saver";
 
   function selector(label, values, selected, set) {
     const input = el("select", "field");
@@ -57,178 +58,498 @@ const screenRules = (() => {
     return b;
   }
   function sourceId(rule) { return rule.contract + "/" + rule.source; }
-  function describe(rule) {
+  function symbol(action) {
+    const paths = {
+      page:"M3 4h18v13H3zM8 21h8M12 17v4",
+      saver:"M3 4h18v16H3zM3 17l6-7 5 5 3-3 4 5M16 8h.1",
+      off:"M12 3v9M6 6a9 9 0 1 0 12 0",
+      banner:"M5 17h14l-1-4V9a6 6 0 0 0-12 0v4zM10 20h4",
+      hold:"M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2M17 12a5 5 0 1 0-10 0 5 5 0 1 0 10 0",
+      status:"M12 12a4 4 0 1 0 0-8 4 4 0 1 0 0 8M4 21a8 6 0 0 1 16 0",
+      wait:"M12 7v5l3 2M21 12a9 9 0 1 0-18 0 9 9 0 1 0 18 0",
+    };
+    const badge = el("span", "step-icon " + action);
+    badge.append(icon(paths[action]));
+    return badge;
+  }
+
+  function saverOptions(step, row) {
+    const {name, options} = splitEntry(step.target);
+    const scene = name === "neos_aquarium" ? "aquarium" : name === "neos_rain" ? "rain" : "";
+    const controls = el("div", "saver-controls");
+    const update = changes => {
+      step.target = joinEntry(name, {...options, ...changes});
+      Object.assign(options, changes);
+      if (preview.open) showPreview();
+      updatePin();
+    };
+    if (scene === "aquarium") {
+      controls.append(selector("水族箱配色", {coral:"珊瑚暖海", blue:"深海幽蓝", jade:"终端翠绿", amber:"琥珀复古"},
+        options.water || "coral", water => update({water})),
+        selector("时钟", {1:"显示时钟", 0:"隐藏时钟"}, options.clock ?? "1", clock => update({clock})));
+    } else if (scene === "rain") {
+      controls.append(selector("字符配色", {green:"荧光绿", ice:"冰蓝", amber:"琥珀橙"},
+        options.ink || "green", ink => update({ink})));
+    }
+    const preview = el("details", "saver-preview");
+    preview.append(el("summary", "", "预览屏保"));
+    const pin = button("加入旋钮循环", async () => {
+      pin.disabled = true;
+      const result = await setPagesFrom(api("POST", "/api/pages/add", {entry:step.target}), "已加入旋钮循环");
+      pin.textContent = result ? "已加入循环" : "添加失败，请重试";
+      pin.disabled = !!result;
+    }, "pill");
+    function updatePin() {
+      const added = S.pages.some(p => p.entry === step.target);
+      pin.disabled = added || S.pages.length >= 8;
+      pin.textContent = added ? "已加入循环" : pin.disabled ? "循环已满" : "加入旋钮循环";
+    }
+    updatePin();
+    const box = el("div", "mirror");
+    preview.append(box, pin);
+    preview.ontoggle = showPreview;
+    function showPreview() {
+      box.replaceChildren();
+      if (!preview.open) return;
+      if (!scene) {
+        const img = el("img");
+        img.src = previewUrl(step.target, "Page 7");
+        img.alt = "屏保预览";
+        box.append(img);
+        return;
+      }
+      const canvas = el("canvas");
+      canvas.width = 480;
+      canvas.height = 360;
+      box.append(canvas);
+      const draw = createScreenScene(canvas, scene, options.water || options.ink ||
+        (scene === "rain" ? "green" : "coral"), options.clock !== "0");
+      function tick() {
+        if (!canvas.isConnected || !$("#scene-panel").open || !preview.open || document.hidden) return;
+        draw.advance(.1);
+        if (!matchMedia("(prefers-reduced-motion: reduce)").matches) setTimeout(tick, 100);
+      }
+      tick();
+    }
+    controls.append(preview);
+    if (!scene) controls.append(el("span", "dim", "锁定时自动息屏"));
+    row.append(controls);
+  }
+
+  const durationText = value => +value % 60 === 0 ? (+value / 60) + " 分钟" : value + " 秒";
+  const locked = rule => rule.source === "builtin" && rule.contract === "desktop.session@1" && rule.field === "locked";
+  const actionLabels = {...actions, wait:"等待"};
+  function describe(item) {
+    const rule = item.trigger;
     const source = sources[sourceId(rule)];
     const values = choices[rule.contract + "/" + rule.field];
-    const condition = values?.[rule.value] || (rule.op === "event" ? (rule.value === "*" ? "每次" : rule.value) :
+    const condition = rule.contract === "desktop.session@1" && rule.field.startsWith("idle") ? "无操作 " + durationText(rule.value) : values?.[rule.value] || (rule.op === "event" ? (rule.value === "*" ? "每次" : rule.value) :
       rule.op === "soon" ? rule.value + " 分钟内开始" : (labels[rule.field] || rule.field) + operators[rule.op] + rule.value);
     const when = source ? source.name + " · " + condition : "数据源已移除";
-    const target = isPage(rule.effect) ? widget(splitEntry(rule.target).name)?.title || "页面已移除" :
-      rule.effect === "status" ? modes[rule.target] : rule.target === "{text}" ? "通知内容" : rule.target;
-    return [when, actions[rule.effect] + (target ? " · " + target : "")];
+    const result = item.steps.map(({action, target, seconds}) => {
+      if (action === "wait") return "等待 " + durationText(seconds);
+      const text = isPage(action) ? widget(splitEntry(target).name)?.title || "页面已移除" :
+        action === "status" ? modes[target] : target === "{text}" ? "通知内容" : target;
+      return actions[action] + (text ? " · " + text : "");
+    }).join(" → ");
+    return [item.name || when, item.name ? when + " → " + result : result];
   }
-  function editor(rule, index) {
-    const box = el("div", "rule-editor");
-    const source = sources[sourceId(rule)];
-    const update = changes => { Object.assign(rule, changes); draw(index); };
-    const row = (title, ...fields) => {
-      const line = el("div", "rule-row");
-      line.append(el("span", "dim", title), ...fields);
-      box.append(line);
+
+  function grip(label, index, move) {
+    const handle = button("", null, "sort-handle");
+    handle.append(el("span", "grip"));
+    handle.title = label + "，可拖动或按上下方向键排序";
+    handle.setAttribute("aria-label", handle.title);
+    handle.onkeydown = e => {
+      if (!["ArrowUp", "ArrowDown"].includes(e.key)) return;
+      e.preventDefault();
+      move(index, index + (e.key === "ArrowUp" ? -1 : 1));
     };
-    const names = Object.fromEntries(Object.entries(sources).map(([k,v]) => [k, v.name]));
-    if (!source) names[sourceId(rule)] = "数据源已移除";
-    const fields = Object.fromEntries((source?.fields || [rule.field]).map(k => [k,labels[k] || k]));
-    row("当", selector("数据源", names, sourceId(rule), id => update(condition(sources[id]))),
-      selector("信号", fields, rule.field, field => update(condition(source, field))));
-    function input(key, title, numeric = false) {
-      const field = el("input", "field");
-      field.type = numeric ? "number" : "text";
-      field.required = true;
-      field.value = rule[key];
-      field.setAttribute("aria-label", title);
-      if (numeric) {
-        field.min = key === "duration" ? "1" : "0";
-        field.max = key === "duration" ? "60" : "600";
-      } else field.maxLength = key === "target" ? 100 : 256;
-      field.oninput = () => {
-        rule[key] = numeric ? +field.value : field.value;
-        const summary = box.parentElement.querySelector(".rule-result");
-        summary.textContent = describe(rule)[1];
-      };
-      return field;
-    }
-    const choicesForField = choices[rule.contract + "/" + rule.field];
-    const notification = rule.source === "builtin" && rule.contract === "desktop.notification@1";
-    if (choicesForField) {
-      row("条件", selector("条件", choicesForField, rule.value, value => update({value, op:value.includes(",") ? "in" : "eq"})));
-    } else if (notification) {
-      const value = input("value", "通知来源");
-      row("来源", selector("通知筛选", {any:"所有来源", filter:"指定来源"}, rule.value === "*" ? "any" : "filter",
-        kind => update({value:kind === "any" ? "*" : ""})), ...(rule.value === "*" ? [] : [value]));
-    } else {
-      const value = input("value", "比较值");
-      value.placeholder = rule.op === "in" ? "用英文逗号分隔" : "比较值";
-      const ops = rule.contract === "calendar.events@1" && rule.field === "items" ? {soon: operators.soon} :
-        Object.fromEntries(Object.entries(operators).filter(([k]) => k !== "soon" && (k !== "event" || rule.source !== "builtin")));
-      row("条件", selector("条件", ops, rule.op, op => update({op, value:op === "event" ? "*" : rule.value})),
-        ...(rule.op === "event" ? [] : [value]));
-    }
-    const allowed = rule.source === "builtin" && rule.contract === "desktop.session@1" && rule.field === "locked" ? {off:actions.off} : actions;
-    const effect = selector("联动动作", allowed, rule.effect, effect =>
-      update({effect, target: isPage(effect) ? S.widgets[0]?.name : effect === "status" ? "focus" :
-        effect === "banner" && rule.op === "event" ? "{text}" : ""}));
-    const targets = [];
-    if (isPage(rule.effect)) {
-      const pages = selector("临时显示页面", {}, rule.target, target => update({target}));
-      addPageChoices(pages, "", rule.target);
-      targets.push(pages);
-    } else if (rule.effect === "banner" && rule.op === "event") {
-      targets.push(selector("提醒内容", {original:"显示通知原文", custom:"自定义提醒"},
-        rule.target === "{text}" ? "original" : "custom", kind => update({target:kind === "original" ? "{text}" : "收到新通知"})));
-    } else if (rule.effect === "banner") targets.push(input("target", "提醒内容"));
-    else if (rule.effect === "status") targets.push(selector("状态", modes, rule.target, target => update({target})));
-    row("就", effect, ...targets);
-    if (rule.effect === "banner" && rule.op === "event" && rule.target !== "{text}") {
-      row("内容", input("target", "提醒文字"));
-    }
-    const timing = el("details", "rule-timing");
-    timing.append(el("summary", "", "时间与优先级"));
-    for (const [key, title] of [["enter","持续满足"], ["exit","退出延迟"], ["duration","提醒时长"]]) {
-      if (rule.op === "event" ? key !== "duration" : key === "duration" && rule.effect !== "banner") continue;
-      const label = el("label", "", key === "duration" ? "生效时长" : title);
-      label.append(input(key, title, true), el("span", "dim", "秒"));
-      timing.append(label);
-    }
-    if (index) timing.append(button("移到最前", () => {
-      draft.rules.splice(index, 1); draft.rules.unshift(rule); draw(0);
-    }));
-    box.append(timing);
-    const buttons = el("div", "rule-buttons");
-    buttons.append(button("删除规则", () => { draft.rules.splice(index, 1); draw(); }, "pill ghost danger"),
-      button("收起", () => draw(), "pill"));
-    box.append(buttons);
+    return handle;
+  }
+  function sortable(host, move) {
+    return Sortable.create(host, {
+      handle:".sort-handle", animation:matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 140,
+      onEnd:({oldIndex, newIndex}) => { if (oldIndex !== newIndex) move(oldIndex, newIndex); },
+    });
+  }
+  function input(obj, key, title, min = null, max = 600) {
+    const field = el("input", "field");
+    field.type = min === null ? "text" : "number";
+    field.required = true;
+    field.value = obj[key] ?? "";
+    field.setAttribute("aria-label", title);
+    if (min !== null) {
+      field.min = String(min);
+      field.max = String(max);
+    } else field.maxLength = key === "target" ? 100 : 256;
+    field.oninput = () => { obj[key] = min === null ? field.value : field.valueAsNumber; };
+    return field;
+  }
+
+  function interval(obj, key, title, max, minutes = false) {
+    const box = el("span", "step-interval");
+    const number = input(obj, key, title, 1, max);
+    const unit = selector(title + "单位", {1:"秒", 60:"分钟"}, minutes ? "60" : "1", () => {
+      number.max = String(max / +unit.value);
+      number.dispatchEvent(new Event("input"));
+    });
+    number.value = String(+obj[key] / +unit.value);
+    number.max = String(max / +unit.value);
+    number.oninput = () => {
+      const value = number.valueAsNumber * +unit.value;
+      obj[key] = key === "value" ? String(value) : value;
+    };
+    box.append(number, unit);
     return box;
+  }
+
+  function editor(original, index = -1) {
+    const dialog = $("#scene-panel");
+    const item = structuredClone(original);
+    const rule = item.trigger;
+    const steps = $("#scene-steps");
+    const name = $("#scene-name");
+    name.value = item.name || "";
+    $("#scene-title").textContent = index < 0 ? "新建指令" : "编辑指令";
+    $("#scene-remove").hidden = index < 0 || !!item.builtin;
+    $("#scene-copy").hidden = index < 0 || draft.shortcuts.length >= 33;
+    $("#scene-copy").onclick = () => {
+      const copy = {...item, enabled:true, name:((name.value.trim() || "指令").slice(0, 43) + " 副本")};
+      delete copy.builtin;
+      dialog.addEventListener("close", () => editor(copy), {once:true});
+      dialog.close();
+    };
+    $("#scene-save").textContent = index < 0 ? "添加指令" : "保存";
+    $("#scene-panel .scene-error").textContent = "";
+    $(".rule-timing").open = false;
+    const move = (from, to) => {
+      if (to < 0 || to >= item.steps.length) return;
+      item.steps.splice(to, 0, item.steps.splice(from, 1)[0]);
+      renderSteps();
+      steps.children[to].querySelector(".sort-handle").focus();
+    };
+    const sorting = sortable(steps, move);
+    dialog.addEventListener("close", () => sorting.destroy(), {once:true});
+    $("#scene-close").onclick = () => dialog.close();
+
+    function trigger() {
+      const host = $("#scene-trigger");
+      host.replaceChildren();
+      const source = sources[sourceId(rule)];
+      const update = changes => {
+        Object.assign(rule, changes);
+        trigger();
+        renderSteps();
+      };
+      function choose(next) {
+        if (locked(next) && item.steps.some(s => !["off", "wait", "saver"].includes(s.action))) {
+          if (!window.confirm("锁定时仅可显示屏保或息屏。将现有操作替换为息屏？")) return trigger();
+          item.steps = [{action:"off"}];
+        }
+        if (next.op !== "event") for (const step of item.steps) {
+          if (step.action !== "banner" && step.action !== "wait") delete step.seconds;
+          if (step.action === "banner" && step.target === "{text}") step.target = "";
+        }
+        update(next);
+      }
+      const names = Object.fromEntries(Object.entries(sources).map(([k,v]) => [k, v.name]));
+      if (!source) names[sourceId(rule)] = "数据源已移除";
+      const fields = Object.fromEntries((source?.fields || [rule.field]).filter(k => k !== "idle_quiet" || rule.contract !== "desktop.session@1").map(k => [k,labels[k] || k]));
+      host.append(selector("数据源", names, sourceId(rule), id => choose(condition(sources[id]))),
+        selector("信号", fields, rule.field === "idle_quiet" ? "idle" : rule.field, field => choose(condition(source, field))));
+      const values = choices[rule.contract + "/" + rule.field];
+      if (rule.contract === "desktop.session@1" && ["idle","idle_quiet"].includes(rule.field)) {
+        const idle = interval(rule, "value", "空闲时间", 86400, +rule.value % 60 === 0);
+        const delay = el("label", "idle-delay", "持续");
+        delay.append(idle, el("span", "", "后"));
+        const media = el("label", "standby-row", "播放媒体时暂缓");
+        const toggle = el("span", "switch");
+        const flag = el("input");
+        flag.type = "checkbox";
+        flag.checked = rule.field === "idle_quiet";
+        flag.onchange = () => { rule.field = flag.checked ? "idle_quiet" : "idle"; };
+        toggle.append(flag, el("i"));
+        media.append(toggle);
+        host.append(delay, media);
+      } else if (values && Object.keys(values).length === 1 && values[rule.value]) {
+        return;
+      } else if (values) {
+        host.append(selector("条件", values, rule.value, value => update({value, op:value.includes(",") ? "in" : "eq"})));
+      } else if (rule.source === "builtin" && rule.contract === "desktop.notification@1") {
+        host.append(selector("通知筛选", {any:"所有来源", filter:"指定来源"}, rule.value === "*" ? "any" : "filter",
+          kind => update({value:kind === "any" ? "*" : ""})));
+        if (rule.value !== "*") {
+          const value = input(rule, "value", "通知来源");
+          value.placeholder = "来源名称";
+          host.append(value);
+        }
+      } else {
+        const ops = rule.contract === "calendar.events@1" && rule.field === "items" ? {soon: operators.soon} :
+          Object.fromEntries(Object.entries(operators).filter(([k]) => k !== "soon" && (k !== "event" || rule.source !== "builtin")));
+        host.append(selector("条件", ops, rule.op, op => update({op, value:op === "event" ? "*" : rule.value === "*" ? "" : rule.value})));
+        if (rule.op !== "event") {
+          const value = input(rule, "value", "比较值");
+          value.placeholder = rule.op === "in" ? "用英文逗号分隔" : "比较值";
+          host.append(value);
+        }
+      }
+    }
+
+    function newStep(action) {
+      if (action === "wait") return {action, seconds:5};
+      if (action === "saver") return {action, target:"neos_aquarium"};
+      if (isPage(action)) return {action, target:S.widgets[0]?.name || ""};
+      if (action === "status") return {action, target:"focus"};
+      if (action === "banner") return {action, target:rule.op === "event" ? "{text}" : ""};
+      return {action};
+    }
+    function renderSteps() {
+      steps.replaceChildren();
+      const allowed = locked(rule) ? {saver:actions.saver, off:actions.off, wait:"等待"} : actionLabels;
+      item.steps.forEach((step, i) => {
+        const row = el("div", "scene-step");
+        const change = next => {
+          item.steps[i] = next;
+          renderSteps();
+        };
+        const type = selector("操作 " + (i + 1), allowed,
+          step.action, action => change(newStep(action)));
+
+        const args = el("div", "step-args");
+        if (isPage(step.action)) {
+          const pages = selector("显示页面", {}, step.target, target => { step.target = target; renderSteps(); });
+          const entry = splitEntry(step.target);
+          addPageChoices(pages, "", S.pages.some(p => p.entry === step.target) ? step.target : entry.name);
+          pages.required = true;
+          args.append(pages);
+        } else if (step.action === "off") {
+          const preview = el("details", "saver-preview");
+          preview.append(el("summary", "", "预览息屏"), el("div", "mirror"));
+          args.append(preview);
+        } else if (step.action === "status") {
+          args.append(selector("状态", modes, step.target, target => { step.target = target; }));
+        } else if (step.action === "wait") {
+          args.append(interval(step, "seconds", "等待时间", 3600, step.seconds % 60 === 0));
+        } else if (step.action === "banner") {
+          if (rule.op === "event") {
+            args.append(selector("提醒内容", {original:"显示通知原文", custom:"自定义提醒"},
+              step.target === "{text}" ? "original" : "custom", kind =>
+                change({action:"banner", target:kind === "original" ? "{text}" : ""})));
+          }
+          if (rule.op !== "event" || step.target !== "{text}") {
+            const text = input(step, "target", "提醒文字");
+            text.placeholder = "输入提醒内容";
+            args.append(text);
+          }
+        }
+        const remove = button("×", () => {
+          item.steps.splice(i, 1);
+          renderSteps();
+        }, "pill ghost round");
+        remove.title = "移除第 " + (i + 1) + " 步";
+        remove.setAttribute("aria-label", remove.title);
+        const handle = grip("第 " + (i + 1) + " 步", i, move);
+        handle.disabled = item.steps.length === 1;
+        row.append(handle, symbol(step.action), type, args, remove);
+        if (step.action === "saver") saverOptions(step, row);
+        steps.append(row);
+      });
+      $("#scene-save").disabled = !item.steps.length;
+      const add = $("#scene-add");
+      add.replaceChildren();
+      if (item.steps.length < 16) {
+        const pick = selector("添加操作", {"":"＋ 添加操作", ...allowed}, "", action => {
+          if (!action) return;
+          item.steps.push(newStep(action));
+          renderSteps();
+          (steps.lastElementChild.querySelector(".step-args .field") || steps.lastElementChild.querySelector(".field")).focus();
+        });
+        pick.options[0].disabled = true;
+        add.append(pick);
+      }
+      const timing = $("#scene-time");
+      timing.replaceChildren();
+      function seconds(obj, key, title, min, max) {
+        const label = el("label", "", title);
+        label.append(input(obj, key, title, min, max), el("span", "dim", "秒"));
+        timing.append(label);
+      }
+      if (rule.op !== "event") {
+        seconds(rule, "enter", "持续满足", 0, 600);
+        seconds(rule, "exit", "退出延迟", 0, 600);
+      }
+      item.steps.forEach((s, i) => {
+        if (s.action !== "wait" && (rule.op === "event" || s.action === "banner")) {
+          s.seconds ??= 5;
+          seconds(s, "seconds", (i + 1) + " · " + actions[s.action] + "时长", 1, 60);
+        } else if (s.action !== "wait") delete s.seconds;
+      });
+    }
+    trigger();
+    renderSteps();
+    $("#scene-form").onsubmit = async e => {
+      e.preventDefault();
+      item.name = name.value.trim();
+      const shortcuts = draft.shortcuts.slice();
+      const position = index < 0 ? shortcuts.length : index;
+      shortcuts[position] = item;
+      const enabled = draft.enabled || (index < 0 && !draft.shortcuts.some(r => r.enabled));
+      if (await save({automation:{shortcuts, enabled}}, dialog)) {
+        dialog.close();
+        $("#rules-list").children[position].querySelector(".slot-edit").focus();
+      }
+    };
+    $("#scene-remove").onclick = async () => {
+      if (!window.confirm("删除这条指令？")) return;
+      const shortcuts = draft.shortcuts.filter((_, i) => i !== index);
+      if (await save({automation:{shortcuts}}, dialog)) {
+        dialog.close();
+        $("#rule-add").focus();
+      }
+    };
+    dialog.showModal();
+    dialog.scrollTop = 0;
   }
 
   function condition(source, field = source.fields[0]) {
     const base = {source:source.id, contract:source.contract, field};
-    if (source.id === "builtin" && source.contract === "desktop.notification@1") return {...base, op:"event", value:"*", effect:"banner", target:"{text}"};
+    if (source.id === "builtin" && source.contract === "desktop.notification@1") return {...base, op:"event", value:"*"};
     if (source.id === "builtin" && source.contract === "desktop.session@1") {
-      return field === "idle" ? {...base, op:"gte", value:"300", effect:"saver", target:S.widgets[0]?.name} :
-        {...base, op:"eq", value:"true", effect:"off", target:"", enter:0, exit:0};
+      return {...base, enter:0, exit:0, ...(field === "idle" ? {op:"gte", value:"300"} : {op:"eq", value:"true"})};
     }
     if (source.contract === "calendar.events@1" && field === "items") return {...base, op:"soon", value:"10"};
     const value = Object.keys(choices[source.contract + "/" + field] || {})[0] || (field === "gpu" ? "75" : "");
     return {...base, value, op:value.includes(",") ? "in" : field === "gpu" ? "gte" : "eq"};
   }
 
-  function draw(edit = -1) {
-    const list = $("#rules-list");
-    list.replaceChildren();
-    $("#rules-enabled").checked = draft.enabled;
-    $("#rule-count").textContent = draft.rules.length > 1 ? "从上到下优先" : "";
-    $("#rule-add").disabled = draft.rules.length >= 32 || !Object.keys(sources).length;
-    draft.rules.forEach((rule, index) => {
-      const group = el("div", "rule-group");
-      const head = el("div", "rule-head");
-      const [when, result] = describe(rule);
-      const label = button("", () => draw(index === edit ? -1 : index), "rule-summary");
-      label.setAttribute("aria-expanded", String(index === edit));
-      label.append(el("span", "ps-fill", when), el("span", "ps-fill rule-result dim", result));
-      const toggle = el("label", "switch");
-      const input = el("input");
-      input.type = "checkbox";
-      input.checked = rule.enabled;
-      input.setAttribute("aria-label", when);
-      input.onchange = () => { rule.enabled = input.checked; };
-      toggle.append(input, el("i"));
-      head.append(label, toggle);
-      group.append(head);
-      if (index === edit) group.append(editor(rule, index));
-      list.append(group);
-    });
-    if (!draft.rules.length) {
-      const presets = el("div", "rule-presets");
-      presets.append(el("h3", "", "从常用场景开始"));
-      for (const [contract, field, text, title] of [
-        ["agent.progress@1","state","任务需要处理","任务等待确认或出错"],
-        ["desktop.notification@1","event","{text}","收到应用通知"],
-        ["calendar.events@1","items","即将开始日程","日程开始前 10 分钟"],
-        ["media.now-playing@1","playing","","开始播放音乐"],
-        ["system.stats@1","gpu","","GPU 占用持续达到 75%"],
-      ]) {
-        const source = sources[contract + "/builtin"];
-        const page = S.widgets.find(w => w.dependencies?.some(d => d.id === contract && d.required));
-        if (!source || (!text && !page) || !source.fields.includes(field)) continue;
-        const suggestion = button("", () => add({...condition(source, field), effect:text ? "banner" : "page",
-          target:text || page.name, enter:text ? 0 : field === "gpu" ? 10 : 2}), "plugin-jump");
-        suggestion.append(el("span", "ps-fill", title), el("span", "dim", text ? "顶部提醒" : page.title), icon("m9 6 6 6-6 6"));
-        presets.append(suggestion);
-      }
-      const focus = sources["focus.timer@1/builtin"];
-      if (focus?.fields.includes("focusing")) {
-        const sync = button("", () => add({...condition(focus, "focusing"), effect:"status", target:"focus",
-          enter:0, exit:0}), "plugin-jump");
-        sync.append(el("span", "ps-fill", "开始专注计时"), el("span", "dim", "同步状态"), icon("m9 6 6 6-6 6"));
-        presets.append(sync);
-      }
-      list.append(presets);
+  let listSorting;
+  async function save(changes, dialog = null) {
+    const panel = $("#rules-panel");
+    const session = generation;
+    panel.inert = $("#rule-add").disabled = true;
+    if (dialog) {
+      dialog.inert = true;
+      dialog.closedBy = "none";
+      dialog.querySelector(".scene-error").textContent = "";
     }
-    $("#rules-note").textContent = draft.rules.length ? "转动旋钮可恢复原页。锁定时隐藏个人内容。" : "选择插件提供的信号，让小屏自动响应。";
+    try {
+      const settings = await api("PUT", "/api/settings", changes);
+      S.status.settings = settings;
+      if (session !== generation) return false;
+      draft = settings.automation;
+      draw();
+      standbyPanel.updateStatus();
+      return true;
+    } catch (error) {
+      if (dialog) dialog.querySelector(".scene-error").textContent = errMessage(error);
+      else {
+        toast(errMessage(error), true);
+        if (session === generation) draw();
+      }
+      return false;
+    } finally {
+      panel.inert = false;
+      if (dialog) {
+        dialog.inert = false;
+        dialog.closedBy = "any";
+      }
+      if (session === generation) $("#rule-add").disabled = draft.shortcuts.length >= 33 || !Object.keys(sources).length;
+    }
   }
 
   function add(values) {
-    draft.rules.push({enabled:true, enter:2, exit:5, duration:5, effect:"page", target:S.widgets[0]?.name, ...values});
-    if (draft.rules.length === 1) draft.enabled = true;
-    draw(draft.rules.length - 1);
+    const {name, steps, action, target, ...trigger} = values;
+    editor({enabled:true, name:name || "", trigger:{enter:2, exit:5, ...trigger},
+      steps:steps || [{action:action || "page", target:target ?? S.widgets[0]?.name ?? ""}]});
   }
 
-  async function open(standby) {
+  function presets() {
+    const host = $("#scene-templates");
+    host.replaceChildren();
+    const suggest = (title, result, values) => {
+      const entry = button("", () => add({...values, name:title}), "plugin-jump");
+      entry.append(el("span", "ps-fill", title), el("span", "dim", result), icon("m9 6 6 6-6 6"));
+      entry.disabled = draft.shortcuts.length >= 33;
+      host.append(entry);
+    };
+    for (const [contract, field, text, title] of [
+      ["agent.progress@1","state","任务需要处理","任务等待确认或出错"],
+      ["desktop.notification@1","event","{text}","收到应用通知"],
+      ["calendar.events@1","items","即将开始日程","日程开始前 10 分钟"],
+      ["media.now-playing@1","playing","","开始播放音乐"],
+      ["system.stats@1","gpu","","GPU 占用持续达到 75%"],
+    ]) {
+      const source = sources[contract + "/builtin"];
+      const page = S.widgets.find(w => w.dependencies?.some(d => d.id === contract && d.required));
+      if (!source || (!text && !page) || !source.fields.includes(field)) continue;
+      suggest(title, text ? "顶部提醒" : page.title, {...condition(source, field),
+        action:text ? "banner" : "page", target:text || page.name, enter:text ? 0 : field === "gpu" ? 10 : 2});
+    }
+    const focus = sources["focus.timer@1/builtin"];
+    if (focus?.fields.includes("focusing")) {
+      /** @type {any[]} */
+      const steps = [{action:"status", target:"focus"}, {action:"banner", target:"专注开始"}];
+      const timer = S.widgets.find(w => w.dependencies?.some(d => d.id === focus.contract && d.required));
+      if (timer) steps.push({action:"wait", seconds:5}, {action:"page", target:timer.name});
+      suggest("开始专注计时", steps.length + " 个步骤", {...condition(focus, "focusing"), steps, enter:0, exit:0});
+    }
+    $(".rule-presets").hidden = !host.children.length;
+  }
+
+  function draw() {
+    const list = $("#rules-list");
+    const count = draft.shortcuts.length;
+    list.hidden = !count;
+    list.replaceChildren();
+    $("#rules-enabled").checked = draft.enabled;
+    $("#rules-cooldown").value = draft.cooldown;
+    $("#rule-count").textContent = count > 1 ? "靠上的指令优先执行" : "";
+    $("#rule-add").disabled = count >= 33 || !Object.keys(sources).length;
+    const move = async (from, to) => {
+      if (to < 0 || to >= count) return;
+      const shortcuts = draft.shortcuts.slice();
+      shortcuts.splice(to, 0, shortcuts.splice(from, 1)[0]);
+      const ok = await save({automation:{shortcuts}});
+      list.children[ok ? to : from]?.querySelector(".sort-handle").focus();
+    };
+    listSorting?.destroy();
+    listSorting = sortable(list, move);
+    draft.shortcuts.forEach((rule, index) => {
+      const row = el("div", "slot scene-row");
+      const [title, subtitle] = describe(rule);
+      const edit = button("", () => editor(rule, index), "slot-edit");
+      const meta = el("span", "meta");
+      meta.append(el("span", "name", title), el("span", "slot-sub", subtitle));
+      edit.title = title + "\n" + subtitle;
+      edit.append(symbol(rule.steps[0].action), meta);
+      const toggle = el("label", "switch");
+      const field = el("input");
+      field.type = "checkbox";
+      field.checked = rule.enabled;
+      field.setAttribute("aria-label", title);
+      field.onchange = async () => {
+        const shortcuts = draft.shortcuts.slice();
+        shortcuts[index] = {...rule, enabled:field.checked};
+        const enabled = draft.enabled || (field.checked && !draft.shortcuts.some(r => r.enabled));
+        await save({automation:{shortcuts, enabled}});
+        list.children[index]?.querySelector("input").focus();
+      };
+      toggle.append(field, el("i"));
+      if (count > 1) row.append(grip(title, index, move));
+      row.append(edit, toggle);
+      list.append(row);
+    });
+    $(".rule-presets").open = count <= 1;
+    presets();
+  }
+
+  async function open() {
     const current = ++generation;
-    draft ||= structuredClone(S.status.settings.automation);
-    $("#rule-add").disabled = $("#standby-save").disabled = true;
+    draft = S.status.settings.automation;
+    $("#rule-add").disabled = $("#rules-panel").inert = true;
     try {
+      if (!draft?.shortcuts) throw new Error("请重启桌面应用以加载新版快捷指令服务");
       const {contracts, inputs} = await api("GET", "/api/plugins");
       if (current !== generation) return;
       sources = {};
@@ -245,21 +566,17 @@ const screenRules = (() => {
       for (const seconds of [...new Set([0,15,30,60,120,300,draft.cooldown])].sort((a,b) => a-b)) {
         cooldown.add(new Option(seconds ? seconds + " 秒" : "不暂停", String(seconds)));
       }
-      cooldown.value = draft.cooldown;
-      cooldown.onchange = () => { draft.cooldown = +cooldown.value; };
-      $("#rules-enabled").onchange = e => { draft.enabled = e.target.checked; };
-      $("#rule-add").onclick = () => {
-        $("#standby-panel").open = false;
-        add(condition(Object.values(sources)[0]));
-      };
-      $("#rules-form").onsubmit = async e => {
-        e.preventDefault();
-        const settings = await act(() => api("PUT", "/api/settings", {automation:draft, standby}), "已保存智能联动");
-        if (settings) S.status.settings = settings;
-      };
+      cooldown.onchange = () => save({automation:{cooldown:+cooldown.value}});
+      $("#rules-enabled").onchange = e => save({automation:{enabled:e.target.checked}});
+      $("#rule-add").onclick = () => add({...condition(Object.values(sources)[0]), steps:[]});
       draw();
+      $("#rules-panel").inert = false;
     } catch (error) { toast(errMessage(error), true); }
-    finally { if (current === generation) $("#standby-save").disabled = false; }
   }
-  return { open, enable() { if (draft) draft.enabled = $("#rules-enabled").checked = true; }, close() { generation++; draft = undefined; } };
+  return {open, close() {
+    generation++;
+    $("#scene-panel").close();
+    listSorting?.destroy();
+    listSorting = null;
+  }};
 })();

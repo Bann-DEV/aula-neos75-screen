@@ -1,4 +1,4 @@
-"""Local rules consume declared contract fields. Effects never invoke plugin code or write page slots."""
+"""Local shortcuts consume declared contract fields. Effects never invoke plugin code or write page slots."""
 from __future__ import annotations
 
 import math
@@ -17,13 +17,20 @@ from .companions import export_topic
 
 # Host-only inputs use the same binding schema as plugin exports. They grant no page a session feed.
 INPUTS = {
-    "desktop.session@1": {"name": "电脑状态", "fields": ["idle", "display_off", "locked"]},
+    "desktop.session@1": {"name": "电脑状态", "fields": ["inactive", "locked", "display_off", "idle", "idle_quiet"]},
     "desktop.notification@1": {"name": "收到通知", "fields": ["event"]},
 }
 
-DEFAULTS = {"enabled": False, "cooldown": 60, "rules": []}
-RULE = {"enabled": True, "contract": "", "source": "builtin", "field": "", "op": "eq",
-        "value": "", "effect": "page", "target": "", "enter": 2, "exit": 5, "duration": 5}
+DEFAULTS = {"enabled": False, "cooldown": 60, "shortcuts": []}
+TRIGGER = {"contract": "", "source": "builtin", "field": "", "op": "eq", "value": "",
+           "enter": 2, "exit": 5}
+
+
+def standby_shortcut():
+    return {"builtin": "standby", "name": "屏保与息屏", "enabled": False,
+            "trigger": {**TRIGGER, "contract": "desktop.session@1", "field": "inactive",
+                        "value": "true", "enter": 0, "exit": 0},
+            "steps": [{"action": "off"}]}
 
 
 def check_entry(entry):
@@ -51,22 +58,81 @@ def _number(value):
         return False
 
 
+def _channel(effect):
+    return "display" if effect in ("page", "saver", "off") else effect
+
+
+def _validate_steps(rule, steps):
+    if not isinstance(steps, list) or not 1 <= len(steps) <= 16:
+        raise ValueError("每条快捷指令需要 1 至 16 个步骤")
+    locked = (rule["source"] == "builtin" and rule["contract"] == "desktop.session@1"
+              and rule["field"] == "locked")
+    used = set()
+    for step in steps:
+        if not isinstance(step, dict):
+            raise ValueError("快捷指令步骤格式无效")
+        effect = step.get("action")
+        if locked and effect not in ("saver", "off", "wait"):
+            raise ValueError("锁定时只允许息屏或使用安全屏保")
+        if effect == "wait":
+            if step.keys() != {"action", "seconds"} or not _integer(step["seconds"], 1, 3600):
+                raise ValueError("等待时间应为 1 至 3600 秒")
+            used.clear()
+            continue
+        if (not isinstance(effect, str) or not isinstance(step.get("target", ""), str)
+                or step.keys() - {"action", "target", "seconds"}):
+            raise ValueError("操作格式无效")
+        if "seconds" in step and (not _integer(step["seconds"], 1, 60)
+                                  or (effect != "banner" and rule["op"] != "event")):
+            raise ValueError("事件操作与提醒可持续 1 至 60 秒")
+        channel = _channel(effect)
+        if channel in used:
+            raise ValueError("两次切换画面或相同操作之间请插入等待")
+        used.add(channel)
+        target = step.get("target", "")
+        if effect in ("page", "saver"):
+            check_entry(target)
+        elif effect == "banner":
+            if not target.strip() or not target.isprintable() or len(target) > 100:
+                raise ValueError("提醒内容需要 1 至 100 个字符")
+        elif effect == "status":
+            if target not in ("meeting", "focus", "onair", "away"):
+                raise ValueError("状态无效")
+        elif effect not in ("off", "hold") or target:
+            raise ValueError("不支持的操作")
+    if not used:
+        raise ValueError("等待后需要添加动作")
+
+
 def validate(values, current=None):
     if not isinstance(values, dict) or values.keys() - DEFAULTS.keys():
-        raise ValueError("联动设置无效")
+        raise ValueError("快捷指令设置无效")
     config = {**DEFAULTS, **(current or {}), **values}
     if (type(config["enabled"]) is not bool or not _integer(config["cooldown"])
-            or not isinstance(config["rules"], list) or len(config["rules"]) > 32):
-        raise ValueError("联动设置无效，最多支持 32 条规则")
-    rules = []
-    for raw in config["rules"]:
-        if not isinstance(raw, dict) or raw.keys() - RULE.keys():
-            raise ValueError("联动规则格式无效")
-        rule = {**RULE, **raw}
-        if (any(type(rule[k]) is not type(v) for k, v in RULE.items())
-                or not _integer(rule["enter"]) or not _integer(rule["exit"])
-                or not _integer(rule["duration"], 1, 60)):
-            raise ValueError("联动选项或时间无效")
+            or not isinstance(config["shortcuts"], list) or len(config["shortcuts"]) > 33):
+        raise ValueError("快捷指令设置无效，最多支持 32 条自建指令")
+    shortcuts = []
+    builtin = False
+    for raw in config["shortcuts"]:
+        if not isinstance(raw, dict) or raw.keys() - {"name", "enabled", "trigger", "steps", "builtin"}:
+            raise ValueError("快捷指令格式无效")
+        if "builtin" in raw:
+            if builtin or raw["builtin"] != "standby":
+                raise ValueError("无效或重复的内置指令")
+            builtin = True
+        item = {"enabled": True, "name": "", **raw}
+        if (type(item["enabled"]) is not bool or not isinstance(item["name"], str)
+                or not item["name"].isprintable() or len(item["name"]) > 48):
+            raise ValueError("请检查开关和指令名称，名称最多 48 个字符")
+        trigger = item.get("trigger")
+        if not isinstance(trigger, dict) or trigger.keys() - TRIGGER.keys():
+            raise ValueError("触发条件格式无效")
+        rule = {**TRIGGER, **trigger}
+        if rule["contract"] == "desktop.session@1" and rule["source"] == "builtin":
+            rule.update(enter=trigger.get("enter", 0), exit=trigger.get("exit", 0))
+        if (any(type(rule[k]) is not type(v) for k, v in TRIGGER.items())
+                or not _integer(rule["enter"]) or not _integer(rule["exit"])):
+            raise ValueError("触发条件或时间无效")
         contracts.validate(rule["contract"])
         if (not re.fullmatch(r"builtin|[a-z][a-z0-9_-]{0,47}/[a-z][a-z0-9_-]{0,47}", rule["source"])
                 or not rule["field"] or len(rule["field"]) > 80 or not rule["field"].isprintable()
@@ -77,23 +143,16 @@ def validate(values, current=None):
         if rule["contract"] in INPUTS and rule["source"] == "builtin":
             if rule["field"] not in INPUTS[rule["contract"]]["fields"]:
                 raise ValueError("电脑信号无效")
-            if rule["field"] == "locked" and rule["effect"] != "off":
-                raise ValueError("锁定时只允许息屏或使用安全屏保")
             if rule["field"] == "event" and rule["op"] != "event":
                 raise ValueError("通知需要事件触发")
-        target = rule["target"]
-        if rule["effect"] in ("page", "saver"):
-            check_entry(target)
-        elif rule["effect"] == "banner":
-            if not target.strip() or not target.isprintable() or len(target) > 100:
-                raise ValueError("提醒内容需要 1 至 100 个字符")
-        elif rule["effect"] == "status":
-            if target not in ("meeting", "focus", "onair", "away"):
-                raise ValueError("状态无效")
-        elif rule["effect"] not in ("off", "hold") or target:
-            raise ValueError("不支持的联动动作")
-        rules.append(rule)
-    return {**config, "rules": rules}
+        _validate_steps(rule, item.get("steps"))
+        shortcuts.append({**item, "trigger": rule, "steps": [dict(step) for step in item["steps"]]})
+    if not builtin:
+        retained = next((item for item in (current or {}).get("shortcuts", []) if item.get("builtin")), None)
+        shortcuts.append(retained or standby_shortcut())
+    if len(shortcuts) > 33:
+        raise ValueError("最多支持 32 条自建指令")
+    return {**config, "shortcuts": shortcuts}
 
 
 @dataclass(frozen=True)
@@ -144,12 +203,24 @@ def match(rule, value, wall_ms):
 @dataclass
 class Edge:
     since: float = 0
-    until: float = 0
     identity: object = None
-    active: bool = False
     notified: object = None
     initialized: bool = False
     message: str = ""
+    started: float | None = None
+    timeline: tuple = ()
+
+    @classmethod
+    def compile(cls, shortcut):
+        # Compile cumulative offsets once. No timers or threads survive a configuration change.
+        delay = 0
+        timeline = []
+        for step in shortcut["steps"]:
+            if step["action"] == "wait":
+                delay += step["seconds"]
+            else:
+                timeline.append((delay, step["action"], step.get("target", ""), step.get("seconds", 5)))
+        return cls(timeline=tuple(timeline))
 
     def event(self, rule, value, now):
         # A retained snapshot on subscription is not a new notification. Use a sequence ID
@@ -159,27 +230,47 @@ class Edge:
         if type(token) in (int, str) and token != self.notified:
             self.notified = token
             if self.initialized and (rule["value"] == "*" or rule["value"] == event.get("source")):
-                self.until = now + rule["duration"]
+                self.started = now
                 text = event.get("text")
                 self.message = text[:100] if isinstance(text, str) and text.isprintable() else ""
         self.initialized = True
-        if now >= self.until:
-            self.message = ""
-        return now < self.until
 
-    def step(self, rule, identity, now):
+    def step(self, rule, identity, now, origin):
         if identity != self.identity:
-            self.identity, self.since = identity, now
+            self.identity, self.since = identity, now if origin is None or identity is None else origin
         if identity is None:
             if now - self.since >= rule["exit"]:
-                self.active = False
+                self.started = None
                 if rule["op"] != "soon":
                     self.notified = None
         elif now - self.since >= rule["enter"]:
-            self.active = True
             if identity != self.notified:
-                self.notified, self.until = identity, now + rule["duration"]
-        return now < self.until if rule["effect"] == "banner" else self.active
+                self.started = now if origin is None else self.since + rule["enter"]
+                self.notified = identity
+
+    def outputs(self, rule, value, now, wall_ms, origin=None):
+        event = rule["op"] == "event"
+        if event:
+            self.event(rule, value, now)
+        else:
+            self.step(rule, match(rule, value, wall_ms), now, origin)
+        if self.started is None:
+            return {}
+        result = {}
+        for delay, effect, target, seconds in self.timeline:
+            start = self.started + delay
+            if start > now:
+                break
+            if (event or effect == "banner") and now >= start + seconds:
+                result.pop(_channel(effect), None)
+                continue
+            if effect == "banner":
+                target = target.replace("{text}", self.message or "收到新通知")[:100]
+            channel = _channel(effect)
+            result[channel] = (effect, target) if channel == "display" else target
+        if event and not result and now >= self.started + self.timeline[-1][0]:
+            self.started, self.message = None, ""
+        return result
 
 
 class Rules:
@@ -195,15 +286,19 @@ class Rules:
         self.effects = {}
 
     def configure(self, config, enabled, locked=False):
-        rules = [r for r in config["rules"] if enabled and r["enabled"]]
-        if locked:
-            rules = [r for r in rules if r["source"] == "builtin" and
-                     r["contract"] == "desktop.session@1" and r["effect"] == "off"]
-        bindings = [(r, resolve_signal(self.engine, r)) for r in rules]
+        bindings = []
+        for item in config["shortcuts"]:
+            if not enabled or not item["enabled"]:
+                continue
+            r = item["trigger"]
+            if locked and not (r["source"] == "builtin" and r["contract"] == "desktop.session@1"
+                               and r["field"] in ("inactive", "locked", "display_off")):
+                continue
+            bindings.append((item, resolve_signal(self.engine, r)))
         if self.config == config and bindings == [(r, s) for r, s, _ in self.bindings]:
             return
         self.config = config
-        self.bindings = [(r, s, Edge()) for r, s in bindings]
+        self.bindings = [(item, s, Edge.compile(item)) for item, s in bindings]
         self.topics = {s.topic for _, s, _ in self.bindings if s and not s.frame}
         self.engine.companions.watch({s.reader for _, s, _ in self.bindings if s and s.reader})
         self.effects = {}
@@ -220,7 +315,9 @@ class Rules:
         self.next_sample = now + .2
         wall_ms = time.time() * 1000
         effects, snapshots = {}, {}
-        for rule, signal, edge in self.bindings:
+        idle_display = None
+        for item, signal, edge in self.bindings:
+            rule = item["trigger"]
             if not signal:
                 continue
             if signal.topic not in snapshots:
@@ -232,20 +329,22 @@ class Rules:
                 snapshots[signal.topic] = value if isinstance(value, dict) else {}
             data = snapshots[signal.topic]
             value = data.get(rule["field"])
-            if rule["op"] == "event":
-                if not edge.event(rule, value, now):
-                    continue
-            elif not edge.step(rule, match(rule, value, wall_ms), now):
-                continue
-            effect, target = rule["effect"], rule["target"]
-            if effect in ("page", "saver", "off"):
-                if now >= self.cooldown_until:
-                    effects.setdefault("display", (effect, target))
-            elif effect == "banner":
-                if "banner" not in effects:
-                    effects["banner"] = target.replace("{text}", edge.message or "收到新通知")[:100]
-            elif now >= self.cooldown_until:
-                effects.setdefault(effect, target)
+            session = signal.topic == "desktop.session@1"
+            idle = session and rule["field"] in ("idle", "idle_quiet")
+            origin = None
+            if idle and rule["op"] == "gte" and value is not None:
+                origin = now - value + float(rule["value"])
+            elif session and value is True:
+                origin = data.get("since", {}).get(rule["field"])
+            for channel, output in edge.outputs(rule, value, now, wall_ms, origin).items():
+                if channel == "display" and idle:
+                    idle_display = idle_display or output
+                elif channel == "banner" or session or now >= self.cooldown_until:
+                    effects.setdefault(channel, output)
+        if idle_display and "hold" not in effects and "display" not in effects:
+            effects["display"] = idle_display
+            if idle_display[0] == "off":
+                effects["idle_off"] = True
         self.effects = effects
         return effects
 

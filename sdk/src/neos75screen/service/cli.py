@@ -707,6 +707,11 @@ def cmd_new(args: argparse.Namespace) -> None:
     _out(args, {"name": args.name, "layout": args.layout, "path": str(path)}, str(path))
 
 
+def _extra_dirs(api) -> list[str]:
+    # A running service may have a different settings schema than this CLI.
+    return api.get("/api/settings").get("extra_dirs", []) if api is not None else Settings.load().extra_dirs
+
+
 def cmd_check(args: argparse.Namespace) -> None:
     from .check import check
     overrides = None
@@ -718,7 +723,7 @@ def cmd_check(args: argparse.Namespace) -> None:
         if not isinstance(overrides, dict):
             raise CliError("--data must be a JSON object", EXIT_USAGE)
     api = _client(required=False)
-    extra_dirs = list(Settings(**api.get("/api/settings")).dirs) if api is not None else list(Settings.load().dirs)
+    extra_dirs = [Path(d) for d in _extra_dirs(api)]
     custom_dir = _effective_custom_dir(api)
     if custom_dir != library.CUSTOM_DIR and custom_dir not in extra_dirs:
         extra_dirs.insert(0, custom_dir)
@@ -738,7 +743,7 @@ def cmd_check(args: argparse.Namespace) -> None:
         raise SystemExit(EXIT_ERROR)
 
 
-def _custom_paths(settings: Settings, custom_dir: Path | None = None) -> dict:
+def _custom_paths(extra_dirs: list[str], custom_dir: Path | None = None) -> dict:
     return {
         "root": str(library.ROOT),
         "custom_dir": str(custom_dir or library.CUSTOM_DIR),
@@ -747,15 +752,15 @@ def _custom_paths(settings: Settings, custom_dir: Path | None = None) -> dict:
         "neos_dir": str(library.ROOT / "design" / "neos"),
         "widgets_dir": str(library.ROOT / "design" / "widgets"),
         "official_dir": str(library.ROOT / "design" / "official" / "jpg"),
-        "extra_dirs": list(settings.extra_dirs),
+        "extra_dirs": extra_dirs,
         "data_dir": str(data_dir()),
     }
 
 
 def cmd_custom_dir(args: argparse.Namespace) -> None:
     api = _client(required=False)
-    settings = Settings(**api.get("/api/settings")) if api is not None else Settings.load()
-    info = _custom_paths(settings, _effective_custom_dir(api))
+    extra_dirs = _extra_dirs(api)
+    info = _custom_paths(extra_dirs, _effective_custom_dir(api))
     text = "\n".join(f"{k:14} {json.dumps(v, ensure_ascii=False) if isinstance(v, list) else v}"
                      for k, v in info.items())
     _out(args, info, text)
@@ -763,11 +768,11 @@ def cmd_custom_dir(args: argparse.Namespace) -> None:
 
 def cmd_custom_list(args: argparse.Namespace) -> None:
     api = _client(required=False)
-    settings = Settings(**api.get("/api/settings")) if api is not None else Settings.load()
+    extra_dirs = _extra_dirs(api)
     custom_dir = _effective_custom_dir(api)
-    items = api.get("/api/widgets") if api is not None else catalog.widgets(settings.dirs)
+    items = api.get("/api/widgets") if api is not None else catalog.widgets([Path(d) for d in extra_dirs])
     custom = [w for w in items if w["group"] in ("custom", "extra")]
-    data = {"custom_dir": str(custom_dir), "extra_dirs": list(settings.extra_dirs), "pages": custom}
+    data = {"custom_dir": str(custom_dir), "extra_dirs": extra_dirs, "pages": custom}
     if custom:
         text = "\n".join(f"{w['name']:20} {w['title']}  [{w['group']}]  {w['path']}" for w in custom)
     else:

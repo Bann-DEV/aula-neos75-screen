@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from ..live import library
-from . import automation, standby
+from . import automation
 
 
 def data_dir() -> Path:
@@ -74,6 +74,43 @@ def state_dir(home: Path, log=None) -> Path:
     return dest
 
 
+def _upgrade_shortcuts(raw):
+    """Convert previous saved files only. No legacy API or parallel runtime."""
+    config = raw.setdefault("automation", {})
+    if not isinstance(config, dict) or "shortcuts" in config:
+        return
+    shortcuts = []
+    for old in config.pop("rules", []):
+        step = {"action": old.get("effect", "page"), "target": old.get("target", "")}
+        if old.get("op") == "event" or step["action"] == "banner":
+            step["seconds"] = old.get("duration", 5)
+        shortcuts.append({"enabled": old.get("enabled", True), "steps": [step],
+                          "trigger": {k: old[k] for k in automation.TRIGGER if k in old}})
+    if old := raw.pop("standby", None):
+        item = automation.standby_shortcut()
+        item["enabled"] = old.get("enabled", False)
+        config.setdefault("enabled", item["enabled"])
+        mode, scene = old.get("mode", "off"), old.get("scene", "aquarium")
+        trigger = old.get("trigger", "either")
+        item["trigger"]["field"] = {"lock": "locked", "display": "display_off", "either": "inactive",
+                                    "idle": "idle_quiet" if old.get("keep_media", True) else "idle"}[trigger]
+        minutes, off = old.get("minutes", 5), old.get("off_minutes", 15)
+        if trigger == "idle":
+            item["trigger"].update(op="gte", value=str(60 * (off if mode == "off" else minutes)))
+        if mode != "off":
+            target = scene[5:] if scene.startswith("page:") else "neos_" + scene
+            if scene == "aquarium":
+                target += f"?water={old.get('water', 'coral')}&clock={int(old.get('clock', True))}"
+            elif scene == "rain":
+                target += "?ink=" + old.get("ink", "green")
+            item["steps"] = [{"action": "saver", "target": target}]
+            if mode == "both":
+                wait = off - minutes if trigger == "idle" else old.get("duration", 5)
+                item["steps"].extend([{"action": "wait", "seconds": wait * 60}, {"action": "off"}])
+        shortcuts.insert(0, item)
+    config["shortcuts"] = shortcuts
+
+
 @dataclass
 class Settings:
     """Service settings (`settings.json`); unknown keys are ignored, missing keys take the defaults."""
@@ -85,7 +122,6 @@ class Settings:
     feed_grants: dict[str, list[str]] = field(default_factory=dict)  # explicit feed permissions for custom pages
     capabilities: dict[str, dict[str, Any]] = field(default_factory=dict)  # per-capability provider configs
     automation: dict[str, Any] = field(default_factory=lambda: automation.validate({}))
-    standby: dict[str, Any] = field(default_factory=lambda: dict(standby.DEFAULTS))
     transfer_mode: str = "auto"
 
     @classmethod
@@ -95,10 +131,14 @@ class Settings:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return cls()
+        if isinstance(raw, dict):
+            _upgrade_shortcuts(raw)
         return cls().update(raw if isinstance(raw, dict) else {})
 
     def update(self, changes: dict) -> Settings:
         """Apply known keys with type checks; raises ValueError for a bad value."""
+        if "standby" in changes:
+            raise ValueError("请通过 automation.shortcuts 设置屏保与息屏")
         known = {f.name: f for f in fields(self)}
         for key, value in changes.items():
             if key not in known:
@@ -119,8 +159,6 @@ class Settings:
                     raise ValueError("transfer_mode must be auto, concurrent, serial or standard")
             elif key == "automation":
                 value = automation.validate(value, current)
-            elif key == "standby":
-                value = standby.validate(value, current)
             elif key == "capabilities":
                 if (not isinstance(value, dict)
                         or not all(isinstance(k, str) and isinstance(v, dict)
@@ -135,10 +173,6 @@ class Settings:
                     raise ValueError(f"{key} must map strings to lists of strings")
                 value = {k: list(v) for k, v in value.items()}
             setattr(self, key, value)
-        # Existing settings and older clients only had the screen saver switch.
-        if "automation" not in changes and "standby" in changes and "enabled" in changes["standby"]:
-            if self.standby["enabled"] or not self.automation["rules"]:
-                self.automation = {**self.automation, "enabled": self.standby["enabled"]}
         if not 0.05 <= self.interval <= 60:
             raise ValueError("interval must be 0.05..60 seconds")
         if not 30 <= self.quality <= 95:

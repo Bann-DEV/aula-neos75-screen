@@ -446,3 +446,11 @@ interface PlatformAdapter {
   autostartSupported: boolean;
 }
 declare function createScreenScene(canvas: HTMLCanvasElement, scene: string, palette: string, clock: boolean): {advance(dt: number): void; feed(): void};
+
+declare const Sortable: {
+  create(element: HTMLElement, options: {
+    handle: string;
+    animation: number;
+    onEnd(event: {oldIndex: number; newIndex: number}): void;
+  }): {destroy(): void};
+};

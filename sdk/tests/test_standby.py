@@ -4,11 +4,39 @@ from __future__ import annotations
 import pytest
 
 from neos75screen.service.paths import Settings
-from neos75screen.service.standby import Policy, validate
+from types import SimpleNamespace
+
+from neos75screen.service import automation
+from neos75screen.service.standby import Standby
 
 
-def policy(**values):
-    return Policy(validate({"enabled": True, "mode": "both", **values}), 0)
+def policy(trigger="either", scene="aquarium", mode="both", keep_media=True):
+    # Recreate the full behavior using a user-created shortcut, without any builtin identifier.
+    field = {"lock": "locked", "display": "display_off", "either": "inactive",
+             "idle": "idle_quiet" if keep_media else "idle"}[trigger]
+    condition = dict(contract="desktop.session@1", field=field, value="true", enter=0, exit=0)
+    if trigger == "idle":
+        condition.update(op="gte", value="900" if mode == "off" else "300")
+    steps = []
+    if mode != "off":
+        steps.append(dict(action="saver", target="neos_" + scene))
+    if mode == "both":
+        steps.append(dict(action="wait", seconds=600 if trigger == "idle" else 300))
+    if mode != "saver":
+        steps.append(dict(action="off"))
+    config = automation.validate({"enabled": True, "shortcuts": [dict(trigger=condition, steps=steps)]})
+    engine = SimpleNamespace(settings=SimpleNamespace(automation=config, dirs=[]), backlight=None,
+                             registry=SimpleNamespace(snapshot=()), companions=SimpleNamespace(watch=lambda _: None))
+    controller = Standby(engine, None)
+    controller.ready = True
+    session = controller.policy
+    session.last_input = session.last_media = 0
+
+    def stage(now):
+        controller.rules.next_sample = 0
+        return controller._decide(False, now, {})[0]
+
+    return SimpleNamespace(update=session.update, activity=session.activity, stage=stage)
 
 
 @pytest.mark.parametrize("first", ["locked", "display_off"])
@@ -91,20 +119,23 @@ def test_lock_ends_a_display_dismissal_and_clears_idle_latch():
     assert p.stage(920) is None
 
 
-def test_settings_partial_update_and_persistence(tmp_path):
+def test_builtin_cannot_be_deleted_or_duplicated(tmp_path):
     s = Settings()
-    assert not s.standby["enabled"]
-    s.update({"standby": {"enabled": True, "trigger": "lock"}})
-    s.update({"standby": {"ink": "ice", "scene": "rain"}})
+    item, = s.automation["shortcuts"]
+    assert not item["enabled"]
+    item["enabled"] = True
+    item["steps"] = [dict(action="saver", target="neos_rain?ink=ice")]
+    s.update({"automation": {"shortcuts": []}})
     s.save(tmp_path / "settings.json")
     restored = Settings.load(tmp_path / "settings.json")
-    assert restored.standby == s.standby and s.standby["trigger"] == "lock"
-    assert Settings().standby != s.standby
-
-
-@pytest.mark.parametrize("bad", [None, {"mode": "teapot"}, {"trigger": "motion"}, {"scene": "../custom"},
-                                 {"enabled": 1}, {"minutes": True}, {"duration": 0}, {"duration": 61},
-                                 {"trigger": "idle", "mode": "both", "minutes": 15, "off_minutes": 15}])
-def test_reject_invalid_settings(bad):
+    assert restored.automation["shortcuts"] == [item]
+    assert Settings().automation != s.automation
     with pytest.raises(ValueError):
-        Settings().update({"standby": bad})
+        s.update({"automation": {"shortcuts": [item, item]}})
+
+
+def test_safe_animation_only_for_allowlisted_options():
+    from neos75screen.service.standby import safe_animation
+    assert safe_animation("neos_aquarium?clock=0&water=blue&foo=bar") == ("aquarium", "water=blue&clock=0")
+    assert safe_animation("neos_rain?ink=bad") == ("rain", "")
+    assert safe_animation("custom") == (None, "")

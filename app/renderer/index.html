@@ -127,7 +127,7 @@
             </button>
             <button type="button" role="tab" id="rules-open" tabindex="-1" aria-selected="false" aria-controls="rules-panel">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2 4 14h7l-1 8 10-12h-7z"/></svg>
-              智能联动
+              快捷指令
             </button>
           </div>
           <button type="button" class="pill primary" id="screen-add" popovertarget="screen-add-menu" aria-controls="screen-add-menu">
@@ -148,8 +148,8 @@
               导入 HTML
             </button>
           </div>
-          <button type="submit" form="rules-form" class="pill primary" id="standby-save" hidden>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 12 5 5L20 6"/></svg>保存设置
+          <button type="button" class="pill primary" id="rule-add" aria-haspopup="dialog" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>新建指令
           </button>
         </div>
       </div>
@@ -164,21 +164,7 @@
                 <div class="art ring" data-art="sg25.jpg" data-crop="53,3,134,134" data-size="96"></div>
                 <div id="mirror-idle-text">未运行</div>
               </div>
-              <div id="standby-sample" class="hidden">
-                <canvas id="standby-canvas" width="480" height="360" aria-label="动态屏保预览"></canvas>
-                <img id="standby-clock-image" class="hidden" alt="屏保预览">
-              </div>
             </div>
-          </div>
-          <div id="standby-preview-tools" role="group" aria-label="本机预览">
-            <span class="dim" role="status" id="standby-preview-label">当前画面</span>
-            <button type="button" class="pill" id="standby-preview">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12Q12-4 22 12 12 28 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>预览屏保
-            </button>
-            <button type="button" class="pill" id="standby-dark">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M8 12h8"/></svg>预览息屏
-            </button>
-            <button type="button" class="pill" id="standby-stop" hidden>结束预览</button>
           </div>
           <div class="mirror-controls">
             <strong id="mirror-title"></strong><span class="dim" id="sb-page"></span>
@@ -219,74 +205,20 @@
           <div class="cycle" id="cycle"></div>
         </section>
         <section id="rules-panel" class="hidden" role="tabpanel" aria-labelledby="rules-open">
-          <form id="rules-form">
-            <div class="standby-row">
-              <label for="rules-enabled">启用智能联动</label>
-              <label class="switch"><input id="rules-enabled" type="checkbox" role="switch"><i></i></label>
-            </div>
-            <details id="standby-panel" class="rule-group">
-              <summary id="standby-open">
-                <span>屏保与息屏</span><span id="standby-brief" class="dim"></span>
-              </summary>
-              <fieldset id="standby-form">
-                <div class="standby-group">
-                  <div class="standby-row">
-                    <label for="sb-enabled">启用屏保与息屏</label>
-                    <label class="switch"><input id="sb-enabled" name="enabled" type="checkbox" role="switch"><i></i></label>
-                  </div>
-                  <label class="standby-row">触发方式<select class="field" name="trigger">
-                    <option value="either">锁定或显示器熄灭</option><option value="lock">跟随电脑锁定</option>
-                    <option value="display">跟随电脑显示器</option><option value="idle">按无操作时间</option>
-                  </select></label>
-                  <label class="standby-row">小屏动作<select class="field" name="mode">
-                    <option value="off">直接息屏</option><option value="saver">仅显示屏保</option><option value="both">先屏保再息屏</option>
-                  </select></label>
-                  <label class="standby-row">开始屏保<select class="field" name="minutes"></select></label>
-                  <label class="standby-row">关闭小屏背光<select class="field" name="off_minutes"></select></label>
-                  <label class="standby-row">屏保播放时长<select class="field" name="duration"></select></label>
-                  <div class="standby-row">
-                    <label for="sb-media">媒体播放时保持亮屏</label>
-                    <label class="switch"><input type="checkbox" name="keep_media" id="sb-media" role="switch"><i></i></label>
-                  </div>
-                </div>
-                <p id="standby-hint" class="dim"></p>
-                <div id="standby-art" class="hidden">
-                  <div class="standby-row standby-picker">
-                    <label for="sb-scene">屏保画面</label>
-                    <select name="scene" class="field" id="sb-scene">
-                    <option value="aquarium" data-page="neos_aquarium">赛博鱼缸</option><option value="rain" data-page="neos_rain">字符雨</option>
-                    <option value="clock" data-page="neos_clock">时钟</option><option value="hifi_clock" data-page="neos_hifi_clock">Hi-Fi 时钟</option>
-                    </select>
-                    <button type="button" class="pill" id="standby-pin">加入旋钮循环</button>
-                  </div>
-                  <div class="standby-gallery">
-                    <button type="button" data-scene="aquarium"><canvas width="480" height="360" aria-hidden="true"></canvas><span>赛博鱼缸</span></button>
-                    <button type="button" data-scene="rain"><canvas width="480" height="360" aria-hidden="true"></canvas><span>字符雨</span></button>
-                  </div>
-                  <label class="standby-row">水族箱配色<select name="water" class="field">
-                    <option value="coral">珊瑚暖海</option><option value="blue">深海幽蓝</option><option value="jade">终端翠绿</option><option value="amber">琥珀复古</option>
-                  </select></label>
-                  <label class="standby-row">字符配色<select name="ink" class="field">
-                    <option value="green">荧光绿</option><option value="ice">冰蓝</option><option value="amber">琥珀橙</option>
-                  </select></label>
-                  <div class="standby-row">
-                    <label for="sb-clock">显示时钟</label>
-                    <label class="switch"><input type="checkbox" id="sb-clock" name="clock" role="switch"><i></i></label>
-                  </div>
-                </div>
-                <div class="dim" role="status" id="standby-state"></div>
-              </fieldset>
-            </details>
-            <div id="rules-list"></div>
-            <div class="standby-row">
-              <button type="button" class="pill" id="rule-add">＋ 新建规则</button>
-              <span id="rule-count" class="dim"></span>
-            </div>
-            <label class="standby-row">转动旋钮后暂停联动
-              <select id="rules-cooldown" class="field"></select>
-            </label>
-            <p class="dim" id="rules-note" role="status"></p>
-          </form>
+          <div class="standby-row">
+            <label for="rules-enabled">启用快捷指令</label>
+            <label class="switch"><input id="rules-enabled" type="checkbox" role="switch"><i></i></label>
+          </div>
+          <div id="rules-list" class="user-grid" hidden></div>
+          <p id="rule-count" class="dim"></p>
+          <label class="standby-row">转动旋钮后暂停指令
+            <select id="rules-cooldown" class="field"></select>
+          </label>
+          <p class="dim" id="standby-state" role="status"></p>
+          <details class="rule-presets">
+            <summary>指令精选</summary>
+            <div id="scene-templates"></div>
+          </details>
         </section>
       </div>
       <section class="library-section" id="library-section" aria-labelledby="library-title">
@@ -795,6 +727,31 @@
   </main>
 </div>
 
+<dialog class="drawer" id="scene-panel" closedby="any" aria-labelledby="scene-title">
+  <div class="drawer-head">
+    <h3 id="scene-title">新建指令</h3>
+    <button class="pill ghost round" id="scene-close" aria-label="关闭" title="关闭">×</button>
+  </div>
+  <form id="scene-form" autocomplete="off">
+    <input class="field" id="scene-name" aria-label="指令名称" placeholder="指令名称（选填）" maxlength="48">
+    <h4>当</h4>
+    <div id="scene-trigger"></div>
+    <h4>执行</h4>
+    <div id="scene-steps"></div>
+    <div id="scene-add"></div>
+    <details class="rule-timing">
+      <summary>时间设置</summary>
+      <div id="scene-time"></div>
+    </details>
+  </form>
+  <div class="drawer-actions">
+    <div class="scene-error" role="alert"></div>
+    <button class="pill ghost danger" id="scene-remove">删除指令</button>
+    <button class="pill" id="scene-copy">复制为新指令</button>
+    <button class="pill primary" id="scene-save" type="submit" form="scene-form">保存</button>
+  </div>
+</dialog>
+
 <!-- page drawer: preview, options, add / save / remove -->
 <div class="scrim hidden" id="scrim"></div>
 <aside class="drawer hidden" id="drawer" role="dialog" aria-modal="true" aria-labelledby="d-title">
@@ -936,6 +893,7 @@
 <script src="keyboard.js"></script>
 <script src="bindings.js"></script>
 <script src="../../design/neos/screensavers.js"></script>
+<script src="../node_modules/sortablejs/Sortable.min.js"></script>
 <script src="automation.js"></script>
 <script src="standby.js"></script>
 <script src="plugin-workspace.js"></script>

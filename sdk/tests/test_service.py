@@ -547,7 +547,13 @@ def test_standby_preserves_real_slot_cache_and_brightness(service, monkeypatch):
     monkeypatch.setattr(standby.render, "bridge_info", lambda: {"test": True})
     monkeypatch.setattr(standby.Inputs, "start", lambda self: self.owner.signal(self, locked=False))
     api.put("/api/screen/backlight", {"percent": 37})
-    api.put("/api/settings", {"standby": {"enabled": True, "trigger": "either", "mode": "both"}})
+    def configure(field, steps, enabled=True):
+        trigger = dict(contract="desktop.session@1", field=field, enter=0, exit=0,
+                       op="gte" if field == "idle" else "eq", value="300" if field == "idle" else "true")
+        api.put("/api/settings", {"automation": {"enabled": enabled, "shortcuts": [
+            {"trigger": trigger, "steps": steps}]}})
+    end = [dict(action="wait", seconds=300), dict(action="off")]
+    configure("inactive", [dict(action="saver", target="neos_aquarium"), *end])
     source = wait_for(lambda: controller.ready and controller.inputs)
     controller.signal(source, locked=True)
     wait_for(lambda: controller.stage == "aquarium" and (frame := runner.last_frame) is not None
@@ -557,7 +563,8 @@ def test_standby_preserves_real_slot_cache_and_brightness(service, monkeypatch):
     assert runner._visit is None and fake.host_page == 0 and fake.pages == 2
     controller.signal(source, display_off=True)
     with controller.lock:
-        controller.policy.started -= 301
+        controller.policy.since["inactive"] -= 301
+        controller.rules.bindings[0][2].started -= 301
     runner._wake.set()
     wait_for(lambda: fake.bl_percent == 0 and controller.stage == "off")
     controller.signal(source, display_off=False)
@@ -572,7 +579,7 @@ def test_standby_preserves_real_slot_cache_and_brightness(service, monkeypatch):
     wait_for(lambda: controller.stage is None and runner.last_frame is not None)
     assert not controller.errors and fake.bl_percent == 37
     api.put("/api/screen/backlight", {"restore": True})
-    api.put("/api/settings", {"standby": {"mode": "off"}})
+    configure("inactive", [dict(action="off")])
     controller.signal(source, locked=True)
     wait_for(lambda: fake.bl_percent == 0)
     controller.signal(source, locked=False)
@@ -581,12 +588,11 @@ def test_standby_preserves_real_slot_cache_and_brightness(service, monkeypatch):
     controller.signal(source, locked=True)
     wait_for(lambda: controller.stage == "manual")
     controller.signal(source, locked=False)
-    api.put("/api/settings", {"standby": {"enabled": False}})
+    configure("inactive", [dict(action="off")], False)
     wait_for(lambda: controller.stage is None and source.stopped.is_set())
     assert fake.bl_percent == 0 and engine._runner is runner
     api.put("/api/screen/backlight", {"restore": True})
-    api.put("/api/settings", {"standby": {"enabled": True, "trigger": "idle", "mode": "both",
-                                          "scene": "rain", "keep_media": False}})
+    configure("idle", [dict(action="saver", target="neos_rain"), *end])
     idle = wait_for(lambda: controller.ready and controller.inputs)
     with controller.lock:
         controller.policy.last_input -= 301
@@ -615,13 +621,14 @@ def test_non_cycle_page_and_automation_share_rendering(service, home, monkeypatc
     rule = dict(contract="agent.progress@1", field="state", value="waiting", enter=0, exit=0)
     api.put("/api/settings", {
         # Actual desktop media (including a radio stream) must not suppress this simulated idle event.
-        "standby": {"enabled": True, "trigger": "idle", "mode": "saver", "scene": "page:neos_calendar",
-                    "keep_media": False},
-        "automation": {"enabled": True, "rules": [
-            {**rule, "target": "neos_hifi_clock"},
-            {**rule, "effect": "banner", "target": "请确认"},
-            {**rule, "effect": "status", "target": "meeting"},
-        ]},
+        "automation": {"enabled": True, "shortcuts": [
+            {"trigger": dict(contract="desktop.session@1", field="idle", op="gte", value="300", enter=0, exit=0),
+             "steps": [dict(action="saver", target="neos_calendar")]},
+            {"trigger": rule, "steps": [
+            {"action": "page", "target": "neos_hifi_clock"},
+            {"action": "banner", "target": "请确认"},
+            {"action": "status", "target": "meeting"},
+        ]}]},
     })
     source = wait_for(lambda: controller.ready and controller.inputs)
     with controller.lock:
@@ -2625,12 +2632,13 @@ def test_session_and_notifications_use_same_rules_and_respect_lock(service, monk
     controller = r.standby
     monkeypatch.setattr(standby.render, "bridge_info", lambda: {"test": True})
     monkeypatch.setattr(standby.Inputs, "start", lambda self: self.owner.signal(self, locked=False))
-    cfg = {"enabled": True, "rules": [
-        dict(contract="desktop.notification@1", field="event", op="event", value="tests", effect="banner",
-             target="{text}", duration=1),
-        dict(contract="desktop.session@1", field="display_off", value="true", effect="saver",
-             target="neos_hifi_clock", enter=0, exit=0),
-        dict(contract="desktop.session@1", field="locked", value="true", effect="off", enter=0, exit=0),
+    cfg = {"enabled": True, "shortcuts": [
+        dict(trigger=dict(contract="desktop.notification@1", field="event", op="event", value="tests"),
+             steps=[dict(action="banner", target="{text}", seconds=1)]),
+        dict(trigger=dict(contract="desktop.session@1", field="display_off", value="true", enter=0, exit=0),
+             steps=[dict(action="saver", target="neos_hifi_clock")]),
+        dict(trigger=dict(contract="desktop.session@1", field="locked", value="true", enter=0, exit=0),
+             steps=[dict(action="off")]),
     ]}
     api.put("/api/settings", {"automation": cfg})
     source = wait_for(lambda: controller.ready and controller.rules.bindings and controller.inputs)

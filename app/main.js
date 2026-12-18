@@ -1007,29 +1007,66 @@ async function takeShots() {
   await shot("04-library.png");
   await run('document.querySelector("#back-to-cycle").click()');
   await wait(900);
-  await run(`document.querySelector("#rules-open").click(); document.querySelector("#standby-open").click();
-    const action = document.querySelector("#standby-form [name=mode]");
-    action.value = "both"; action.dispatchEvent(new Event("change", { bubbles: true }));
-    document.querySelector("#standby-preview").click();`);
-  await wait(700);
-  await shot("01-standby.png");
-  await run('document.querySelector("#standby-open").click(); document.activeElement.blur()');
-  await wait(500);
+  await run('document.querySelector("#rules-open").click()');
+  await run(`(async () => {
+    for (let n = 0; n < 120 && !document.querySelector("#rules-list .slot-edit"); n++)
+      await new Promise(resolve => setTimeout(resolve, 100));
+  })()`);
   await shot("01-rules.png");
-  await run('document.querySelector(".rule-presets button")?.click()');
+  await run(`document.querySelector("#rules-list .slot-edit").click();
+    const changeStep = (select, value) => { select.value = value; select.dispatchEvent(new Event("change")); };
+    changeStep(document.querySelector(".scene-step > select"), "saver");
+    changeStep(document.querySelector("#scene-add select"), "wait");
+    changeStep(document.querySelector("#scene-add select"), "off");
+    document.querySelector(".saver-preview").open = true;
+    document.querySelector("#scene-panel").scrollTop = 0;`);
+  await shot("01-standby.png");
+  await run('document.querySelector("#scene-close").click()');
+  await wait(100);
+  await run('document.querySelector(".rule-presets button:last-child").click()');
   await shot("01-rule-edit.png");
+  await run('document.querySelector("#scene-close").click()');
   await run('document.querySelector("#rules-open").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }))');
   const [originalWidth, originalHeight] = win.getSize();
   win.setSize(1120, 720);
   await run('window.__shots.setTheme("athena")');
   await wait(500);
   await shot("01-screen-compact.png");
-  await run('document.querySelector("#rules-open").click(); document.querySelector("#standby-open").click()');
-  await wait(300);
-  await shot("01-standby-compact.png");
-  await run('document.querySelector("#standby-open").click()');
-  await wait(400);
+  await run('document.querySelector("#rules-open").click()');
+  await wait(500);
   await shot("01-rules-compact.png");
+  await run(`document.querySelector("#rule-add").click();
+    changeStep(document.querySelector('#scene-trigger [aria-label="信号"]'), "idle");
+    document.querySelector('#scene-trigger input[type=checkbox]').click();
+    for (const step of ["saver", "wait", "off"]) changeStep(document.querySelector("#scene-add select"), step);
+    const delay = document.querySelector(".step-interval input[aria-label=等待时间]");
+    delay.value = "10"; changeStep(document.querySelector("select[aria-label=等待时间单位]"), "60");
+    document.querySelector("#scene-panel").scrollTop = 0;`);
+  await shot("01-standby-compact.png");
+  // Check the editor round trip only in the isolated screenshot profile.
+  if (FAKE && !process.env.NEOS75_HOME) await run(`(async () => {
+    const before = (await api("GET", "/api/settings")).automation;
+    try {
+      const panel = document.querySelector("#scene-panel");
+      document.querySelector("#scene-save").click();
+      for (let n = 0; panel.open && n < 100; n++) await new Promise(resolve => setTimeout(resolve, 50));
+      if (panel.open) throw Error(panel.querySelector(".scene-error").textContent || "Shortcut save timed out");
+      const saved = (await api("GET", "/api/settings")).automation.shortcuts.at(-1);
+      if (saved.builtin || saved.trigger.field !== "idle_quiet" || saved.trigger.value !== "300" ||
+          saved.steps.map(s => s.action).join() !== "saver,wait,off" || saved.steps[1].seconds !== 600)
+        throw Error("Shortcut sequence did not round trip");
+      document.querySelector("#rules-list .scene-row:last-child .slot-edit").click();
+      const handles = panel.querySelectorAll(".sort-handle");
+      handles[2].dispatchEvent(new KeyboardEvent("keydown", {key:"ArrowUp", bubbles:true}));
+      if (panel.querySelectorAll(".scene-step > select")[1].value !== "off") throw Error("Shortcut sort failed");
+      document.querySelector("#scene-close").click();
+      const after = (await api("GET", "/api/settings")).automation.shortcuts.at(-1);
+      if (after.steps[1].action !== "wait") throw Error("Cancelled changes persisted");
+    } finally {
+      S.status.settings = await api("PUT", "/api/settings", {automation:before});
+    }
+  })()`);
+  else await run('document.querySelector("#scene-close").click()');
   await run('document.querySelector("#cycle-tab").click()');
   win.setSize(originalWidth, originalHeight);
   await run('window.__shots.setTheme("hades")');

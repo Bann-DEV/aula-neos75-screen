@@ -507,9 +507,9 @@ def test_rule_is_an_independent_consumer_of_an_authorized_worker(app):
     from neos75screen.service.automation import Rules, validate
     svc, api = app()
     spec = install(api)
-    cfg = validate({"enabled": True, "rules": [
-        dict(contract="storage.disk@1", source="storage/disk", field="unit", value="GiB",
-             enter=0, effect="page", target="storage_meter"),
+    cfg = validate({"enabled": True, "shortcuts": [
+        dict(trigger=dict(contract="storage.disk@1", source="storage/disk", field="unit", value="GiB", enter=0),
+             steps=[dict(action="page", target="storage_meter")]),
     ]})
     runtime = Rules(svc.engine)
     runtime.configure(cfg, True)
