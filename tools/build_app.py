@@ -1458,15 +1458,15 @@ def build_modules(resources: Path, version: str, arch: str) -> None:
     electron = json.loads((APP / "node_modules/electron/package.json").read_text(encoding="utf-8"))["version"]
     with tempfile.TemporaryDirectory(dir=BUILD) as temp:
         prefix = Path(temp) / stem
-        modules = json.loads(subprocess.check_output([
-            sys.executable, "-I", "-B", "-S", APP / "shell/payload.py", "pack", resources, prefix,
+        packed = json.loads(subprocess.check_output([
+            sys.executable, "-I", "-B", "-S", APP / "shell/payload.py", "indexed-pack", resources, prefix,
         ]))
         manifest = Path(f"{prefix}-modules.txt")
         manifest.write_text(json.dumps(dict(schema=1, version=version, platform=platform, arch=arch,
-                                             electron=electron, modules=modules)), encoding="utf-8")
+                                             electron=electron, **packed)), encoding="utf-8")
         run(["node", ROOT / "tools/update_key.cjs", "sign", manifest])
         with _DIST_LOCK:
-            for name in modules:
+            for name in [*packed["modules"], "files"]:
                 archive = Path(f"{prefix}-{name}.n75")
                 _move_replace(archive, APP / "dist" / archive.name)
             _move_replace(manifest, APP / "dist" / manifest.name)

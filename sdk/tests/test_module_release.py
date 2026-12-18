@@ -45,7 +45,8 @@ def test_module_release(tmp_path, monkeypatch, platform, arch):
     version = "1.2.3-beta.2"
     build_app.build_modules(resources, version, arch)
     assets = release.module_assets(tmp_path, version, platform, [arch])
-    assert len(assets) == (8 if platform == "darwin" else 7)
+    assert len(assets) == (9 if platform == "darwin" else 8)
+    assert assets[-2].name.endswith("-files.n75")
     assert assets[-1].name.endswith("-modules.txt")
     publish = release.publish_assets(tmp_path, version, platform, [arch])
     assert publish == release.expected_release_assets(app / "dist", version, platform, [arch]) + assets
@@ -53,6 +54,11 @@ def test_module_release(tmp_path, monkeypatch, platform, arch):
         cmd = release.build_gh_publish_command(version, publish, upload_only=upload_only)
         assert all(str(asset) in cmd for asset in assets)
     assert not release.module_assets(tmp_path, version, platform, ["other"])
+    original = assets[-2].read_bytes()
+    assets[-2].write_bytes(b"0" * len(original))
+    with pytest.raises(ValueError, match="文件索引校验"):
+        release.module_assets(tmp_path, version, platform, [arch])
+    assets[-2].write_bytes(original)
     assets[0].write_bytes(b"changed")
     with pytest.raises(ValueError, match="模块校验"):
         release.module_assets(tmp_path, version, platform, [arch])

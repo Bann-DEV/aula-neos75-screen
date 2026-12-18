@@ -36,7 +36,7 @@ function writeState(file, value) {
   fs.renameSync(temp, file);
 }
 
-function createStore({ dir, baseRoot, target, publicKey, python }) {
+function createStore({ dir, baseRoot, target, publicKey, python, running = /** @type {Pick<NeosRuntime, "root" | "version" | "trial"> | null} */ (null) }) {
   const stateFile = path.join(dir, "state.json");
   const script = fs.readFileSync(path.join(__dirname, "payload.py"), "utf8");
   const args = ["-I", "-B", "-S", "-c", script];
@@ -46,6 +46,15 @@ function createStore({ dir, baseRoot, target, publicKey, python }) {
   let state = {};
   /** @type {{id: string, root: string, manifest: any, trial?: boolean, useBundledHelper: boolean} | null} */
   let active = null;
+  // A verified desktop running above an older shell can prepare the next slot
+  // without invoking select() twice or consuming a pending boot.
+  if (running && running.root !== baseRoot) {
+    const id = path.basename(path.dirname(running.root));
+    if (!isId(id) || rootFor(id) !== running.root || running.trial) throw new Error("无法确认当前运行版本");
+    active = { id, root: running.root, manifest: { version: running.version }, useBundledHelper: false };
+    state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+    if (state.base !== target.base || state.current !== id) throw new Error("当前版本已切换，请重启后更新");
+  }
   const log = err => {
     try { fs.appendFileSync(path.join(dir, "startup.log"), new Date().toISOString() + " " + String(err).slice(-600) + "\n"); }
     catch { /* read-only volume */ }
@@ -120,9 +129,11 @@ function createStore({ dir, baseRoot, target, publicKey, python }) {
     try {
       fs.mkdirSync(downloads);
       signal.throwIfAborted();
-      await download(required, downloads);
+      const indexes = JSON.stringify(manifest.files?.schema === 1 ? manifest.files.indexes : {});
+      await download(required, downloads, async () =>
+        JSON.parse(await run("plan", source, mode, downloads, indexes)));
       signal.throwIfAborted();
-      await run("stage", source, mode, rootFor(id), downloads, JSON.stringify(manifest.modules));
+      await run("stage", source, mode, rootFor(id), downloads, JSON.stringify(manifest.modules), indexes);
       signal.throwIfAborted();
       fs.rmSync(downloads, { recursive: true });
       writeState(path.join(slot, "release.json"), { envelope, version });
@@ -132,7 +143,7 @@ function createStore({ dir, baseRoot, target, publicKey, python }) {
       throw err;
     }
   }
-  return { select, commit, prepare, validate, log, target };
+  return { select, commit, prepare, validate, log, target, fileUpdates: true };
 }
 
 module.exports = { createStore, decode };

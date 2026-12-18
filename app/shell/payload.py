@@ -1,5 +1,6 @@
 """Build, stage and audit versioned resources. Runs with the *installed* isolated Python."""
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import stat
 import sys
 import unicodedata
 import zipfile
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 
 GROUPS = {
@@ -99,18 +101,171 @@ def pack(root, prefix):
     return result
 
 
+def segments(name, data):
+    """ASAR header followed by packed files. Only offsets are used, never embedded paths."""
+    if name == "app.asar" and len(data) >= 16 and data[:4] == b"\x04\0\0\0":
+        start = 8 + int.from_bytes(data[4:8], "little")
+        length = int.from_bytes(data[12:16], "little")
+        if 0 < length <= 16 * 1024 * 1024 and 16 + length <= start <= len(data):
+            try:
+                pending = [json.loads(data[16:16 + length])]
+                offsets = {0, start, len(data)}
+                while pending:
+                    node = pending.pop()
+                    if "files" in node:
+                        pending.extend(node["files"].values())
+                    elif "offset" in node:
+                        offset = start + int(node["offset"])
+                        if start <= offset < len(data):
+                            offsets.add(offset)
+                ordered = sorted(offsets)
+                for a, b in zip(ordered, ordered[1:]):
+                    yield data[a:b]
+                return
+            except (ValueError, TypeError, AttributeError, RecursionError):
+                pass
+    yield data
+
+
+def content(item):
+    return os.readlink(item).encode("utf8") if item.is_symlink() else item.read_bytes()
+
+
+def index_module(name, archive, entries, output):
+    # Reuse compressed members of the regular ZIP. The desktop's single ASAR
+    # deflate stream cannot be sliced, so store its files independently too.
+    rows = []
+    with zipfile.ZipFile(archive) as z:
+        for info in z.infolist():
+            rel = info.filename
+            item = entries[rel]
+            mode = 2 if item.is_symlink() else executable(item)
+            chunks = []
+            for raw in segments(rel, content(item)):
+                if name == "desktop":
+                    pos = output.tell()
+                    compressed = zlib.compress(raw, 5)
+                    output.write(compressed)
+                    size = len(compressed)
+                else:
+                    # zipfile writes seekable local headers with no extra fields here.
+                    if info.extra or info.compress_type != (zipfile.ZIP_STORED if mode == 2 else zipfile.ZIP_DEFLATED):
+                        raise ValueError("unexpected ZIP member")
+                    pos = info.header_offset + 30 + len(rel.encode("utf8"))
+                    size = info.compress_size
+                chunks.append([hashlib.sha256(raw).hexdigest(), len(raw), pos, size])
+            rows.append([rel, mode, chunks])
+    index = zlib.compress(json.dumps(rows, separators=(",", ":")).encode(), 9)
+    pos = output.tell()
+    output.write(index)
+    return dict(offset=pos, size=len(index), sha256=hashlib.sha256(index).hexdigest())
+
+
+def indexed_pack(root, prefix):
+    modules = pack(root, prefix)
+    archive = Path(f"{prefix}-files.n75")
+    indexes = {}
+    with archive.open("wb") as output:
+        for name, entries in paths(root, installed=True).items():
+            indexes[name] = index_module(name, f"{prefix}-{name}.n75", entries, output)
+    files = dict(schema=1, size=archive.stat().st_size, sha256=hashlib.sha256(archive.read_bytes()).hexdigest(),
+                 indexes=indexes)
+    return dict(modules=modules, files=files)
+
+
+def local_chunks(entries):
+    chunks = {}
+    for rel, item in entries.items():
+        offset = 0
+        for raw in segments(rel, content(item)):
+            chunks[hashlib.sha256(raw).hexdigest()] = (item, offset)
+            offset += len(raw)
+    return chunks
+
+
+def read_index(downloads, name, spec):
+    data = (downloads / (name + ".index")).read_bytes()
+    if len(data) != spec["size"] or hashlib.sha256(data).hexdigest() != spec["sha256"]:
+        raise ValueError("invalid file index")
+    return json.loads(zlib.decompress(data))
+
+
+def plan_files(current, downloads, indexes):
+    result = {}
+    for name, spec in indexes.items():
+        if not (downloads / (name + ".index")).exists():
+            continue
+        local = local_chunks(current.get(name, {}))
+        ranges = []
+        for rel, _, chunks in read_index(downloads, name, spec):
+            for key, _, pos, size in chunks:
+                if key in local:
+                    continue
+                # Combine consecutive changed ZIP members, including only their headers.
+                header = 0 if name == "desktop" else 30 + len(rel.encode("utf8"))
+                if ranges and ranges[-1][1] + header == pos:
+                    ranges[-1][1] = pos + size
+                else:
+                    ranges.append([pos, pos + size])
+        result[name] = ranges
+    return result
+
+
+def stage_files(name, entries, target, downloads, spec, links):
+    local = local_chunks(entries)
+    with (downloads / (name + ".delta")).open("rb") as delta:
+        for rel, mode, chunks in read_index(downloads, name, spec):
+            dest = destination(target, rel)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with (io.BytesIO() if mode == 2 else dest.open("xb")) as out:
+                for key, length, pos, size in chunks:
+                    if key in local:
+                        item, offset = local[key]
+                        if item.is_symlink():
+                            raw = content(item)
+                        else:
+                            with item.open("rb") as src:
+                                src.seek(offset)
+                                raw = src.read(length)
+                    else:
+                        delta.seek(pos)
+                        raw = delta.read(size)
+                        if name == "desktop" or mode != 2:
+                            stream = zlib.decompressobj(15 if name == "desktop" else -15)
+                            raw = stream.decompress(raw, length + 1)
+                            if not stream.eof or stream.unused_data:
+                                raise ValueError(f"invalid compressed file: {rel}")
+                    if len(raw) != length or hashlib.sha256(raw).hexdigest() != key:
+                        raise ValueError("invalid file content")
+                    out.write(raw)
+                if mode == 2:
+                    links.append((dest, out.getvalue().decode("utf8")))
+            if mode == 1:
+                dest.chmod(0o755)
+
+
+def destination(target, rel):
+    parts = rel.split("/")
+    if any(p in ("", ".", "..") or "\\" in p or ":" in p for p in parts):
+        raise ValueError("invalid archive path")
+    return target.joinpath(*parts)
+
+
 def verify(root, expected):
     actual = {key: digest(files) for key, files in paths(root).items()}
     if actual != {key: spec["tree"] for key, spec in expected.items()}:
         raise ValueError("resource integrity check failed")
 
 
-def stage(source, installed, target, downloads, expected):
+def stage(source, installed, target, downloads, expected, indexes=None):
     current = paths(source, installed=installed)
     target.mkdir()
     links = []
     for name, spec in expected.items():
         archive = downloads / (name + ".n75")
+        if indexes and name in indexes and (downloads / (name + ".delta")).exists():
+            stage_files(name, current.get(name, {}), target, downloads, indexes[name], links)
+            continue
         if not archive.exists():
             for rel, item in current[name].items():
                 dest = target / rel
@@ -128,10 +283,7 @@ def stage(source, installed, target, downloads, expected):
             stream.seek(0)
             with zipfile.ZipFile(stream) as z:
                 for entry in z.infolist():
-                    parts = entry.filename.split("/")
-                    if any(p in ("", ".", "..") or "\\" in p or ":" in p for p in parts):
-                        raise ValueError("invalid archive path")
-                    dest = target.joinpath(*parts)
+                    dest = destination(target, entry.filename)
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     if stat.S_ISLNK(entry.external_attr >> 16):
                         links.append((dest, z.read(entry).decode("utf8")))
@@ -153,10 +305,15 @@ if __name__ == "__main__":
     root = Path(source)
     if action == "pack":
         print(json.dumps(pack(root, args[0])))
+    elif action == "indexed-pack":
+        print(json.dumps(indexed_pack(root, args[0])))
+    elif action == "plan":
+        print(json.dumps(plan_files(paths(root, installed=args[0] == "base"), Path(args[1]), json.loads(args[2]))))
     elif action == "inspect":
         print(json.dumps({k: digest(v) for k, v in paths(root, installed=args[0] == "base").items()}))
     elif action == "stage":
-        stage(root, args[0] == "base", Path(args[1]), Path(args[2]), json.loads(args[3]))
+        stage(root, args[0] == "base", Path(args[1]), Path(args[2]), json.loads(args[3]),
+              json.loads(args[4]) if len(args) > 4 else None)
     elif action == "verify":
         expected = json.loads(args[0])
         verify(root, expected)

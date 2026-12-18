@@ -284,6 +284,20 @@ def module_assets(root: Path, version: str, platform: str, arches) -> list[Path]
             if file.stat().st_size != spec["size"] or hashlib.sha256(file.read_bytes()).hexdigest() != spec["sha256"]:
                 raise ValueError(f"更新模块校验失败 {file}")
             files.append(file)
+        if "files" in data:
+            delta = data["files"]
+            file = dist / f"{stem}-files.n75"
+            if delta["schema"] != 1 or set(delta["indexes"]) != names or file.stat().st_size != delta["size"]:
+                raise ValueError(f"文件索引与发布目标不匹配 {file}")
+            raw = file.read_bytes()
+            if hashlib.sha256(raw).hexdigest() != delta["sha256"]:
+                raise ValueError(f"文件索引校验失败 {file}")
+            for spec in delta["indexes"].values():
+                offset, size = spec["offset"], spec["size"]
+                if (offset < 0 or size <= 0 or offset + size > len(raw)
+                        or hashlib.sha256(raw[offset:offset + size]).hexdigest() != spec["sha256"]):
+                    raise ValueError(f"模块文件索引校验失败 {file}")
+            files.append(file)
         files.append(manifest)
     return files
 

@@ -1669,6 +1669,7 @@ function createUpdater(deps) {
       if (!store || !net?.fetch || !deps.restart) throw new Error("更新组件未就绪");
       activate = await require("./modules").stageRelease({
         store, plan, version: activeInfo.latest, signal: controller.signal, fetcher: net.fetch.bind(net),
+        runtime: deps.runtime, dataDir,
         assetUrl: (tag, name) => buildAssetDownloadUrl(source, tag, name),
         progress: data => emitUpdateProgress({ ...data, active: true, state: "downloading" }),
       });
