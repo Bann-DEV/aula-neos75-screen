@@ -28,6 +28,7 @@ from .. import knobmap, knobpress
 from ..live import actions as actions_mod, capabilities as capabilities_mod, feeds as feeds_mod, library, render
 from ..live import contracts, runner as runner_module
 from ..live.platform_mac import helper_path
+from ..live._provider_util import read_json_file, write_json_atomic
 from ..live.providers import ExternalMedia
 from ..live.runner import WidgetRunner
 from .companions import Companions
@@ -292,7 +293,6 @@ class Engine:
         self._uploading = False
         self._want_run = False
         self._early_loss_at: float | None = None  # pending retry, including a manual restart
-        self._serial_builds: set[tuple[int, str]] = set()  # concurrent V6 failed in this service
         self._ba_builds: set[tuple[int, str]] = set()  # failed dual transfers followed by a startup disconnect
         self._last_display_trace: dict | None = None
         self._history_lock = threading.Lock()
@@ -309,6 +309,11 @@ class Engine:
         self.external_media = ExternalMedia()
         self.feeds = feeds_mod.FeedHub(on_change=self._on_feed_change)
         self.state_dir = state_dir(self.config.parent, self.log)
+        self._transfer_history = self.state_dir / "hid-compatibility.json"
+        saved = read_json_file(self._transfer_history, log=self.log)
+        self._serial_builds: set[tuple[int, str]] = set()
+        if isinstance(saved, list):
+            self._serial_builds.update((6, build) for build in saved if isinstance(build, str) and build)
         self.companions = Companions(self.feeds, self.state_dir / "companions.json",
                                      on_change=lambda: self.bus.publish("companions"))
         self.feed_policy = feeds_mod.FeedPolicy(self.settings.feed_grants)
@@ -613,11 +618,12 @@ class Engine:
             validated_caps = self.capabilities.validate_configs(changes["capabilities"])
             changes = {**changes, "capabilities": validated_caps}
         updated = Settings(**self.settings.to_dict()).update(changes)
-        restart = any(getattr(updated, k) != getattr(self.settings, k) for k in ("interval", "quality", "extra_dirs"))
+        restart = any(getattr(updated, k) != getattr(self.settings, k)
+                      for k in ("interval", "quality", "extra_dirs", "transfer_mode"))
         grants_changed = updated.feed_grants != self.settings.feed_grants
         caps_changed = updated.capabilities != self.settings.capabilities
-        self.settings = updated
         updated.save(self.settings_path)
+        self.settings = updated
         if changes.keys() & {"standby", "automation"} and self._runner is not None:
             self._runner.request_repaint()
         if grants_changed:
@@ -816,6 +822,11 @@ class Engine:
         unstable = False
         waited_for_boot = False
         last_logged_error: tuple[str, str] | None = None
+        # A manual preference can retry a previously failed mode once per runner.
+        # Keep the SDK's platform/build restrictions and all live fallback paths.
+        mode = self.settings.transfer_mode
+        serial_builds = self._serial_builds.copy() if mode == "auto" else set()
+        standard_builds = self._ba_builds.copy() if mode == "auto" else set()
         while self._want_run:
             screen = None
             connected = False
@@ -848,11 +859,11 @@ class Engine:
                 dual_capable = getattr(caps, "dual_hid", False)
                 if dual_capable:
                     build_key = (caps.patch_version, " ".join(self.device_info.get("build", "").split()))
-                    if build_key in self._ba_builds:
+                    if mode == "standard" or build_key in standard_builds:
                         screen.use_dual_hid = False
-                        self.log("此前双通道传输失败后屏幕断开，本次使用常规 HID。")
+                        self.log("已选择常规 HID。" if mode == "standard" else "此前双通道传输失败后屏幕断开，本次使用常规 HID。")
                     elif screen.dual_hid_active:
-                        if build_key in self._serial_builds:
+                        if mode == "serial" or build_key in serial_builds:
                             screen.dual_hid_serialized = True
                         if screen.dual_hid_serialized:
                             self.log("双通道 HID 兼容模式，先发送高速数据，再发送尾包。")
@@ -943,6 +954,7 @@ class Engine:
                         retry_serial = (getattr(screen, "dual_hid_concurrent_error", None)
                                         and not screen.dual_hid_serialized)
                         if screen.dual_hid_error and not retry_serial:
+                            standard_builds.add(build_key)
                             self._ba_builds.add(build_key)
                         if previous_early_loss:
                             unstable = True
@@ -991,7 +1003,11 @@ class Engine:
                 self._set_runner("waiting" if self._want_run else "error", str(exc), code)
             finally:
                 if dual_connected_at is not None and getattr(screen, "dual_hid_concurrent_error", None):
-                    self._serial_builds.add(build_key)
+                    serial_builds.add(build_key)
+                    if build_key[0] == 6 and build_key[1] and build_key not in self._serial_builds:
+                        self._serial_builds.add(build_key)
+                        write_json_atomic(self._transfer_history, sorted(b for _, b in self._serial_builds),
+                                          log=self.log, label="HID compatibility")
                 with self._lock:
                     self._runner = None
                     self._update_verification()

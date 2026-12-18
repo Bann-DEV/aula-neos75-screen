@@ -517,6 +517,7 @@ function renderStatus() {
   }
   renderScreenBrightness();
   renderScreenDetails();
+  if (S.view === "settings") renderTransferMode();
   renderScreenActions();
   renderScreenOptions();
   renderScreenDiag(diag);
@@ -3547,6 +3548,19 @@ function syncHideDockControl() {
   }
 }
 
+function renderTransferMode() {
+  const status = S.status;
+  const dual = status?.device?.dual_hid;
+  const hint = $("#s-transfer-desc");
+  if (!dual || status?.runner?.state !== "running") {
+    hint.textContent = "遇到断连时，可先试串行双通道，再试常规 HID。";
+    return;
+  }
+  const actual = !dual.active ? "常规 HID" : dual.serialized ? "串行双通道" : "并发双通道";
+  hint.textContent = "当前使用" + actual + (dual.active && !dual.serialized ? "，遇到断连可试串行双通道。" :
+    dual.active ? "，仍有断连可试常规 HID。" : "。");
+}
+
 async function openSettings() {
   void refreshMacPermissions();
   void loadCapabilities();
@@ -3565,6 +3579,11 @@ async function openSettings() {
   $("#s-run").checked = !!settings.run_on_start;
   $("#s-interval").value = settings.interval;
   $("#s-quality").value = settings.quality;
+  const transfer = $("#s-transfer");
+  transfer.value = settings.transfer_mode || "auto";
+  transfer.disabled = !settings.transfer_mode;
+  transfer.querySelector('[value="concurrent"]').disabled = window.neos.platform === "darwin";
+  renderTransferMode();
   renderDirs(settings.extra_dirs);
   renderUpdateState();
   renderUpdateProgress();
@@ -5412,6 +5431,18 @@ function wire() {
   $("#s-run").onchange = e => saveSetting({ run_on_start: e.target.checked });
   $("#s-interval").onchange = e => saveSetting({ interval: Number(e.target.value) });
   $("#s-quality").onchange = e => saveSetting({ quality: Number(e.target.value) });
+  $("#s-transfer").onchange = async e => {
+    const select = e.target;
+    const previous = S.status?.settings?.transfer_mode || "auto";
+    select.disabled = true;
+    try {
+      const saved = await saveSetting({ transfer_mode: select.value });
+      select.value = saved?.transfer_mode || previous;
+      await reloadStatus();
+    } finally {
+      select.disabled = false;
+    }
+  };
   wireCapabilities();
   $("#s-mac-refresh").onclick = () => { void refreshMacPermissions({ retryDenied: true }); };
   $("#s-mac-guide").onclick = () => openMacSetupDialog();

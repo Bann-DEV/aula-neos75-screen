@@ -86,6 +86,7 @@ class Settings:
     capabilities: dict[str, dict[str, Any]] = field(default_factory=dict)  # per-capability provider configs
     automation: dict[str, Any] = field(default_factory=lambda: automation.validate({}))
     standby: dict[str, Any] = field(default_factory=lambda: dict(standby.DEFAULTS))
+    transfer_mode: str = "auto"
 
     @classmethod
     def load(cls, path: Path | None = None) -> Settings:
@@ -113,6 +114,9 @@ class Settings:
             elif isinstance(current, list):
                 if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
                     raise ValueError(f"{key} must be a list of strings")
+            elif key == "transfer_mode":
+                if value not in ("auto", "concurrent", "serial", "standard"):
+                    raise ValueError("transfer_mode must be auto, concurrent, serial or standard")
             elif key == "automation":
                 value = automation.validate(value, current)
             elif key == "standby":

@@ -318,6 +318,25 @@ def test_settings_api(service, home: Path) -> None:  # noqa: ANN001
     assert err.value.status == 400
 
 
+def test_transfer_mode_settings(service, home: Path, monkeypatch) -> None:
+    svc, api = service
+    assert api.get("/api/settings")["transfer_mode"] == "auto"
+    engine = svc.engine
+    restarted = []
+    monkeypatch.setattr(engine, "restart", lambda: restarted.append(engine.settings.transfer_mode))
+    assert api.put("/api/settings", {"transfer_mode": "serial"})["transfer_mode"] == "serial"
+    assert Settings.load().transfer_mode == "serial" and not restarted
+    monkeypatch.setattr(engine, "_want_run", True)
+    for mode in ("standard", "standard", "concurrent", "auto"):
+        assert api.put("/api/settings", {"transfer_mode": mode})["transfer_mode"] == mode
+    assert restarted == ["standard", "concurrent", "auto"]
+    for bad in ("invalid", None, 1, {}):
+        with pytest.raises(ApiFailure) as err:
+            api.put("/api/settings", {"transfer_mode": bad})
+        assert err.value.status == 400
+    assert Settings.load().transfer_mode == engine.settings.transfer_mode == "auto"
+
+
 def test_knob_and_screen_need_a_running_fake(service) -> None:  # noqa: ANN001
     _, api = service
     with pytest.raises(ApiFailure) as err:

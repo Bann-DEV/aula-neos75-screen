@@ -47,6 +47,11 @@ def test_module_release(tmp_path, monkeypatch, platform, arch):
     assets = release.module_assets(tmp_path, version, platform, [arch])
     assert len(assets) == (8 if platform == "darwin" else 7)
     assert assets[-1].name.endswith("-modules.txt")
+    publish = release.publish_assets(tmp_path, version, platform, [arch])
+    assert publish == release.expected_release_assets(app / "dist", version, platform, [arch]) + assets
+    for upload_only in (False, True):
+        cmd = release.build_gh_publish_command(version, publish, upload_only=upload_only)
+        assert all(str(asset) in cmd for asset in assets)
     assert not release.module_assets(tmp_path, version, platform, ["other"])
     assets[0].write_bytes(b"changed")
     with pytest.raises(ValueError, match="模块校验"):

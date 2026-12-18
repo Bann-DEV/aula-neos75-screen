@@ -288,6 +288,11 @@ def module_assets(root: Path, version: str, platform: str, arches) -> list[Path]
     return files
 
 
+def publish_assets(root: Path, version: str, platform: str, arches) -> list[Path]:
+    return (expected_release_assets(root / "app/dist", version, platform, arches)
+            + module_assets(root, version, platform, arches))
+
+
 def _load_build_app_module(root: Path):
     spec = importlib.util.spec_from_file_location("build_app_mod", root / "tools" / "build_app.py")
     if not spec or not spec.loader:
@@ -427,8 +432,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     tag_exists = bool(_git_output(ROOT, "tag", "-l", tag))
     has_changelog = extract_changelog_section(ROOT / "CHANGELOG.md", pkg_ver) is not None
     arches = resolve_arches(args.arch, args.platform)
-    assets = expected_release_assets(app_dir / "dist", pkg_ver, args.platform, arches)
-    assets.extend(module_assets(ROOT, pkg_ver, args.platform, arches))
+    assets = publish_assets(ROOT, pkg_ver, args.platform, arches)
 
     print(f"当前版本:   {pkg_ver} ({'测试版 Pre-release' if pre else '正式版 Stable'})")
     print(f"目标 Tag:   {tag} ({'本地已存在' if tag_exists else '尚未打 tag'})")
@@ -531,7 +535,7 @@ def cmd_publish(args: argparse.Namespace) -> int:
             print(f"  FAIL: {e}", file=sys.stderr)
         return 1
 
-    assets = expected_release_assets(app_dir / "dist", pkg_ver, args.platform, arches)
+    assets = publish_assets(ROOT, pkg_ver, args.platform, arches)
     notes_file: Path | None = None
     tmp_notes: Path | None = None
 

@@ -258,3 +258,22 @@ def test_feature_loss_reconnect_and_runner_restart_keep_fallback_for_same_build(
             assert trace["confirmed"] == 1 and trace["first_error"] is None
     finally:
         engine.close()
+    if not serial:
+        # A new service remembers failed concurrent transfers for this build only.
+        monkeypatch.setattr(fake_device, "BUILD", build)
+        engine = service.Engine(Settings(run_on_start=False), fake=True, config=tmp_path / "pages.json", log_stdout=False)
+        monkeypatch.setattr(engine, "_open_screen", open_screen)
+        monkeypatch.setattr(engine.knobs, "screen_session", lambda: None)
+        try:
+            engine._want_run = True
+            for mode, expected in (("auto", (True, True)), ("concurrent", (True, False)),
+                                   ("standard", (False, False)), ("serial", (True, True))):
+                engine.settings.transfer_mode = mode
+                engine._run_loop()
+                assert attempts[-1] == expected
+            monkeypatch.setattr(fake_device, "BUILD", "V1.0.3 Sep  6 2026 20:47:09")
+            engine.settings.transfer_mode = "concurrent"
+            engine._run_loop()
+            assert attempts[-1] == (True, True)  # incompatible firmware remains serialized
+        finally:
+            engine.close()

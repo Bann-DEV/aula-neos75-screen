@@ -1086,7 +1086,10 @@ async function takeShots() {
       channel:"stable", autoUpdateKind:"modules", canAutoUpdate:true, downloadUrl:"https://github.com/"})`);
   await wait(350);
   await shot("12a-module-update.png");
-  await run('renderUpdateState(null); window.__shots.selectSettings("general")');
+  await run('renderUpdateState(null); window.__shots.selectSettings("advanced")');
+  await wait(350);
+  await shot("12b-transfer.png");
+  await run('window.__shots.selectSettings("general")');
   await run('document.querySelector(".nav-item[data-view=plugins]").click()');
   await wait(500);
   await run("window.__shots.ready(15000)");

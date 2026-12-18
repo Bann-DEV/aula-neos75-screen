@@ -924,6 +924,8 @@ img.ready + .loading, .loading.done { display: none; }
 .field::placeholder { color: var(--faint); }
 .field:focus { border-color: var(--accent-border); outline: 1px solid var(--accent-border); outline-offset: -1px; }
 .field.narrow { width: 96px; text-align: right; }
+#s-transfer { width: 160px; flex-shrink: 0; }
+#s-transfer option { background: var(--inset); color: var(--text); }
 .file-row { display: flex; gap: 8px; }
 .file-row .field { flex: 1; font-size: 12.5px; }
 /* Segmented controls share a single track. */
