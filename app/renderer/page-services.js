@@ -77,7 +77,7 @@ const pageServices = (() => {
     volume.oninput = () => { level.textContent = volume.value + "%"; };
     volume.onchange = () => act(() => radioAction("set_volume", { volume: Number(volume.value) }));
     station.onchange = () => act(() => radioAction("select", { id: station.value, play: true }));
-    const mute = button("静音", () => radioAction("toggle_mute"), "ghost");
+    const mute = button("静音", () => radioAction("toggle_mute"), "ghost ps-mute");
     const transport = row(button("上一台", () => radioAction("prev")), play,
       button("下一台", () => radioAction("next")), status);
     box.append(station, compact ? row(status, volume, level) : transport);

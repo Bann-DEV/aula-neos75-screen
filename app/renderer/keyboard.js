@@ -1053,7 +1053,7 @@ function renderMacros() {
   }
 
   const add = el("div", "macro-add");
-  const rec = el("button", `pill${KB.recording ? " recording" : ""}`, KB.recording ? "■ 停止录制" : "● 录制");
+  const rec = el("button", `pill macro-record${KB.recording ? " recording" : ""}`, KB.recording ? "■ 停止录制" : "● 录制");
   rec.onclick = () => (KB.recording ? stopRecording(true) : startRecording());
   const delays = el("label", "check");
   const dIn = el("input"); dIn.type = "checkbox"; dIn.checked = KB.recordDelays !== false;

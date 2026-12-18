@@ -412,6 +412,11 @@ button, .titlebar, .nav-group, .view-head, summary { user-select: none; }
 button svg, .icon { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8;
   stroke-linejoin: round; stroke-linecap: round; flex: none; pointer-events: none; }
 * { scrollbar-width: thin; }
+/* Reserve space on actual scroll panes only. Applying this to overflow:hidden
+   would also shrink clipped content such as keycaps and screen previews. */
+.views, .sidebar, .drawer, dialog, .guide-body,
+.user-grid, .kb-group-keys, .macro-list, #plugin-list, #plugin-detail,
+.ps-results, #log-lines, .fw-log, #fw-history { scrollbar-gutter: stable; }
 [hidden] { display: none !important; }
 button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid var(--accent-border); outline-offset: 2px; }
 code { font-family: Consolas, "MiSans", monospace; font-size: 12px; color: var(--code-text); }
@@ -491,7 +496,6 @@ button.pill:disabled { cursor: default; }
 /* Screen workspace */
 /* The two columns share a baseline. Device commands stay with the preview,
    and the editor always has one main action in the same position. */
-.views:has(.view.active[data-view="screen"]) { scrollbar-gutter: stable; }
 .view[data-view="screen"] {
   --screen-columns: minmax(0, min(43%, 504px)) minmax(0, 1fr);
   --screen-height: 36px;
@@ -516,7 +520,8 @@ button.pill:disabled { cursor: default; }
 }
 .screen-tabs [aria-selected="true"] svg { color: var(--accent-text); }
 #cycle-count { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--dim); }
-#rules-open.enabled::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+#rules-open::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); visibility: hidden; }
+#rules-open.enabled::after { visibility: visible; }
 :is(.screen-head,.library-bar,.screen-details) .pill {
   height: var(--screen-height); font-size: 13.5px; padding-inline: 13px; border-radius: 10px;
 }
@@ -559,6 +564,7 @@ button.pill:disabled { cursor: default; }
 .mirror-controls { display: flex; align-items: center; gap: 10px; margin: 16px 0 10px; min-height: 31px; }
 #mirror-title { font-size: 16px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
 #sb-page, #f-runner { font-size: 13px; white-space: nowrap; }
+#f-runner { min-width: 5.25em; }
 .knob-sim { position: relative; display: flex; flex: none; margin-left: auto; align-items: center;
   background: var(--pill); border: 1px solid var(--edge); border-radius: 10px; }
 .knob-sim button { height: 32px; padding: 0 11px; font-size: 13px; color: var(--text); border-radius: 8px; }
@@ -788,9 +794,9 @@ button.pill:disabled { cursor: default; }
 .library-sticky { position: sticky; top: 0; z-index: 2; margin-inline: -2px; padding-inline: 2px; background: var(--workspace);
   container-type: scroll-state; container-name: library-head; }
 .library-head { display: flex; flex-direction: column; gap: 10px; padding-block: 10px 14px; border-bottom: 1px solid transparent;
-  transition: border-color .16s ease, padding-block .16s ease; }
+  transition: border-color .16s ease; }
 @container library-head scroll-state(stuck: top) {
-  .library-head { padding-block: 10px; border-bottom-color: var(--line); }
+  .library-head { border-bottom-color: var(--line); }
 }
 .library-bar { display: flex; align-items: center; gap: 10px; }
 .library-bar h3 { white-space: nowrap; }
@@ -909,11 +915,11 @@ img.ready + .loading, .loading.done { display: none; }
 #s-transfer option { background: var(--inset); color: var(--text); }
 .file-row { display: flex; gap: 8px; }
 .file-row .field { flex: 1; font-size: 12.5px; }
-/* Segmented controls share a single track. */
+/* Keep the same font metrics when selection moves between labels, including Latin text. */
 .seg, .filters { display: flex; gap: 2px; padding: 3px; background: var(--inset); border-radius: 10px; flex-wrap: wrap; flex-wrap: balance; }
 :is(.seg, .filters) .pill { height: 28px; padding-inline: 13px; border: 1px solid transparent; border-radius: 7px;
-  font-size: 13px; background: transparent; color: var(--dim); }
-:is(.seg, .filters) .pill.active { background: var(--chrome-active); color: var(--text-strong); font-weight: 510; }
+  font-size: 13px; font-weight: 440; background: transparent; color: var(--dim); }
+:is(.seg, .filters) .pill.active { background: var(--chrome-active); color: var(--text-strong); }
 :is(.seg, .filters) .pill:enabled:not(.active):hover { background: var(--hover); color: var(--text); }
 .d-entry span { flex: none; }
 .d-entry { display: flex; gap: 10px; align-items: baseline; font-size: 12px; }
@@ -943,6 +949,7 @@ dialog.p5-dialog[open] { display: flex; flex-direction: column; gap: 14px; }
 .p5-status.err { border-color: var(--red); color: var(--red); }
 .p5-actions { display: flex; justify-content: flex-end; gap: 10px; padding-top: 4px; }
 .p5-actions .pill { height: 36px; border-radius: 18px; padding: 0 20px; }
+#p5-submit { min-width: 11em; }
 
 /* --- switch: a hairline track with a metallic knob -------------------------------------------------- */
 .switch { position: relative; width: 46px; height: 26px; flex: none; }
@@ -1031,7 +1038,8 @@ dialog.p5-dialog[open] { display: flex; flex-direction: column; gap: 14px; }
 .settings-nav button[aria-pressed="true"] { border-color: var(--accent-border); color: var(--accent-text); }
 :root:not(.darwin) [data-settings="permissions"] { display: none; }
 :root:not(.darwin) .mac-only { display: none; }
-.view:has(.mac-panel.needs-attention) [data-settings="permissions"]::after { content: ""; width: 6px; height: 6px; background: var(--warn); border-radius: 50%; }
+[data-settings="permissions"]::after { content: ""; width: 6px; height: 6px; background: var(--warn); border-radius: 50%; visibility: hidden; }
+.view:has(.mac-panel.needs-attention) [data-settings="permissions"]::after { visibility: visible; }
 .settings-stack .panel + .panel { margin-top: 0; }
 .settings-stack .panel { padding: 10px 24px; }
 .settings-stack .mac-panel { padding-block: 22px; }
@@ -1372,8 +1380,9 @@ body:has(.fw-global-banner:not(.hidden)) .tb-update .tb-update-dot { background:
 /* Shared action picker */
 .kb-hint { margin-top: 12px; font-size: 12.5px; }
 .kb-loading { padding: 30px 0; text-align: center; }
+/* scrollIntoView(nearest) should leave a picker that already fits at the bottom alone. */
 .kb-picker { margin-top: 14px; border: 1px solid var(--line); border-radius: 15px; padding: 18px 20px;
-  background: var(--card); scroll-margin: 20px; }
+  background: var(--card); scroll-margin-top: 20px; }
 .kb-picker-head { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 15px; }
 .kb-picker-title { color: var(--text-strong); font-size: 14px; font-weight: 500; }
 .knob-editor > .kb-picker-head .kb-picker-title { margin-right: auto; font-size: 16px; }
@@ -1384,7 +1393,7 @@ body:has(.fw-global-banner:not(.hidden)) .tb-update .tb-update-dot { background:
 .kb-next.dim { color: var(--dim); font-weight: 350; font-size: 13.5px; }
 .kb-picker-bar { display: grid; grid-template-columns: 174px 1fr auto; gap: 10px; margin-bottom: 14px; }
 .kb-picker-bar .field { height: 35px; font-size: 13px; }
-.kb-record { height: 35px; min-width: 130px; }
+.kb-record { height: 35px; min-width: 12.5em; }
 .kb-group-keys { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 7px; min-height: 32px; max-height: 166px;
   overflow-y: auto; padding: 3px; }
 .kb-group-keys.common { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
@@ -1421,7 +1430,8 @@ pre#log-lines { margin: 14px 0 0; max-height: 64vh; overflow: auto; font: 12px/1
 
 /* --- macros ------------------------------------------------------------------------------------------ */
 .macro-layout { display: grid; grid-template-columns: clamp(206px, 19vw, 272px) minmax(0, 1fr); gap: 22px; align-items: start; }
-.macro-list { display: grid; gap: 3px; max-height: calc(100vh - 218px); overflow-y: auto; padding: 4px 8px 4px 4px; }
+/* Leave room for the title bar (56), top padding (up to 40), heading (62) and gap (24). */
+.macro-list { display: grid; gap: 3px; max-height: calc(100vh - 182px - var(--view-bottom)); overflow-y: auto; padding: 4px 8px 4px 4px; }
 .macro-item { display: grid; align-items: center; gap: 4px; min-width: 0; padding: 9px 13px; border: 1px solid transparent; border-radius: 9px;
   background: transparent; color: var(--dim); font: inherit; text-align: left; cursor: pointer; }
 .macro-item:hover { background: var(--hover); color: var(--text-strong); }
@@ -1447,6 +1457,7 @@ pre#log-lines { margin: 14px 0 0; max-height: 64vh; overflow: auto; font: 12px/1
 .macro-tools .pill { width: 26px; height: 26px; font-size: 12px; }
 .macro-empty { padding: 18px 6px; }
 .macro-add { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+.macro-record { min-width: 8em; }
 .pill.recording { border-color: var(--red); color: var(--red); animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { box-shadow: 0 0 0 4px rgba(255, 42, 26, .18); } }
 .check { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--dim); margin-right: 8px; cursor: pointer; }
@@ -1617,7 +1628,8 @@ button.pill.fw-cta:active { opacity: .92; }
 .fw-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
 .fw-layout .panel + .panel { margin-top: 0; }
 .fw-view-head .view-tools { font-size: 12px; }
-#fw-btn-refresh { display: inline-flex; align-items: center; gap: 6px; }
+#fw-btn-refresh { display: inline-flex; align-items: center; gap: 6px; min-width: 9em; }
+#fw-btn-verify { min-width: 8.5em; }
 .fw-details > summary svg, #fw-btn-refresh svg, .fw-emblem svg {
   width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round;
 }
@@ -1784,6 +1796,7 @@ button.pill.fw-cta:active { opacity: .92; }
 }
 @media (max-width: 1230px) {
   :root { --gutter: 26px; }
+  .view[data-view="keys"] :is(.view-head, .view-tools) { gap: 8px; }
   .theme-grid { gap: 8px; }
   .library-bar { gap: 8px; }
   .filters .pill { padding-inline: 10px; }
@@ -1817,10 +1830,10 @@ button.pill.fw-cta:active { opacity: .92; }
   .knob-card h3 { margin: 0 10px 7px; }
   .knob-card .dial { width: 24px; height: 24px; }
   .knob-editor { padding-block: 10px; }
-  .knob-editor .kb-picker-head { margin-bottom: 8px; }
-  .knob-editor .kb-picker-bar { margin-bottom: 8px; }
+  :is(.knob-editor, .kb-stage + .kb-picker) :is(.kb-picker-head, .kb-picker-bar) { margin-bottom: 8px; }
   .knob-cards, .knob-editor { margin-top: 10px; }
   .kb-stage { padding-block: 8px; }
+  .kb-stage + .kb-picker { padding-block: 12px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0s !important; animation: none !important; scroll-behavior: auto !important; }
@@ -1849,6 +1862,7 @@ button.pill.fw-cta:active { opacity: .92; }
 #screen-service, #radio-background { margin-top: 14px; padding-block: 12px; border-block: 1px solid var(--line); }
 .ps-row { display: flex; gap: 8px; min-width: 0; align-items: center; }
 .ps-row .pill { flex: none; min-height: 30px; padding-inline: 13px; font-size: 13px; }
+.ps-mute { min-width: 6.25em; }
 .page-service .field { width: 100%; min-width: 0; height: 34px; font-size: 13px; }
 .page-service textarea.field { height: auto; resize: vertical; padding: 8px 12px; }
 .ps-fill, .ps-status, .ps-row .field { flex: 1; min-width: 0; }

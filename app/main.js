@@ -974,6 +974,7 @@ ipcMain.handle("pip-refresh-sources", async e => {
 });
 
 // --- screenshots (--shots=DIR) ---------------------------------------------------------------------------
+let shotsFailed = false;
 async function takeShots() {
   if (!SHOTS || !win) return;
   const dir = path.resolve(SHOTS);
@@ -1036,12 +1037,15 @@ async function takeShots() {
   await wait(500);
   await shot("01-rules-compact.png");
   await run(`document.querySelector("#rule-add").click();
+    const drawerWidth = document.querySelector("#scene-name").getBoundingClientRect().width;
     changeStep(document.querySelector('#scene-trigger [aria-label="信号"]'), "idle");
     document.querySelector('#scene-trigger input[type=checkbox]').click();
     for (const step of ["saver", "wait", "off"]) changeStep(document.querySelector("#scene-add select"), step);
     const delay = document.querySelector(".step-interval input[aria-label=等待时间]");
     delay.value = "10"; changeStep(document.querySelector("select[aria-label=等待时间单位]"), "60");
-    document.querySelector("#scene-panel").scrollTop = 0;`);
+    document.querySelector("#scene-panel").scrollTop = 0;
+    if (document.querySelector("#scene-name").getBoundingClientRect().width !== drawerWidth)
+      throw Error("Adding steps resized the shortcut name field");`);
   await shot("01-standby-compact.png");
   // Check the editor round trip only in the isolated screenshot profile.
   if (FAKE && !process.env.NEOS75_HOME) await run(`(async () => {
@@ -1108,6 +1112,25 @@ async function takeShots() {
   await run("window.__shots.selectKnob('screen', 'cw', 'kb')");
   await wait(600);
   await shot("06-knobs.png");
+  // Compare geometry in Chromium, including fractional shifts from variable fonts.
+  if (FAKE) await run(`(() => {
+    const find = selector => document.querySelector('.view.active ' + selector);
+    function checkWidth(selector, change) {
+      const before = find(selector).getBoundingClientRect();
+      change();
+      const after = find(selector).getBoundingClientRect();
+      if (!before.width || before.x !== after.x || before.width !== after.width)
+        throw Error(selector + " shifted horizontally: " + [before.x, before.width] + " -> " + [after.x, after.width]);
+    }
+    checkWidth(".kb-search", () => find(".kb-record").click());
+    find(".kb-record").click();
+    checkWidth(".knob-card", () => {
+      const category = find(".kb-picker-bar select");
+      category.value = "";
+      category.dispatchEvent(new Event("change"));
+    });
+    checkWidth(".kb-layers", () => find(".kb-layers button:nth-child(2)").click());
+  })()`);
   await run("window.__shots.closeAll(); window.__shots.view('macros')");
   await run("window.__shots.demoMacro()");
   await wait(600);
@@ -1365,7 +1388,7 @@ if (!runtime && !app.requestSingleInstanceLock()) {
     if (runtime?.trial && (!shouldShow || desktopReady) && service && !quitting) runtime.healthy();
     if (!SHOTS) platform.onActivate(showWindow);
     if (!SHOTS) createTray();
-    else takeShots().catch(e => { console.error(e); quitting = true; app.quit(); });
+    else takeShots().catch(e => { console.error(e); shotsFailed = true; quitting = true; app.quit(); });
   });
   app.on("window-all-closed", () => { if (quitting || SHOTS) app.quit(); });
   let stopping = false;
@@ -1404,9 +1427,10 @@ if (!runtime && !app.requestSingleInstanceLock()) {
     if (cleanup) {
       e.preventDefault();
       stopping = true;
-      cleanup.catch(() => {}).finally(() => { bridge?.close(); app.exit(0); });
+      cleanup.catch(() => {}).finally(() => { bridge?.close(); app.exit(shotsFailed ? 1 : 0); });
     } else {
       bridge?.close();
+      if (shotsFailed) app.exit(1);
     }
   });
 }
