@@ -28,7 +28,7 @@
   "bugs": {
     "url": "https://github.com/Tsukumi233/aula-neos75-screen/issues"
   },
-  "main": "main.js",
+  "main": "shell/start.js",
   "scripts": {
     "start": "electron .",
     "fake": "electron . --fake",
@@ -71,6 +71,7 @@
     },
     "files": [
       "main.js",
+      "shell/**/*",
       "main/**/*",
       "preload.js",
       "preload-guide.js",

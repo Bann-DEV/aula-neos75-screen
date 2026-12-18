@@ -31,7 +31,10 @@ const platform = createPlatformAdapter(process.platform, {
 const MAC = process.platform === "darwin";
 const WINDOWS = process.platform === "win32";
 const PACKAGED = app.isPackaged;
-const ROOT = PACKAGED ? process.resourcesPath : path.resolve(__dirname, "..");
+/** @type {NeosRuntime | undefined} */
+const runtime = /** @type {any} */ (app).neosRuntime;
+const currentVersion = () => runtime?.version || app.getVersion();
+const ROOT = PACKAGED ? (runtime?.root || process.resourcesPath) : path.resolve(__dirname, "..");
 const ARGS = process.argv.slice(1);
 const FAKE = ARGS.includes("--fake") || process.env.NEOS75_FAKE === "1";
 const HIDDEN = ARGS.includes("--hidden") || (MAC && PACKAGED && platform.loginItemSettings().wasOpenedAtLogin);
@@ -142,7 +145,7 @@ function readAppSettings() {
   const defaults = { closeToTray: true, hideDockWhenClosed: true, theme: /** @type {ThemePref} */ ("hades"), autoCheckUpdates: true };
   const parsed = readSavedAppSettingsFile();
   const hasExplicitChannel = parsed.updateChannel === "stable" || parsed.updateChannel === "beta";
-  const updateChannel = resolveUpdateChannel(hasExplicitChannel ? parsed.updateChannel : null, app.getVersion());
+  const updateChannel = resolveUpdateChannel(hasExplicitChannel ? parsed.updateChannel : null, currentVersion());
   const updateSource = resolveUpdateSource(parsed.updateSource);
   return {
     closeToTray: typeof parsed.closeToTray === "boolean" ? parsed.closeToTray : defaults.closeToTray,
@@ -284,6 +287,7 @@ function serviceEnv() {
   if (!PACKAGED) packagedCustomDir();
   if (PACKAGED) {
     env.NEOS75_ROOT = ROOT;
+    if (MAC) env.NEOS75_HELPERS = path.join(runtime?.helperRoot || ROOT, "helpers");
     if (MAC) env.PYTHONNOUSERSITE = "1";
     delete env.PYTHONHOME;
     delete env.PYTHONPATH;
@@ -482,6 +486,7 @@ function recoverServiceAfterFailedUpdate() {
 }
 
 const updater = createUpdater({
+  runtime, currentVersion, restart: () => { app.relaunch({ args: ["--updated"] }); app.quit(); },
   app, fs, path, https, net, processObj: process,
   WINDOWS, MAC, PACKAGED, FAKE, SHOTS, dataDir, isFirmwareLockActive, stopService,
   isFirmwareBusy: () => !!(flasherState.active || isFirmwareLockActive()),
@@ -713,7 +718,7 @@ ipcMain.handle("info", async () => {
   pendingUpdatedNotice = false;
   const appSettings = readAppSettings();
   return { service, fakeRequested: FAKE, root: ROOT, art: fs.existsSync(ART) ? pathToFileURL(ART).href : null,
-           version: app.getVersion(), isPrerelease: isPrereleaseVersion(app.getVersion()),
+           version: currentVersion(), isPrerelease: isPrereleaseVersion(currentVersion()),
            updateChannel: appSettings.updateChannel, updateSource: appSettings.updateSource, mirrorHost: MIRROR_HOST,
            dataDir: dataDir(), skillFile, apiDoc, customDir,
            examplePlugins: pluginExamples(),
@@ -721,6 +726,12 @@ ipcMain.handle("info", async () => {
            updateProgress: snapshotUpdateJob(),
            latestFirmwarePatchVersion: LATEST_PATCH_VERSION, latestFirmwareFlags: LATEST_FLAGS,
            latestFirmwareFlags2: LATEST_FLAGS2 };
+});
+let desktopReady = false;
+ipcMain.handle("desktop-ready", e => {
+  if (!runtime?.trial || !isMainWindowFrame(e) || quitting) return;
+  desktopReady = true;
+  if (service) runtime.healthy();
 });
 ipcMain.handle("check-updates", (_e, opts) => checkForUpdates(opts || {}));
 ipcMain.handle("install-update", e => (isMainWindowFrame(e) ? startInAppUpdate() : { ok: false, error: "未授权的调用来源" }));
@@ -759,7 +770,7 @@ ipcMain.handle("open-external-url", async (e, rawUrl) => {
 });
 function readFirmwareActivity() {
   if (FAKE || SHOTS) return [];
-  const report = firmwareReport(fs, path, dataDir(), app.getVersion(), process.platform, null);
+  const report = firmwareReport(fs, path, dataDir(), currentVersion(), process.platform, null);
   return firmwareActivity(report.timeline);
 }
 ipcMain.handle("firmware-activity", e => isMainWindowFrame(e) ? readFirmwareActivity() : []);
@@ -777,7 +788,7 @@ ipcMain.handle("firmware-export-trace", async e => {
     });
     if (canceled || !filePath) return { ok: false, canceled: true };
     const live = service && await request(service.port, "GET", "/api/status", service.token).catch(() => null);
-    const report = firmwareReport(fs, path, dataDir(), app.getVersion(), process.platform, live?.device);
+    const report = firmwareReport(fs, path, dataDir(), currentVersion(), process.platform, live?.device);
     await fs.promises.writeFile(filePath, JSON.stringify(report, null, 2) + "\n", "utf8");
     return { ok: true };
   } catch {
@@ -786,6 +797,7 @@ ipcMain.handle("firmware-export-trace", async e => {
 });
 ipcMain.handle("firmware-start", (e, opts) => {
   if (!isMainWindowFrame(e)) return { ok: false, error: "未授权的调用来源" };
+  if (runtime?.trial) return { ok: false, error: "新版正在启动，请稍后重试。" };
   if (snapshotUpdateJob().active) return { ok: false, error: "正在下载或安装应用更新，请等待完成或取消后再刷写屏幕固件。" };
   return startFirmwareJob(opts || {});
 });
@@ -937,14 +949,14 @@ ipcMain.handle("copy-text", (e, text) => {
 });
 ipcMain.handle("platform-capabilities", async e => {
   if (!isMainWindowFrame(e)) return { platform: process.platform, helperReady: false, error: "未授权的调用来源" };
-  const probe = await platform.platformCapabilities({ repo: ROOT, resourcesPath: process.resourcesPath, packaged: PACKAGED });
+  const probe = await platform.platformCapabilities({ repo: ROOT, resourcesPath: runtime?.helperRoot || process.resourcesPath, packaged: PACKAGED });
   syncMacPermissionTransitions(probe);
   return probe;
 });
 ipcMain.handle("open-system-settings", (e, pane) => isMainWindowFrame(e)
   ? platform.openSystemSettings(pane) : { ok: false, error: "未授权的调用来源" });
 ipcMain.handle("request-system-permission", (e, pane) => isMainWindowFrame(e)
-  ? platform.requestSystemPermission(pane, { repo: ROOT, resourcesPath: process.resourcesPath, packaged: PACKAGED })
+  ? platform.requestSystemPermission(pane, { repo: ROOT, resourcesPath: runtime?.helperRoot || process.resourcesPath, packaged: PACKAGED })
   : { ok: false, error: "未授权的调用来源" });
 ipcMain.handle("open-permission-guide", (e, pane) => {
   if (!isMainWindowFrame(e)) return { ok: false, error: "未授权的调用来源" };
@@ -1069,6 +1081,12 @@ async function takeShots() {
     await wait(900);
     await shot(file);
   }
+  await run(`window.__shots.selectSettings("updates");
+    renderUpdateState({current:"1.11.4", latest:"1.11.5", hasUpdate:true, currentIsPrerelease:false,
+      channel:"stable", autoUpdateKind:"modules", canAutoUpdate:true, downloadUrl:"https://github.com/"})`);
+  await wait(350);
+  await shot("12a-module-update.png");
+  await run('renderUpdateState(null); window.__shots.selectSettings("general")');
   await run('document.querySelector(".nav-item[data-view=plugins]").click()');
   await wait(500);
   await run("window.__shots.ready(15000)");
@@ -1180,13 +1198,13 @@ if (SHOTS) {
 } else {
   platform.configurePaths(dataDir(), process.env.NEOS75_HOME);
 }
-if (!app.requestSingleInstanceLock()) {
+if (!runtime && !app.requestSingleInstanceLock()) {
   app.quit();
 } else if (QUIT) {
   app.exit(0);                              // nothing running: exit immediately without spinning up windows
 } else if (WINDOWS && PACKAGED && !FAKE && !SHOTS && (() => {
   const lock = readUpdatingLock();
-  return !!(lock && lock.version && lock.version !== app.getVersion());
+  return !!(lock && lock.version && lock.version !== currentVersion());
 })()) {
   app.exit(0);                              // older exe launched while a newer installer is replacing files
 } else {
@@ -1228,7 +1246,7 @@ if (!app.requestSingleInstanceLock()) {
         platform,
         appDir: __dirname,
         execPath: process.execPath,
-        getPaths: () => ({ repo: ROOT, resourcesPath: process.resourcesPath, packaged: PACKAGED }),
+        getPaths: () => ({ repo: ROOT, resourcesPath: runtime?.helperRoot || process.resourcesPath, packaged: PACKAGED }),
         getTheme: () => {
           const id = resolveThemeId(readAppSettings().theme);
           return { id, bg: THEME_CHROME[id].bg };
@@ -1292,6 +1310,7 @@ if (!app.requestSingleInstanceLock()) {
             await serviceReady;
           } catch (retryErr) {
             const msg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+            if (runtime?.trial) return runtime.rollback(retryErr);
             dialog.showErrorBox("Neos75 屏幕", msg);
           }
         }
@@ -1300,6 +1319,7 @@ if (!app.requestSingleInstanceLock()) {
         dialog.showErrorBox("Neos75 屏幕", msg);
       }
     }
+    if (runtime?.trial && (!shouldShow || desktopReady) && service && !quitting) runtime.healthy();
     if (!SHOTS) platform.onActivate(showWindow);
     if (!SHOTS) createTray();
     else takeShots().catch(e => { console.error(e); quitting = true; app.quit(); });

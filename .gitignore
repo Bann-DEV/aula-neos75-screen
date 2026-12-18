@@ -47,5 +47,7 @@ Thumbs.db
 
 # Tencent Cloud EdgeOne
 .env
+*.pem
+*.n75
 .edgeone/*
 .tef_dist/*

@@ -16,6 +16,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -260,6 +261,33 @@ def expected_release_assets(
     return assets
 
 
+def module_assets(root: Path, version: str, platform: str, arches) -> list[Path]:
+    """A full-install-only release is valid. Never publish a partial or mismatched update."""
+    dist = root / "app/dist"
+    files = []
+    for arch in arches:
+        stem = f"Neos75Screen-{version}-{platform}-{arch}"
+        manifest = dist / f"{stem}-modules.txt"
+        if not manifest.exists():
+            continue
+        subprocess.run(["node", root / "tools/update_key.cjs", "verify", manifest], check=True)
+        data = json.loads(json.loads(manifest.read_text(encoding="utf-8"))["payload"])
+        if (data["schema"], data["version"], data["platform"], data["arch"]) != (1, version, platform, arch):
+            raise ValueError(f"更新清单与发布目标不匹配 {manifest}")
+        names = {"art", "desktop", "service", "runtime", "pages", "firmware"}
+        if platform == "darwin":
+            names.add("native")
+        if set(data["modules"]) != names:
+            raise ValueError(f"更新清单模块不完整 {manifest}")
+        for name, spec in data["modules"].items():
+            file = dist / f"{stem}-{name}.n75"
+            if file.stat().st_size != spec["size"] or hashlib.sha256(file.read_bytes()).hexdigest() != spec["sha256"]:
+                raise ValueError(f"更新模块校验失败 {file}")
+            files.append(file)
+        files.append(manifest)
+    return files
+
+
 def _load_build_app_module(root: Path):
     spec = importlib.util.spec_from_file_location("build_app_mod", root / "tools" / "build_app.py")
     if not spec or not spec.loader:
@@ -320,6 +348,12 @@ def check_release_readiness(
         dist_dir = app_dir / "dist"
         selected_arches = tuple(arches) if arches is not None else resolve_arches("all", platform_name)
         assets = expected_release_assets(dist_dir, pkg_ver, platform_name, selected_arches)
+        try:
+            optional = module_assets(root, pkg_ver, platform_name, selected_arches)
+            if sum(p.suffix == ".txt" for p in optional) != len(selected_arches):
+                warnings.append("部分架构缺少已签名的模块更新包，将仅发布完整安装包")
+        except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
+            errors.append(f"模块更新校验失败：{exc}")
         missing = [p for p in assets if not p.is_file()]
         if missing:
             errors.append("缺少发布产物：\n" + "\n".join(f"    - {p}" for p in missing))
@@ -394,6 +428,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     has_changelog = extract_changelog_section(ROOT / "CHANGELOG.md", pkg_ver) is not None
     arches = resolve_arches(args.arch, args.platform)
     assets = expected_release_assets(app_dir / "dist", pkg_ver, args.platform, arches)
+    assets.extend(module_assets(ROOT, pkg_ver, args.platform, arches))
 
     print(f"当前版本:   {pkg_ver} ({'测试版 Pre-release' if pre else '正式版 Stable'})")
     print(f"目标 Tag:   {tag} ({'本地已存在' if tag_exists else '尚未打 tag'})")

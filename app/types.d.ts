@@ -99,7 +99,7 @@ interface UpdateInfo {
   assetMissingForArch?: boolean;
   hasUpdate: boolean;
   canAutoUpdate: boolean;
-  autoUpdateKind?: "electron-updater" | null;
+  autoUpdateKind?: "electron-updater" | "modules" | null;
   engine?: "electron-updater" | "github-api";
   releaseUrl: string;
   downloadUrl?: string | null;
@@ -341,7 +341,17 @@ interface AppInfo {
   latestFirmwareFlags2?: number;
 }
 
+interface NeosRuntime {
+  version: string;
+  root: string;
+  helperRoot: string;
+  trial: boolean;
+  store: ReturnType<typeof import("./shell/store").createStore>;
+  rollback: (error: unknown) => void;
+  healthy: () => void;
+}
 interface NeosBridge {
+  desktopReady: () => Promise<void>;
   platform: string;
   platformCapabilities(): Promise<PlatformCapabilities>;
   openSystemSettings(pane: PrivacyPane): Promise<ActionResult>;

@@ -46,7 +46,7 @@ const MAX_REDIRECTS = 4;
 
 const SAFE_TAG_RE = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/;
 const SAFE_ASSET_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
-const ALLOWED_ASSET_EXT_RE = /\.(?:exe|blockmap|yml|dmg|zip|sha256|txt)$/i;
+const ALLOWED_ASSET_EXT_RE = /\.(?:exe|blockmap|yml|dmg|zip|sha256|txt|n75)$/i;
 
 /** @param {string} b64 */
 function decodeBase64(b64) {

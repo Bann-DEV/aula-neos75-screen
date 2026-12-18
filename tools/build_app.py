@@ -750,6 +750,12 @@ def build_info(version: str, arch: str | None = None, res_dir: Path | None = Non
         "repo": None,
         "built": dt.datetime.now().isoformat(timespec="seconds"),
     }
+    if MAC:
+        # Ignore Mach-O UUID and ad-hoc signature churn between otherwise identical helper builds.
+        native = ROOT / "native/macos"
+        sources = [ROOT / "tools/build_mac_helper.py", native / "AudioRing.h", native / "AudioRing.c",
+                   *sorted(native.glob("*.swift"))]
+        info["helperSource"] = hashlib.sha256("".join(_file_sha256(f) for f in sources).encode()).hexdigest()
     (base / "build-info.json").write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
@@ -1439,6 +1445,33 @@ def _remove_old_mac_bundle(dist: Path, arch: str) -> None:
             bundle.parent.rmdir()
 
 
+def build_modules(resources: Path, version: str, arch: str) -> None:
+    """Use the final packaged resources, including macOS nested signatures, as the source."""
+    key = Path(os.environ.get("NEOS75_SIGNING_KEY") or Path.home() / ".config/neos75screen/signing/update.pem")
+    platform = "darwin" if MAC else "win32"
+    stem = f"Neos75Screen-{version}-{platform}-{arch}"
+    if not key.is_file():
+        # A previous build with the same version must not be published alongside this installer.
+        (APP / "dist" / f"{stem}-modules.txt").unlink(missing_ok=True)
+        step("No release signing key, building full installers only")
+        return
+    electron = json.loads((APP / "node_modules/electron/package.json").read_text(encoding="utf-8"))["version"]
+    with tempfile.TemporaryDirectory(dir=BUILD) as temp:
+        prefix = Path(temp) / stem
+        modules = json.loads(subprocess.check_output([
+            sys.executable, "-I", "-B", "-S", APP / "shell/payload.py", "pack", resources, prefix,
+        ]))
+        manifest = Path(f"{prefix}-modules.txt")
+        manifest.write_text(json.dumps(dict(schema=1, version=version, platform=platform, arch=arch,
+                                             electron=electron, modules=modules)), encoding="utf-8")
+        run(["node", ROOT / "tools/update_key.cjs", "sign", manifest])
+        with _DIST_LOCK:
+            for name in modules:
+                archive = Path(f"{prefix}-{name}.n75")
+                _move_replace(archive, APP / "dist" / archive.name)
+            _move_replace(manifest, APP / "dist" / manifest.name)
+
+
 def installer(
     version: str,
     arch: str | None = None,
@@ -1497,6 +1530,7 @@ def installer(
                 zip_check = pool.submit(run, ["unzip", "-tq", zip_src])
                 dmg_check.result()
                 zip_check.result()
+            build_modules(bundle / "Contents/Resources", version, norm)
             with _DIST_LOCK:
                 _move_replace(dmg_src, dist / dmg_name)
                 _move_replace(zip_src, dist / zip_name)
@@ -1531,6 +1565,7 @@ def installer(
             raise RuntimeError(f"missing installer artifact: {exe_src}")
         if not bm_src.is_file():
             raise RuntimeError(f"missing installer blockmap: {bm_src}")
+        build_modules(unpacked / "resources", version, norm)
         with _DIST_LOCK:
             _move_replace(unpacked, dist / unpacked.name)
             _move_replace(exe_src, dist / exe_name)

@@ -188,7 +188,7 @@ def test_mac_installer_cleans_only_verified_arch(tmp_path, monkeypatch, arch, ot
     monkeypatch.setattr(mod, "APP", tmp_path)
     monkeypatch.setattr(mod, "CACHE", tmp_path / "cache")
     monkeypatch.setattr(mod, "_electron_builder_bin", lambda: "electron-builder")
-    for name in ("verify_slim_bundle", "verify_bundle_arch", "smoke"):
+    for name in ("verify_slim_bundle", "verify_bundle_arch", "smoke", "build_modules"):
         monkeypatch.setattr(mod, name, lambda *args, **kwargs: None)
     (tmp_path / "package.json").write_text("{}", encoding="utf-8")
     dist = tmp_path / "dist"

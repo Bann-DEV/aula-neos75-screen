@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld("neos", {
   openPermissionGuide: pane => ipcRenderer.invoke("open-permission-guide", pane),
   onMacPermissionsUpdated: cb => ipcRenderer.on("mac-permissions-updated", (_e, probe) => cb(probe)),
   info: () => ipcRenderer.invoke("info"),
+  desktopReady: () => ipcRenderer.invoke("desktop-ready"),
   pickImage: () => ipcRenderer.invoke("pick-image"),
   pickMedia: () => ipcRenderer.invoke("pick-media"),
   importHtml: filePath => ipcRenderer.invoke("import-html", filePath),

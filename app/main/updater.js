@@ -382,7 +382,7 @@ function isFallbackEligibleError(err) {
   if (/ERR_CHECKSUM_MISMATCH|sha512 checksum mismatch|ERR_UPDATER_INVALID_SIGNATURE|not signed by the application owner|ENOSPC|EACCES|EPERM|EBUSY|ERR_INTERNET_DISCONNECTED|HTTP 404|statusCode=404|ERR_UPDATER_NO_PUBLISHED_VERSIONS/i.test(combined)) {
     return false;
   }
-  return /ERR_CONNECTION_TIMED_OUT|ETIMEDOUT|ERR_TIMED_OUT|请求超时|AbortError|ERR_UPDATER_PROBE_TIMEOUT|ERR_NAME_NOT_RESOLVED|ENOTFOUND|ERR_ADDRESS_UNREACHABLE|EAI_AGAIN|ERR_CONNECTION_RESET|ERR_CONNECTION_REFUSED|ERR_CONNECTION_CLOSED|ECONNRESET|ECONNREFUSED|EPIPE|ERR_EMPTY_RESPONSE|ERR_SOCKET_NOT_CONNECTED|ERR_PROXY_CONNECTION_FAILED|ERR_TUNNEL_CONNECTION_FAILED|ERR_SSL_|ERR_CERT_|EPROTO|TLS|HTTP 403|statusCode=403|rate limit|HTTP 429|statusCode=429|HTTP 50[0234]|statusCode=50[0234]/i.test(combined);
+  return /ERR_CONNECTION_TIMED_OUT|ETIMEDOUT|ERR_TIMED_OUT|请求超时|AbortError|TimeoutError|ERR_UPDATER_PROBE_TIMEOUT|ERR_NAME_NOT_RESOLVED|ENOTFOUND|ERR_ADDRESS_UNREACHABLE|EAI_AGAIN|ERR_CONNECTION_RESET|ERR_CONNECTION_REFUSED|ERR_CONNECTION_CLOSED|ECONNRESET|ECONNREFUSED|EPIPE|ERR_EMPTY_RESPONSE|ERR_SOCKET_NOT_CONNECTED|ERR_PROXY_CONNECTION_FAILED|ERR_TUNNEL_CONNECTION_FAILED|ERR_SSL_|ERR_CERT_|EPROTO|TLS|HTTP 403|statusCode=403|rate limit|HTTP 429|statusCode=429|HTTP 50[0234]|statusCode=50[0234]/i.test(combined);
 }
 
 /**
@@ -402,7 +402,7 @@ function formatUpdaterError(err, source) {
     ? "国内镜像源"
     : (source === "auto" ? "GitHub 及国内镜像源" : "GitHub");
 
-  if (/ERR_CONNECTION_TIMED_OUT|ETIMEDOUT|ERR_TIMED_OUT|请求超时|AbortError|ERR_UPDATER_PROBE_TIMEOUT/i.test(combined)) {
+  if (/ERR_CONNECTION_TIMED_OUT|ETIMEDOUT|ERR_TIMED_OUT|请求超时|AbortError|TimeoutError|ERR_UPDATER_PROBE_TIMEOUT/i.test(combined)) {
     return `连接 ${sourceLabel} 超时，请检查网络或代理设置后重试`;
   }
   if (/ERR_NAME_NOT_RESOLVED|ENOTFOUND|ERR_INTERNET_DISCONNECTED|ERR_ADDRESS_UNREACHABLE|EAI_AGAIN/i.test(combined)) {
@@ -448,6 +448,9 @@ function formatUpdaterError(err, source) {
 /**
  * @param {object} deps
  * @param {Pick<import("electron").App, "getVersion">} deps.app
+ * @param {NeosRuntime} [deps.runtime]
+ * @param {() => string} [deps.currentVersion]
+ * @param {() => void} [deps.restart]
  * @param {typeof import("fs")} deps.fs
  * @param {typeof import("path")} deps.path
  * @param {typeof import("https")} deps.https
@@ -485,6 +488,10 @@ function createUpdater(deps) {
     onInstallFailed, callFetchJsonHttps, loadAutoUpdater,
   } = deps;
   const os = require("os");
+  const currentVersion = deps.currentVersion || (() => app.getVersion());
+  const store = PACKAGED && !FAKE && !SHOTS ? deps.runtime?.store : null;
+  // A plan only belongs to the checked release object, never to a renderer-supplied URL.
+  const plans = new WeakMap();
   const mirrorHost = resolveMirrorHost(deps.mirrorHost, processObj && processObj.env);
   const MIRROR_PAGE = `https://${mirrorHost}/`;
   const autoGithubTimeoutMs = (typeof deps.autoGithubTimeoutMs === "number" && deps.autoGithubTimeoutMs > 0)
@@ -530,9 +537,9 @@ function createUpdater(deps) {
   function activeChannel(override) {
     if (override === "stable" || override === "beta") return override;
     if (typeof getUpdateChannel === "function") {
-      return resolveUpdateChannel(getUpdateChannel(), app.getVersion());
+      return resolveUpdateChannel(getUpdateChannel(), currentVersion());
     }
-    return resolveUpdateChannel(null, app.getVersion());
+    return resolveUpdateChannel(null, currentVersion());
   }
 
   /** @param {unknown} [override] @returns {UpdateSource} */
@@ -715,7 +722,7 @@ function createUpdater(deps) {
       try {
         const info = JSON.parse(fs.readFileSync(path.join(pendingDir, "update-info.json"), "utf8"));
         const pendingVer = extractVersionFromInstallerName(info.fileName);
-        const cmp = pendingVer ? compareSemver(pendingVer, app.getVersion()) : null;
+        const cmp = pendingVer ? compareSemver(pendingVer, currentVersion()) : null;
         if (cmp !== null && cmp <= 0) shouldClean = true;
       } catch { /* leave untouched if unreadable */ }
     }
@@ -732,8 +739,7 @@ function createUpdater(deps) {
 
   function isElectronUpdaterSupported() {
     // Windows NSIS uses electron-updater natively (SHA-512 + .blockmap delta + silent NSIS relaunch).
-    // macOS builds use ad-hoc signing (`identity: "-"`), which Squirrel.Mac refuses to self-replace;
-    // macOS and unpackaged dev builds therefore use GitHub Releases detection + browser download.
+    // Full macOS replacements use browser downloads. Signed modules use a separate path.
     return WINDOWS && PACKAGED && !FAKE && !SHOTS;
   }
 
@@ -832,7 +838,7 @@ function createUpdater(deps) {
         redirect: "manual",
         signal: ctrl.signal,
         headers: {
-          "User-Agent": `Neos75Screen/${app.getVersion()}`,
+          "User-Agent": `Neos75Screen/${currentVersion()}`,
           Accept: "application/vnd.github+json",
         },
       });
@@ -876,7 +882,7 @@ function createUpdater(deps) {
       const req = https.get(url, {
         timeout: timeoutMs,
         headers: {
-          "User-Agent": `Neos75Screen/${app.getVersion()}`,
+          "User-Agent": `Neos75Screen/${currentVersion()}`,
           Accept: "application/vnd.github+json",
         },
       }, res => {
@@ -950,7 +956,7 @@ function createUpdater(deps) {
         method: "HEAD",
         redirect: "manual",
         signal: ctrl.signal,
-        headers: { "User-Agent": `Neos75Screen/${app.getVersion()}` },
+        headers: { "User-Agent": `Neos75Screen/${currentVersion()}` },
       });
       const status = res.status || 0;
       if (status === 403 || status === 429 || status >= 500) {
@@ -1414,6 +1420,30 @@ function createUpdater(deps) {
    * @returns {Promise<UpdateInfo>}
    */
   async function checkSingleSource(current, channel, sourcePref, effectiveSource, { timeoutMs = DEFAULT_FETCH_TIMEOUT_MS } = {}) {
+    if (store && net?.fetch) {
+      const { release } = await fetchReleaseForChannel(channel, effectiveSource, timeoutMs);
+      if (!release) return buildUpToDateInfo(current, channel, sourcePref, effectiveSource, "github-api");
+      const info = buildUpdateInfoFromRelease(release, current, channel, sourcePref, effectiveSource);
+      try {
+        const plan = await require("./modules").inspectRelease({
+          info, release, store, fetcher: net.fetch.bind(net), timeout: timeoutMs,
+          assetUrl: (tag, name) => buildAssetDownloadUrl(effectiveSource, tag, name),
+        });
+        if (plan) {
+          plans.set(info, plan);
+          info.autoUpdateKind = "modules";
+          info.canAutoUpdate = true;
+          info.assetSize = null;
+          return info;
+        }
+      } catch (err) {
+        if (isFallbackEligibleError(err)) throw err;
+        appendUpdaterLog("WARN", "模块更新不可用 " + String(err));
+        // Never silently downgrade a failed signature check to an unsigned automatic install.
+        if (/** @type {any} */ (err)?.code !== "SHELL_INCOMPATIBLE") return info;
+      }
+      if (!WINDOWS || !info.hasUpdate) return info;
+    }
     const au = getElectronUpdater();
     if (au) {
       try {
@@ -1434,7 +1464,7 @@ function createUpdater(deps) {
    * @returns {Promise<UpdateInfo>}
    */
   async function checkForUpdates({ force = false, background = false, channel: channelOverride, source: sourceOverride } = {}) {
-    const current = app.getVersion();
+    const current = currentVersion();
     const currentIsPrerelease = isPrereleaseVersion(current);
     const channel = activeChannel(channelOverride);
     const sourcePref = activeSource(sourceOverride);
@@ -1567,13 +1597,14 @@ function createUpdater(deps) {
   /** @returns {Promise<InstallUpdateResult>} */
   async function startInAppUpdate() {
     if (SHOTS || !PACKAGED || FAKE) return { ok: false, error: "开发或模拟模式下不执行覆盖升级，请使用正式安装版体验。" };
-    if (!WINDOWS) return { ok: false, error: "macOS 版本未签名，暂不支持应用内自替换；请点击「下载新版本」手动安装 DMG。" };
+    if (deps.runtime?.trial) return { ok: false, error: "新版正在启动，请稍后重试。" };
+    if (!WINDOWS && !store) return { ok: false, error: "请点击「下载新版本」安装完整版本。" };
     if (updateJob.active) return { ok: false, error: "更新任务正在进行中。" };
     if (checkFirmwareBusy()) {
       return { ok: false, error: "正在刷写屏幕固件或处于 20 秒重启静默保护期，请等待完成后再更新应用。" };
     }
     const au = getElectronUpdater();
-    if (!au) return { ok: false, error: "自动更新组件未就绪，请点击「浏览器下载」手动安装。" };
+    if (!au && !store) return { ok: false, error: "自动更新组件未就绪，请点击「浏览器下载」手动安装。" };
 
     const channel = activeChannel();
     const sourcePref = activeSource();
@@ -1581,7 +1612,7 @@ function createUpdater(deps) {
       && updateCache.channel === channel
       && updateCache.source === sourcePref
       && updateCache.hasUpdate
-      && updateCache.autoUpdateKind === "electron-updater"
+      && updateCache.canAutoUpdate
       && updateCache.checkedAt
       && (Date.now() - updateCache.checkedAt < CACHE_TTL_MS);
     const info = freshCache ? updateCache : await checkForUpdates({ force: true, channel, source: sourcePref });
@@ -1596,8 +1627,10 @@ function createUpdater(deps) {
             : "当前已是最新版本。"),
       };
     }
-    if (!info.canAutoUpdate || info.autoUpdateKind !== "electron-updater") {
-      return { ok: false, error: "该版本发布包未附带自动更新清单（latest.yml / beta.yml），请点击「下载新版本」从浏览器安装。" };
+    if (updateJob.active || checkFirmwareBusy()) return { ok: false, error: "更新或刷写正在进行中。" };
+    const plan = plans.get(info);
+    if (!plan && (!au || !info.canAutoUpdate || info.autoUpdateKind !== "electron-updater")) {
+      return { ok: false, error: "此版本需要下载完整安装包，请点击「下载新版本」。" };
     }
 
     let activeInfo = info;
@@ -1621,17 +1654,30 @@ function createUpdater(deps) {
         : `正在连接更新源并下载 ${versionLabel}…`,
     });
 
-    const token = CancellationTokenCtor ? new CancellationTokenCtor() : {
+    const controller = new AbortController();
+    const token = !plan && CancellationTokenCtor ? new CancellationTokenCtor() : {
       cancelled: false,
-      cancel() { this.cancelled = true; },
+      cancel() { this.cancelled = true; controller.abort(); },
     };
     activeCancellationToken = token;
 
+    /** @type {(() => void) | undefined} */
+    let activate;
+    /** @param {EffectiveUpdateSource} source */
+    async function download(source) {
+      if (!plan) return au.downloadUpdate(token);
+      if (!store || !net?.fetch || !deps.restart) throw new Error("更新组件未就绪");
+      activate = await require("./modules").stageRelease({
+        store, plan, version: activeInfo.latest, signal: controller.signal, fetcher: net.fetch.bind(net),
+        assetUrl: (tag, name) => buildAssetDownloadUrl(source, tag, name),
+        progress: data => emitUpdateProgress({ ...data, active: true, state: "downloading" }),
+      });
+    }
     let stoppedService = false;
     installRecovered = false;
     try {
       try {
-        await au.downloadUpdate(token);
+        await download(effectiveSource);
       } catch (dlErr) {
         const errObj = /** @type {any} */ (dlErr);
         const wasCancelled = !!(token.cancelled || (errObj && (errObj.cancelled || errObj.canceled || errObj.name === "CancellationError")));
@@ -1652,34 +1698,40 @@ function createUpdater(deps) {
             bytesPerSecond: 0,
             message: `连接 GitHub 下载受阻，正在切换国内镜像源重试 ${versionLabel}…`,
           });
-          const mirrorInfo = await checkViaElectronUpdater(app.getVersion(), au, channel, sourcePref, "mirror");
-          if (token.cancelled) {
-            throw Object.assign(new Error("Cancelled"), { name: "CancellationError" });
+          if (plan) {
+            effectiveSource = "mirror";
+            await download(effectiveSource);
+          } else {
+            const mirrorInfo = await checkViaElectronUpdater(currentVersion(), au, channel, sourcePref, "mirror");
+            if (token.cancelled) {
+              throw Object.assign(new Error("Cancelled"), { name: "CancellationError" });
+            }
+            if (!mirrorInfo.hasUpdate || !mirrorInfo.canAutoUpdate) {
+              throw new Error("国内镜像源暂未获取到可更新版本，请稍后重试或改用浏览器下载");
+            }
+            activeInfo = mirrorInfo;
+            effectiveSource = "mirror";
+            updateCache = mirrorInfo;
+            publishUpdateStatus(mirrorInfo);
+            const mirrorLabel = mirrorInfo.isPrerelease ? `测试版 v${mirrorInfo.latest}` : `v${mirrorInfo.latest}`;
+            emitUpdateProgress({
+              active: true,
+              state: "downloading",
+              version: mirrorInfo.latest,
+              assetName: mirrorInfo.assetName || null,
+              percent: 0,
+              transferred: 0,
+              total: mirrorInfo.assetSize || 0,
+              bytesPerSecond: 0,
+              message: `正在通过国内镜像源下载 ${mirrorLabel}…`,
+            });
+            await au.downloadUpdate(token);
           }
-          if (!mirrorInfo.hasUpdate || !mirrorInfo.canAutoUpdate) {
-            throw new Error("国内镜像源暂未获取到可更新版本，请稍后重试或改用浏览器下载");
-          }
-          activeInfo = mirrorInfo;
-          effectiveSource = "mirror";
-          updateCache = mirrorInfo;
-          publishUpdateStatus(mirrorInfo);
-          const mirrorLabel = mirrorInfo.isPrerelease ? `测试版 v${mirrorInfo.latest}` : `v${mirrorInfo.latest}`;
-          emitUpdateProgress({
-            active: true,
-            state: "downloading",
-            version: mirrorInfo.latest,
-            assetName: mirrorInfo.assetName || null,
-            percent: 0,
-            transferred: 0,
-            total: mirrorInfo.assetSize || 0,
-            bytesPerSecond: 0,
-            message: `正在通过国内镜像源下载 ${mirrorLabel}…`,
-          });
-          await au.downloadUpdate(token);
         } else {
           throw dlErr;
         }
       }
+      if (token.cancelled) throw new Error("Cancelled");
       activeCancellationToken = null;
       if (checkFirmwareBusy()) {
         throw new Error("检测到屏幕固件刷写正在进行，已推迟安装更新。");
@@ -1696,6 +1748,12 @@ function createUpdater(deps) {
       setQuitting(true);
       stoppedService = true;
       await stopService({ force: true });
+      if (plan) {
+        if (!activate || !deps.restart || checkFirmwareBusy()) throw new Error("暂时无法切换版本");
+        activate();
+        deps.restart();
+        return { ok: true, installing: true, version: activeInfo.latest || undefined };
+      }
       installHandoffActive = true;
       au.quitAndInstall(true, true);
       if (!installHandoffActive) {

@@ -13,7 +13,8 @@ from . import library
 
 
 def helper_path() -> Path | None:
-    for path in (library.ROOT / "helpers/Neos75Helper", library.ROOT / "native/macos/build/Neos75Helper"):
+    helpers = Path(os.environ.get("NEOS75_HELPERS") or library.ROOT / "helpers")
+    for path in (helpers / "Neos75Helper", library.ROOT / "native/macos/build/Neos75Helper"):
         if path.is_file() and os.access(path, os.X_OK):
             return path
     return None

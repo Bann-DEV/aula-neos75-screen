@@ -2691,6 +2691,7 @@ function renderUpdateState(info) {
     const sizeHint = u.assetSize ? ` · ${formatBytesMb(u.assetSize)}` : "";
     const targetKind = isPreUpdate ? "测试版" : (currentIsPre ? "正式版" : "新版本");
     st.textContent = `发现${targetKind} v${u.latest}（当前 v${u.current}）${u.assetName ? ` · ${u.assetName}${sizeHint}` : ""}${sourceSuffix}`;
+    if (u.autoUpdateKind === "modules") st.textContent = `发现${targetKind} v${u.latest}，仅下载有变化的组件${sourceSuffix}`;
     const canAuto = !!u.canAutoUpdate;
     inst.textContent = isPreUpdate ? "更新至测试版并重启" : (currentIsPre ? "升级至正式版并重启" : "一键更新并重启");
     inst.classList.toggle("hidden", !canAuto || busy);
@@ -5582,6 +5583,7 @@ window.__shots = {
   if (S.info.justUpdated && S.info.version) toast(`已自动更新至 v${S.info.version}`);
   if (S.info.service) {
     attachService(S.info.service);
+    void window.neos.desktopReady();
   } else {
     showView(defaultView());
   }

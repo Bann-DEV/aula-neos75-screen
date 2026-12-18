@@ -170,6 +170,7 @@ def _check_python_and_manifests(files: list[str]) -> list[str]:
 def _app_js_files() -> list[str]:
     candidates: list[Path] = [
         ROOT / "app" / "main.js",
+        *sorted((ROOT / "app" / "shell").glob("*.js")),
         *sorted((ROOT / "app").glob("preload*.js")),
         *sorted((ROOT / "app" / "renderer").glob("*.js")),
         *sorted((ROOT / "app" / "main").rglob("*.js")),
