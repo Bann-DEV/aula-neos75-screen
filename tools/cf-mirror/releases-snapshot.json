@@ -1,5 +1,170 @@
 [
   {
+    "tag_name": "v1.11.6",
+    "draft": false,
+    "prerelease": false,
+    "published_at": "2026-12-18T14:03:04Z",
+    "body": "### 插件设置更好找\r\n\r\n- 打开「插件」就能预览页面和修改设置。原来「应用设置」里的默认城市、日历订阅、歌词目录、播放历史和打字统计都移到了对应插件中，已有设置会保留。\r\n- 在「插件 → 网络电台」可以直接选台、播放和管理收藏，也可以在「画中画投屏」中选择窗口或屏幕。\r\n- 只有多个来源可选时才显示来源选择器。单个页面可以在「高级设置」中单独选择来源，插件授权和后台服务移到「高级管理」。\r\n\r\n### 网络电台播放修复\r\n\r\n- 修复部分代理环境下内置电台无法连接，以及部分电台播放十几秒后中断的问题。\r\n- 更新多个内置电台的播放地址。主线路不可用时会尝试备用线路，并记住成功播放的线路。自定义电台和收藏顺序会保留。\r\n\r\n已安装 v1.11.5 的用户可在「应用设置 → 更新与关于」检查更新。本次无需重刷屏幕固件。\r\n",
+    "assets": [
+      {
+        "name": "latest.yml",
+        "size": 541
+      },
+      {
+        "name": "Neos75Screen-1.11.6-arm64.dmg",
+        "size": 173506506
+      },
+      {
+        "name": "Neos75Screen-1.11.6-arm64.zip",
+        "size": 169422284
+      },
+      {
+        "name": "Neos75Screen-1.11.6-darwin-arm64-art.n75",
+        "size": 13614921
+      },
+      {
+        "name": "Neos75Screen-1.11.6-darwin-arm64-desktop.n75",
+        "size": 9065068
+      },
+      {
+        "name": "Neos75Screen-1.11.6-darwin-arm64-firmware.n75",
+        "size": 219749
+      },
+      {
+        "name": "Neos75Screen-1.11.6-darwin-arm64-modules.txt",
+        "size": 1610
+      },
+      {
+        "name": "Neos75Screen-1.11.6-darwin-arm64-native.n75",
+        "size": 224971
+      },
+      {
+        "name": "Neos75Screen-1.11.6-darwin-arm64-pages.n75",
+        "size": 745552
+      },
+      {
+        "name": "Neos75Screen-1.11.6-darwin-arm64-runtime.n75",
+        "size": 32091653
+      },
+      {
+        "name": "Neos75Screen-1.11.6-darwin-arm64-service.n75",
+        "size": 471226
+      },
+      {
+        "name": "Neos75Screen-1.11.6-darwin-x64-art.n75",
+        "size": 13614921
+      },
+      {
+        "name": "Neos75Screen-1.11.6-darwin-x64-desktop.n75",
+        "size": 9065068
+      },
+      {
+        "name": "Neos75Screen-1.11.6-darwin-x64-firmware.n75",
+        "size": 219749
+      },
+      {
+        "name": "Neos75Screen-1.11.6-darwin-x64-modules.txt",
+        "size": 1608
+      },
+      {
+        "name": "Neos75Screen-1.11.6-darwin-x64-native.n75",
+        "size": 235839
+      },
+      {
+        "name": "Neos75Screen-1.11.6-darwin-x64-pages.n75",
+        "size": 745552
+      },
+      {
+        "name": "Neos75Screen-1.11.6-darwin-x64-runtime.n75",
+        "size": 33037030
+      },
+      {
+        "name": "Neos75Screen-1.11.6-darwin-x64-service.n75",
+        "size": 471226
+      },
+      {
+        "name": "Neos75Screen-1.11.6-win32-arm64-art.n75",
+        "size": 13614921
+      },
+      {
+        "name": "Neos75Screen-1.11.6-win32-arm64-desktop.n75",
+        "size": 9065067
+      },
+      {
+        "name": "Neos75Screen-1.11.6-win32-arm64-firmware.n75",
+        "size": 5614338
+      },
+      {
+        "name": "Neos75Screen-1.11.6-win32-arm64-modules.txt",
+        "size": 1416
+      },
+      {
+        "name": "Neos75Screen-1.11.6-win32-arm64-pages.n75",
+        "size": 745552
+      },
+      {
+        "name": "Neos75Screen-1.11.6-win32-arm64-runtime.n75",
+        "size": 15529418
+      },
+      {
+        "name": "Neos75Screen-1.11.6-win32-arm64-service.n75",
+        "size": 469899
+      },
+      {
+        "name": "Neos75Screen-1.11.6-win32-x64-art.n75",
+        "size": 13614921
+      },
+      {
+        "name": "Neos75Screen-1.11.6-win32-x64-desktop.n75",
+        "size": 9065067
+      },
+      {
+        "name": "Neos75Screen-1.11.6-win32-x64-firmware.n75",
+        "size": 5540905
+      },
+      {
+        "name": "Neos75Screen-1.11.6-win32-x64-modules.txt",
+        "size": 1414
+      },
+      {
+        "name": "Neos75Screen-1.11.6-win32-x64-pages.n75",
+        "size": 745552
+      },
+      {
+        "name": "Neos75Screen-1.11.6-win32-x64-runtime.n75",
+        "size": 20961352
+      },
+      {
+        "name": "Neos75Screen-1.11.6-win32-x64-service.n75",
+        "size": 469899
+      },
+      {
+        "name": "Neos75Screen-1.11.6-x64.dmg",
+        "size": 181427905
+      },
+      {
+        "name": "Neos75Screen-1.11.6-x64.zip",
+        "size": 177331937
+      },
+      {
+        "name": "Neos75Screen-Setup-1.11.6-arm64.exe",
+        "size": 146985492
+      },
+      {
+        "name": "Neos75Screen-Setup-1.11.6-arm64.exe.blockmap",
+        "size": 153077
+      },
+      {
+        "name": "Neos75Screen-Setup-1.11.6-x64.exe",
+        "size": 155629699
+      },
+      {
+        "name": "Neos75Screen-Setup-1.11.6-x64.exe.blockmap",
+        "size": 163111
+      }
+    ]
+  },
+  {
     "tag_name": "v1.11.5",
     "draft": false,
     "prerelease": false,
