@@ -1,5 +1,186 @@
 [
   {
+    "tag_name": "v1.12.1",
+    "draft": false,
+    "prerelease": false,
+    "published_at": "2026-12-19T05:33:56Z",
+    "body": "### 移除页面后停止播放和采集\r\n\r\n- 修复网络电台移出旋钮循环后仍继续播放的问题。「切页后继续播放」仍然有效。移除最后一个电台页面后，播放器会关闭，收藏和音量会保留。\r\n- 画中画页面移出循环后会停止采集，清空窗口选择和缓存画面。再次加入后需要手动开始投屏。\r\n\r\n### 插件按需运行\r\n\r\n- 已启用的 Python 插件仅在旋钮循环中的页面、正在显示的临时页或已启用的快捷指令需要时启动。多个页面可以共用服务，最后一个使用者退出后，应用会回收对应的后台进程。\r\n- 「按需待机」表示插件已启用，当前没有运行后台程序。只浏览页面库和插件预览不会启动它。\r\n\r\n在「应用设置 → 更新与关于」中检查更新即可。本次无需重刷屏幕固件。\r\n",
+    "assets": [
+      {
+        "name": "Neos75Screen-1.12.1-arm64.dmg",
+        "size": 173761731
+      },
+      {
+        "name": "Neos75Screen-1.12.1-arm64.zip",
+        "size": 169669577
+      },
+      {
+        "name": "Neos75Screen-1.12.1-darwin-arm64-art.n75",
+        "size": 13658238
+      },
+      {
+        "name": "Neos75Screen-1.12.1-darwin-arm64-desktop.n75",
+        "size": 9222755
+      },
+      {
+        "name": "Neos75Screen-1.12.1-darwin-arm64-files.n75",
+        "size": 9595731
+      },
+      {
+        "name": "Neos75Screen-1.12.1-darwin-arm64-firmware.n75",
+        "size": 219749
+      },
+      {
+        "name": "Neos75Screen-1.12.1-darwin-arm64-modules.txt",
+        "size": 2689
+      },
+      {
+        "name": "Neos75Screen-1.12.1-darwin-arm64-native.n75",
+        "size": 224971
+      },
+      {
+        "name": "Neos75Screen-1.12.1-darwin-arm64-pages.n75",
+        "size": 798026
+      },
+      {
+        "name": "Neos75Screen-1.12.1-darwin-arm64-runtime.n75",
+        "size": 32091653
+      },
+      {
+        "name": "Neos75Screen-1.12.1-darwin-arm64-service.n75",
+        "size": 474783
+      },
+      {
+        "name": "Neos75Screen-1.12.1-darwin-x64-art.n75",
+        "size": 13658238
+      },
+      {
+        "name": "Neos75Screen-1.12.1-darwin-x64-desktop.n75",
+        "size": 9222754
+      },
+      {
+        "name": "Neos75Screen-1.12.1-darwin-x64-files.n75",
+        "size": 9594352
+      },
+      {
+        "name": "Neos75Screen-1.12.1-darwin-x64-firmware.n75",
+        "size": 219749
+      },
+      {
+        "name": "Neos75Screen-1.12.1-darwin-x64-modules.txt",
+        "size": 2687
+      },
+      {
+        "name": "Neos75Screen-1.12.1-darwin-x64-native.n75",
+        "size": 235839
+      },
+      {
+        "name": "Neos75Screen-1.12.1-darwin-x64-pages.n75",
+        "size": 798026
+      },
+      {
+        "name": "Neos75Screen-1.12.1-darwin-x64-runtime.n75",
+        "size": 33037030
+      },
+      {
+        "name": "Neos75Screen-1.12.1-darwin-x64-service.n75",
+        "size": 474785
+      },
+      {
+        "name": "Neos75Screen-1.12.1-win32-arm64-art.n75",
+        "size": 13658238
+      },
+      {
+        "name": "Neos75Screen-1.12.1-win32-arm64-desktop.n75",
+        "size": 9222758
+      },
+      {
+        "name": "Neos75Screen-1.12.1-win32-arm64-files.n75",
+        "size": 9512235
+      },
+      {
+        "name": "Neos75Screen-1.12.1-win32-arm64-firmware.n75",
+        "size": 5614338
+      },
+      {
+        "name": "Neos75Screen-1.12.1-win32-arm64-modules.txt",
+        "size": 2362
+      },
+      {
+        "name": "Neos75Screen-1.12.1-win32-arm64-pages.n75",
+        "size": 798026
+      },
+      {
+        "name": "Neos75Screen-1.12.1-win32-arm64-runtime.n75",
+        "size": 15529418
+      },
+      {
+        "name": "Neos75Screen-1.12.1-win32-arm64-service.n75",
+        "size": 473460
+      },
+      {
+        "name": "Neos75Screen-1.12.1-win32-x64-art.n75",
+        "size": 13658238
+      },
+      {
+        "name": "Neos75Screen-1.12.1-win32-x64-desktop.n75",
+        "size": 9222757
+      },
+      {
+        "name": "Neos75Screen-1.12.1-win32-x64-files.n75",
+        "size": 9512901
+      },
+      {
+        "name": "Neos75Screen-1.12.1-win32-x64-firmware.n75",
+        "size": 5540905
+      },
+      {
+        "name": "Neos75Screen-1.12.1-win32-x64-modules.txt",
+        "size": 2360
+      },
+      {
+        "name": "Neos75Screen-1.12.1-win32-x64-pages.n75",
+        "size": 798026
+      },
+      {
+        "name": "Neos75Screen-1.12.1-win32-x64-runtime.n75",
+        "size": 20961352
+      },
+      {
+        "name": "Neos75Screen-1.12.1-win32-x64-service.n75",
+        "size": 473460
+      },
+      {
+        "name": "Neos75Screen-1.12.1-x64.dmg",
+        "size": 181705606
+      },
+      {
+        "name": "Neos75Screen-1.12.1-x64.zip",
+        "size": 177579214
+      },
+      {
+        "name": "Neos75Screen-Setup-1.12.1-arm64.exe",
+        "size": 147142188
+      },
+      {
+        "name": "Neos75Screen-Setup-1.12.1-arm64.exe.blockmap",
+        "size": 153129
+      },
+      {
+        "name": "Neos75Screen-Setup-1.12.1-x64.exe",
+        "size": 155786460
+      },
+      {
+        "name": "Neos75Screen-Setup-1.12.1-x64.exe.blockmap",
+        "size": 163251
+      },
+      {
+        "name": "latest.yml",
+        "size": 541
+      }
+    ]
+  },
+  {
     "tag_name": "v1.12.0",
     "draft": false,
     "prerelease": false,
