@@ -368,6 +368,7 @@ class WidgetRunner:
         self.on_foreground_change = on_foreground_change
         self.pip_provider = pip_provider
         self._last_reported_subs: set[str] | None = None
+        self.subscription_context = (None, frozenset())
         self._last_reported_track: tuple | None = None
         self._last_reported_fg: tuple[library.Widget | None, bool] | None = None
         self._fg_lock = threading.Lock()
@@ -715,8 +716,14 @@ class WidgetRunner:
         if cb is None:
             return
         current = set() if force_empty else self._authorized_source_keys()
-        if current == self._last_reported_subs:
+        # The same topic can move between a slot, a temporary page and a rule.
+        # Report that transfer even when the combined set has not changed.
+        context = (None, frozenset()) if force_empty else (
+            self.temporary, frozenset(self.standby.rules.topics) if self.standby else frozenset()
+        )
+        if current == self._last_reported_subs and context == self.subscription_context:
             return
+        self.subscription_context = context
         self._last_reported_subs = set(current)
         try:
             cb(set(current))

@@ -12,14 +12,14 @@ async function confirmPlugin({ folder, id }, { dataDir, prompt, post }) {
   const workers = spec.services.filter(s => s.runtime === "python");
   const managed = workers.length > 0;
   if (!install && !managed) return { error: "此插件无需后台运行" };
-  const buttons = managed && install ? ["安装并启动", "仅安装", "取消"] :
-    [install ? "安装" : "授权并启动", "取消"];
+  const buttons = managed && install ? ["安装并启用", "仅安装", "取消"] :
+    [install ? "安装" : "授权并启用", "取消"];
   const cancelId = buttons.length - 1;
   const source = install ? folder : spec.folder || path.join(dataDir, "plugins", spec.id);
   const detail = [
     spec.version + "  ·  " + (spec.pages.length ? spec.pages.length + " 张页面" : "后台服务"),
     managed && "后台程序：" + workers.map(s => s.name + " (" + s.entry + ")").join("、"),
-    managed && "授权后，应用会在启动时运行这些程序。程序拥有你的系统用户权限，可以访问文件和网络。可随时停止或撤销授权。",
+    managed && "授权后，页面或快捷指令用到这些程序时才会运行。程序拥有你的系统用户权限，可以访问文件和网络。可随时停用或撤销授权。",
     install && spec.pages.length > 0 && "预览也会运行页面脚本。请仅安装可信来源的插件。",
     source,
   ].filter(Boolean).join("\n\n");
@@ -43,7 +43,7 @@ async function confirmPlugin({ folder, id }, { dataDir, prompt, post }) {
   try {
     const state = await post("/api/plugins/" + spec.id + "/authorize", { ticket });
     if (state.error) return { ...result, error: (install ? "已安装，启动失败：" : "") + state.error };
-    return { ...result, started: true };
+    return { ...result, started: state.state === "running" || state.state === "starting" };
   } finally {
     try { fs.unlinkSync(receipt); } catch { /* Usually already consumed by the service. */ }
   }

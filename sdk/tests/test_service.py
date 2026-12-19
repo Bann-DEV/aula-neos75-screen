@@ -532,6 +532,51 @@ def test_discovery_file_is_removed_on_shutdown(home: Path) -> None:
         Client.discover(home / "service.json")
 
 
+def test_desktop_sessions_end_with_last_control_page(service, home):
+    svc, api = service
+    engine = svc.engine
+    observer = home / "observer.html"
+    observer.write_text('<body data-feeds="radio" data-control="radio"></body>')
+    engine.set_pages(["neos_radio", "neos_radio?style=list", "neos_pip", "neos_pomodoro"])
+    engine._on_runner_subscriptions_changed({"radio", "pip", "timer"})
+    engine._on_foreground_change(library.resolve(["neos_radio"])[0], True)
+    session = api.post("/api/radio/action", {"action": "play"})["session"]
+    url = api.post("/api/radio/playback")["sources"][0]["url"]
+    engine._on_foreground_change(library.resolve(["neos_pip"])[0], True)
+    grant = api.put("/api/pip", {"mode": "window", "source_id": "window:2", "source_name": "Video", "armed": True})
+    assert grant["capture_id"]
+    engine.set_pages(["neos_radio?style=list", "neos_pip", "neos_pomodoro"])
+    assert engine.radio_provider().is_playing(session)
+    assert engine.pip_provider().snapshot()["capture_id"] == grant["capture_id"]
+    engine.invoke_capability("timer", "start")
+
+    api.put("/api/pages", {"pages": [str(observer)]})
+    engine._on_runner_subscriptions_changed({"radio", "pip", "timer"})
+    engine._on_foreground_change(library.resolve(["neos_pip"])[0], True)
+    for name in ("radio", "pip", "timer"):
+        assert not engine.capabilities.get(name).in_cycle
+        assert engine.feeds.get(name)["state"] == "empty"
+    assert not engine.radio_provider().is_playing(session)
+    assert not api.get("/api/radio")["session"]
+    with pytest.raises(ApiFailure) as err:
+        api.get(url)
+    assert err.value.status == 404
+    assert not any(api.get("/api/pip")[k] for k in ("armed", "want_capture", "source_id", "source_name"))
+    for method, path, body in (
+        (api.post, "/api/radio/action", {"action": "play"}),
+        (api.post, "/api/radio/action", {"action": "select", "params": {"id": "cnr1", "play": True}}),
+        (api.post, "/api/capabilities/radio/action", {"action": "toggle"}),
+        (api.put, "/api/pip", {"armed": True}),
+    ):
+        with pytest.raises(ApiFailure) as err:
+            method(path, body)
+        assert err.value.status == 409
+    engine.set_pages(["neos_radio", "neos_pip"])
+    assert not api.get("/api/radio")["playing"]
+    assert not api.get("/api/pip")["armed"]
+    assert api.post("/api/radio/action", {"action": "play"})["session"] != session
+
+
 @browser
 def test_standby_preserves_real_slot_cache_and_brightness(service, monkeypatch):
     from neos75screen.service import standby

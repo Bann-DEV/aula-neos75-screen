@@ -11,13 +11,13 @@ from PIL import Image
 
 from .. import constants as c
 from ._provider_util import clamp_int
-from .capabilities import FeedProvider
+from .capabilities import DesktopProvider
 
 MAX_FRAME_BYTES = 512 * 1024
 FRAME_STALE_S = 2.5
 
 
-class PipProvider(FeedProvider):
+class PipProvider(DesktopProvider):
     name = topic_prefix = "pip"
     max_frame_bytes = MAX_FRAME_BYTES
     title = "画中画投屏"
@@ -60,7 +60,7 @@ class PipProvider(FeedProvider):
         with self._lock:
             span = self._times[-1] - self._times[0] if self._fresh() else 0
             return {
-                "enabled": self.enabled, "armed": self._armed, "visible": self._visible,
+                "enabled": self.enabled, "in_cycle": self.in_cycle, "armed": self._armed, "visible": self._visible,
                 "capture_id": self._capture_id, "want_capture": bool(self._capture_id),
                 "mode": self._mode, "source_id": self._source_id, "source_name": self._source_name,
                 "streaming": self._fresh(), "error": self._error, "revision": self._revision,
@@ -70,11 +70,11 @@ class PipProvider(FeedProvider):
 
     def _publish(self, command=False):
         state = self.snapshot()
-        if self.enabled:
+        if self.enabled and self.in_cycle:
             self.hub.publish_provider("pip", {k: state[k] for k in (
                 "armed", "mode", "streaming", "fit", "fps", "actual_fps", "error")})
         else:
-            self.hub.clear_provider("pip", state="disabled")
+            self.hub.clear_provider("pip", state="empty" if self.enabled else "disabled")
         if command and self._on_change:
             self._on_change(state)
         return state
@@ -88,8 +88,15 @@ class PipProvider(FeedProvider):
                 self._source_id = self._source_name = ""
                 self._renew()
 
+    def _cycle_changed_locked(self, online):
+        if not online:
+            self._visible = self._armed = False
+            self._source_id = self._source_name = ""
+        self._renew()
+
     def set_foreground(self, visible: bool):
         with self._lock:
+            visible = visible and self.in_cycle
             if visible != self._visible:
                 self._visible = visible
                 self._renew()
@@ -99,6 +106,7 @@ class PipProvider(FeedProvider):
 
     def update_settings(self, raw: Mapping):
         with self._lock:
+            self.require_online()
             if set(raw) - {"mode", "source_id", "source_name", "armed", "fit", "fps"}:
                 raise ValueError("不支持的投屏设置")
             mode = raw.get("mode", self._mode)

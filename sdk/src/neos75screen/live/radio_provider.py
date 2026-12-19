@@ -25,7 +25,7 @@ from ._provider_util import (
     read_json_file,
     write_json_atomic,
 )
-from .capabilities import FeedProvider
+from .capabilities import DesktopProvider
 from .feeds import FeedHub
 from .radio_network import is_safe_stream_url, open_public
 
@@ -398,7 +398,7 @@ def search_radio_browser(
     raise RuntimeError(f"电台搜索不可用：{last_err or '网络不可达'}")
 
 
-class RadioProvider(FeedProvider):
+class RadioProvider(DesktopProvider):
     """Persistent background internet radio state & station catalog provider (`radio`)."""
 
     name = "radio"
@@ -419,7 +419,7 @@ class RadioProvider(FeedProvider):
         log: Callable[[str], None] | None = None,
         on_change: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
-        super().__init__(hub, cache_root=cache_root, log=log, cycle_scoped=False)
+        super().__init__(hub, cache_root=cache_root, log=log)
         self._io_lock = threading.Lock()
         self._on_change = on_change
         self._stations: list[dict[str, Any]] = [copy.deepcopy(s) for s in BUILTIN_STATIONS]
@@ -469,6 +469,14 @@ class RadioProvider(FeedProvider):
                 self._command_seq += 1
             payload = self._payload_locked()
         self._publish(payload, notify_bus=True)
+
+    def _cycle_changed_locked(self, online: bool) -> None:
+        if not online:
+            self._foreground = self._playing = False
+            self._player_status, self._player_error, self._program = "idle", None, ""
+            self._command_seq += 1
+        # Recompute the session under the same lock as play/select and stream validation.
+        self._publish(self._payload_locked())
 
     def _store_path(self) -> Path | None:
         return (self.cache_root / STORAGE_FILENAME) if self.cache_root is not None else None
@@ -574,6 +582,7 @@ class RadioProvider(FeedProvider):
             self._group_filter = "全部"
         return {
             "enabled": self._is_enabled_locked(),
+            "in_cycle": self._in_cycle_locked(),
             "playing": self._playing,
             "session": self._session,
             "muted": self._muted,
@@ -607,10 +616,14 @@ class RadioProvider(FeedProvider):
         }
 
     def _publish(self, payload: dict[str, Any], *, notify_bus: bool = True) -> None:
-        if payload.get("enabled", True):
-            self.hub.publish_provider(self.topic_prefix, payload, state="ready")
-        else:
-            self.hub.clear_provider(self.topic_prefix, state="disabled")
+        with self._lock:
+            # Persistence may have yielded to a stop, removal or a newer tune.
+            if payload["command_seq"] != self._command_seq:
+                return
+            if not self.enabled or not self.in_cycle:
+                self.hub.clear_provider(self.topic_prefix, state="empty" if self.enabled else "disabled")
+            else:
+                self.hub.publish_provider(self.topic_prefix, payload, state="ready")
         if notify_bus and self._on_change is not None:
             try:
                 self._on_change(payload)
@@ -780,6 +793,7 @@ class RadioProvider(FeedProvider):
         with self._lock:
             if not self._is_enabled_locked():
                 raise ValueError("网络收音机能力已禁用")
+            self.require_online()
             if action == "toggle":
                 self._playing = not self._playing
                 self._player_status = "buffering" if self._playing else "idle"
@@ -880,7 +894,7 @@ class RadioProvider(FeedProvider):
         pause_needed = False
         with self._lock:
             leaving = self._foreground and not visible
-            self._foreground = visible
+            self._foreground = visible and self.in_cycle
             if leaving and self._playing and not self._config.get("keep_playing", True):
                 self._playing = False
                 self._player_status = "idle"

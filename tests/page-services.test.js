@@ -1,6 +1,39 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { pickTarget, isPipWindowTitle, createPipCaptureController } = require("../app/main/pip-capture");
+const { createRadioAudioController } = require("../app/main/radio-audio");
+
+test("radio stop destroys a loading host and stale callbacks cannot affect a new session", () => {
+  const { EventEmitter } = require("node:events");
+  const hosts = [];
+  class Host extends EventEmitter {
+    constructor() {
+      super();
+      hosts.push(this);
+      this.webContents = Object.assign(new EventEmitter(), {
+        setAudioMuted() {}, setWindowOpenHandler() {},
+        executeJavaScript: async () => { this.started = true; },
+      });
+    }
+    async loadFile() {}
+    destroy() { this.dead = true; }
+    isDestroyed() { return !!this.dead; }
+  }
+  const radio = createRadioAudioController({ BrowserWindow: Host });
+  const sync = playing => radio.sync({ state: { playing } });
+  sync(true);
+  sync(false);
+  assert.ok(hosts[0].dead);
+  sync(true);
+  hosts[0].webContents.emit("did-finish-load");
+  hosts[0].emit("closed");
+  assert.ok(!hosts[1].started);
+  hosts[1].webContents.emit("did-finish-load");
+  assert.ok(hosts[1].started);
+  sync(false);
+  assert.ok(hosts[1].dead);
+  assert.equal(hosts.length, 2);
+});
 
 test("PiP requires an exact target, never falls back to a different window or display", () => {
   const win = { id: "window:1", name: "Video", kind: "window", is_pip: false };

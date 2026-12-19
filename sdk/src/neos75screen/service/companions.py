@@ -53,6 +53,9 @@ class Companions:
         self.visible: str | None = None
         self.readers: set[str] = set()
         self.watchers: set[str] = set()
+        self.page_services: set[str] = set()
+        self._retiring: set[str] = set()
+        self.demand_changed = threading.Event()
         self.options: dict[str, str] = {}
         saved = read_json_file(path)
         if isinstance(saved, dict):
@@ -80,6 +83,7 @@ class Companions:
 
     def detach(self, key: str) -> None:
         with self.lock:
+            self._retiring.discard(key)
             if key in self.links and self.links[key].managed:
                 link = self.links.pop(key)
                 self._clear(key, link)
@@ -155,7 +159,32 @@ class Companions:
     def watch(self, readers):
         """A rule is another consumer. It never receives the foreground page's options or actions."""
         with self.lock:
-            self.watchers = set(readers)
+            if self.watchers != readers:
+                self.watchers = set(readers)
+                self._notify_demand()
+
+    def set_page_services(self, services):
+        with self.lock:
+            if self.page_services != services:
+                self.page_services = set(services)
+                self._notify_demand()
+
+    def _notify_demand(self):
+        # Removing and immediately re-adding a page can coalesce into a single
+        # wake-up. The previous process must still exit before its replacement.
+        wanted = self.page_services | self.watchers
+        self._retiring.update(key for key, link in self.links.items() if link.managed and key not in wanted)
+        self.demand_changed.set()
+
+    def worker_changes(self):
+        with self.lock:
+            self.demand_changed.clear()
+            wanted = self.page_services | self.watchers
+            return wanted, wanted - self._retiring
+
+    def demand(self):
+        with self.lock:
+            return self.page_services | self.watchers
 
     def foreground(self, key: str | None, options: dict[str, str], page: str | None = None, *, readers=()) -> None:
         with self.lock:

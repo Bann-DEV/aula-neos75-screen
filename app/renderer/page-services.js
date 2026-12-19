@@ -141,9 +141,12 @@ const pageServices = (() => {
         listKey = key;
       }
       station.value = state.station.id;
+      const offline = !state.enabled || state.in_cycle === false;
+      for (const control of [station, mute, volume, ...transport.querySelectorAll("button")]) control.disabled = offline;
       play.textContent = state.playing ? "暂停" : "播放";
       mute.textContent = state.muted ? "取消静音" : "静音";
-      status.textContent = state.error || (state.playing ? state.status === "playing" ? "直播中" : "连接中…" : "已暂停");
+      status.textContent = !state.enabled ? "已停用" : offline ? "加入旋钮后可播放" :
+        state.error || (state.playing ? state.status === "playing" ? "直播中" : "连接中…" : "已暂停");
       status.classList.toggle("is-error", !!state.error);
       if (document.activeElement !== volume) {
         volume.value = String(state.volume);
@@ -200,12 +203,14 @@ const pageServices = (() => {
         lastId = state.capture_id;
       }
       armed = state.armed;
-      mode.disabled = source.disabled = scan.disabled = armed;
+      toggle.disabled = !state.enabled || state.in_cycle === false;
+      mode.disabled = source.disabled = scan.disabled = armed || toggle.disabled;
       scan.hidden = armed;
       toggle.textContent = armed ? "停止投屏" : "开始投屏";
       toggle.classList.toggle("primary", !armed);
       status.classList.toggle("is-error", !!state.error);
-      status.textContent = state.error || (!armed ? "仅在此页显示时采集" : !state.visible ? "切到此页后开始采集" :
+      status.textContent = !state.enabled ? "已停用" : toggle.disabled ? "加入旋钮后可投屏" :
+        state.error || (!armed ? "仅在此页显示时采集" : !state.visible ? "切到此页后开始采集" :
         state.streaming ? "正在投屏" : state.mode === "auto_pip" ? "等待画中画小窗" : "正在连接…");
     };
   }
@@ -308,10 +313,10 @@ const pageServices = (() => {
 
   function runtimeControls(p) {
     const h = p.host;
-    const active = h.state === "running" || h.state === "starting";
+    const active = h.enabled;
     const action = active ? "stop" : h.authorized ? "start" : "authorize";
-    const label = active ? "停止" : !h.authorized ? "授权并启动" : h.error ? "重试" : "启动";
-    const text = { running: "运行中", starting: "启动中…", error: "启动失败", stopped: h.authorized ? "已停止" : "待授权" };
+    const label = active ? "停用" : !h.authorized ? "授权并启用" : h.error ? "重试" : "启用";
+    const text = { idle: "按需待机", running: "运行中", starting: "启动中…", error: "启动失败", stopped: h.authorized ? "已停用" : "待授权" };
     const status = el("span", "ps-status", text[h.state]);
     status.classList.toggle("is-error", !!h.error);
     if (h.state === "running") status.prepend(el("i", "ps-live"));
@@ -359,7 +364,7 @@ const pageServices = (() => {
         }
         if (dep.state === "offline" && displayed.has(dep.provider)) continue;
         const provider = dep.source === "builtin" ? null : data.plugins.find(pkg => pkg.id === dep.provider);
-        if (dep.state !== "ready" && dep.required) box.append(resolveDependency(dep));
+        if (dep.state !== "ready" && dep.required && provider?.host.state !== "idle") box.append(resolveDependency(dep));
         else if (provider && !displayed.has(provider.id)) {
           displayed.add(provider.id);
           box.append(row(el("strong", "ps-fill", provider.name), ...runtimeControls(provider)));
@@ -489,6 +494,7 @@ const pageServices = (() => {
       }
     }
     for (const dep of p.dependencies) {
+      if (dep.state === "offline" && data.plugins.some(pkg => pkg.id === dep.provider && pkg.host.state === "idle")) continue;
       if (dep.state === "ready" || !dep.required || (dep.provider === p.id && ["disabled", "offline"].includes(dep.state))) continue;
       item.append(resolveDependency(dep));
     }
@@ -513,7 +519,7 @@ const pageServices = (() => {
     if (grid.childElementCount) group.append(el("div", "dim", "使用的插件"), grid);
     const actions = row(button("查看文件", () => window.neos.showItem(p.folder + "/" + p.manifest)));
     if (managed && p.host.authorized) {
-      if (p.host.enabled) actions.append(button("重启", () => operate(p.id, "restart")));
+      if (p.host.state === "running") actions.append(button("重启", () => operate(p.id, "restart")));
       actions.append(button("撤销授权", async () => {
         if (window.confirm("停止「" + p.name + "」并撤销后台运行授权？页面将保留。")) await operate(p.id, "revoke");
       }, "ghost"));
@@ -615,5 +621,5 @@ const pageServices = (() => {
       void refresh("companions");
     }
   }
-  return { mount, pluginsView, refreshCatalog, event, install };
+  return { mount, pluginsView, refreshCatalog, event, install, pending: () => requests.size > 0 };
 })();

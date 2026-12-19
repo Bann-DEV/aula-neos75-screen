@@ -212,6 +212,27 @@ class FeedProvider:
         """Stop any background worker threads or handles held by this provider."""
 
 
+class DesktopProvider(FeedProvider):
+    """A desktop session belongs to its control page, even when the page is hidden."""
+
+    def require_online(self) -> None:
+        if not self.in_cycle:
+            raise CapabilityOfflineError(f"请先将{self.title}加入旋钮循环")
+
+    def sync_cycle_topics(self, cycle_keys: set[str]) -> None:
+        with self._lock:
+            was_online = self._in_cycle_locked()
+            _, _, matched = self._sync_cycle_locked(cycle_keys)
+            if was_online != bool(matched):
+                self._cycle_changed_locked(bool(matched))
+
+    def _cycle_changed_locked(self, online: bool) -> None:
+        raise NotImplementedError
+
+    def close(self) -> None:
+        self.sync_cycle_topics(set())
+
+
 class PollingFeedProvider(FeedProvider):
     """FeedProvider base managing a single demand-driven daemon polling thread."""
 

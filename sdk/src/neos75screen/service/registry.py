@@ -15,6 +15,7 @@ class Plan:
     feeds: dict = field(default_factory=dict)
     frames: dict = field(default_factory=dict)
     readers: set = field(default_factory=set)
+    services: set = field(default_factory=set)
     frame_topics: set = field(default_factory=set)
     dependencies: list = field(default_factory=list)
 
@@ -101,6 +102,8 @@ class Registry:
         path = widget.path
         native = feeds.is_builtin_page(path)
         owner, page = pages.get(path, (None, {}))
+        if page.get("service"):
+            plan.services.add(feeds.service_id(path.parent, page["service"]))
         if native and owner is None:
             page = contracts.declarations(path)
         attrs = library.page_attributes(path)
@@ -120,6 +123,9 @@ class Registry:
             matches = ([s for s in candidates if s.id == chosen] if chosen else
                        [s for s in candidates if s.plugin == owner])
             selected = matches[0] if len(matches) == 1 else None
+            if selected:
+                # Demand must be resolvable before the worker has started.
+                plan.services.add(selected.key)
             ambiguous = len(matches) > 1
             allowed = False
             if builtin and not ambiguous:

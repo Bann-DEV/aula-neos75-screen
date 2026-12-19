@@ -162,7 +162,7 @@ class Signal:
     frame: bool = False
 
 
-def resolve_signal(engine, rule):
+def resolve_signal(engine, rule, watchers=None):
     """Pin to the chosen exporter. Disabling or removing it never grants a fallback access."""
     key, source, field = rule["contract"], rule["source"], rule["field"]
     if source == "builtin":
@@ -176,8 +176,11 @@ def resolve_signal(engine, rule):
             return None
         return Signal(spec.topic, frame=spec.transport == "frame")
     for item in engine.registry.snapshot[1].get(key, ()):
-        if item.id == source and item.running and field in item.fields:
-            return Signal(export_topic(item.key, key), item.key)
+        if item.id == source and field in item.fields:
+            if watchers is not None:
+                watchers.add(item.key)
+            if item.running:
+                return Signal(export_topic(item.key, key), item.key)
     return None
 
 
@@ -287,6 +290,7 @@ class Rules:
 
     def configure(self, config, enabled, locked=False):
         bindings = []
+        watchers = set()
         for item in config["shortcuts"]:
             if not enabled or not item["enabled"]:
                 continue
@@ -294,13 +298,13 @@ class Rules:
             if locked and not (r["source"] == "builtin" and r["contract"] == "desktop.session@1"
                                and r["field"] in ("inactive", "locked", "display_off")):
                 continue
-            bindings.append((item, resolve_signal(self.engine, r)))
+            bindings.append((item, resolve_signal(self.engine, r, watchers)))
+        self.engine.companions.watch(watchers)
         if self.config == config and bindings == [(r, s) for r, s, _ in self.bindings]:
             return
         self.config = config
         self.bindings = [(item, s, Edge.compile(item)) for item, s in bindings]
         self.topics = {s.topic for _, s, _ in self.bindings if s and not s.frame}
-        self.engine.companions.watch({s.reader for _, s, _ in self.bindings if s and s.reader})
         self.effects = {}
         self.next_sample = 0
 

@@ -302,7 +302,7 @@ class Engine:
         self._interrupt = threading.Event()   # set by stop(): ends the waits between connection attempts
         self._thread: threading.Thread | None = None
         self._runner: ServiceRunner | None = None
-        self._display_topics: set[str] = set()
+        self._cycle_lock = threading.RLock()
         self._screen = None
         self._fake_device = None
         self._fake_module = None
@@ -528,15 +528,25 @@ class Engine:
         try:
             widgets = library.resolve(raw_entries, self.settings.dirs)
         except (ValueError, OSError):
-            return set()
-        topics: set[str] = set()
+            widgets = []
+        temporary, rules = getattr(self._runner, "subscription_context", (None, ()))
+        if temporary and temporary not in widgets:
+            widgets.append(temporary)
+        # Rules can demand data, but observing a session must never keep it running.
+        topics = set(rules).difference(contracts.DESKTOP_CONTROLS, {"timer"})
+        services = set()
         for widget in widgets:
             info = catalog.describe(widget.stem, widget.path, self.settings.dirs)
             plan = self.registry.resolve(widget)
-            topics.update(topic for topic, allowed in plan.feeds.values() if topic and allowed)
+            services.update(plan.services)
+            topics.update(topic for topic, allowed in plan.feeds.values()
+                          if topic and allowed and topic not in contracts.DESKTOP_CONTROLS)
+            if (native := info.get("native_control")) and feeds_mod.is_builtin_page(widget.path):
+                topics.add(native)
             control = self._resolve_control_target(widget, info.get("control"))
-            if control and self.feed_policy.is_authorized(widget, control):
+            if control and control not in contracts.DESKTOP_CONTROLS and self.feed_policy.is_authorized(widget, control):
                 topics.add(control)
+        self.companions.set_page_services(services)
         return topics
 
     def _sync_cycle_topics(
@@ -545,10 +555,9 @@ class Engine:
         *,
         publish_events: bool = True,
     ) -> set[str]:
-        topics = self._resolve_cycle_topics(entries)
-        # An active temporary page or rule is also a consumer, without taking a physical slot.
-        topics.update(self._display_topics)
-        changed = self.capabilities.sync_cycle_topics(topics)
+        with self._cycle_lock:
+            topics = self._resolve_cycle_topics(entries)
+            changed = self.capabilities.sync_cycle_topics(topics)
         if publish_events and changed:
             for name in changed:
                 prov = self.capabilities.get(name)
@@ -557,17 +566,19 @@ class Engine:
         return topics
 
     def _on_runner_subscriptions_changed(self, active_keys: set[str]) -> None:
-        self._display_topics = set(active_keys)
-        self._sync_cycle_topics()
-        self.capabilities.sync_demand(active_keys)
+        # Renderer demand can lag a selection edit. It cannot grant itself a lifetime.
+        with self._cycle_lock:
+            self._sync_cycle_topics()
+            self.capabilities.sync_demand(active_keys)
 
     def set_pages(self, entries: list[str]) -> list[dict]:
         """Validate and save the selection (the runner follows the file within a second)."""
         if not isinstance(entries, list) or not all(isinstance(e, str) and e for e in entries):
             raise ValueError("pages must be a list of widget entries")
-        library.save(self.config, entries, self.settings.dirs)
-        self._selection_stamp = self._stamp()
-        self._sync_cycle_topics(entries)
+        with self._cycle_lock:
+            library.save(self.config, entries, self.settings.dirs)
+            self._selection_stamp = self._stamp()
+            self._sync_cycle_topics(entries)
         selection = catalog.selection(entries, self.settings.dirs)
         self.bus.publish("selection", {"pages": selection})
         runner = self._runner
@@ -629,7 +640,8 @@ class Engine:
         if grants_changed:
             self.feed_policy.set_grants(updated.feed_grants)
         if caps_changed:
-            self.capabilities.configure_all(updated.capabilities)
+            with self._cycle_lock:
+                self.capabilities.configure_all(updated.capabilities)
             if self.previewer is not None and hasattr(self.previewer, "set_sensitive_topics"):
                 self.previewer.set_sensitive_topics(self.capabilities.privacy_sensitive_topics())
         if grants_changed or caps_changed or restart:
@@ -1013,7 +1025,7 @@ class Engine:
                     self._update_verification()
                     self._verification = None
                 self._on_foreground_change(None, False)
-                self.capabilities.sync_demand(set())
+                self._on_runner_subscriptions_changed(set())
                 self.capabilities.on_media_track(None)
                 self.visible, self.host_page = None, None
                 self.backlight = None
@@ -1666,7 +1678,8 @@ class Engine:
         return status
 
     def update_capability(self, name: str, changes: Mapping[str, Any]) -> dict[str, Any]:
-        status = self.capabilities.update_config(name, changes)
+        with self._cycle_lock:
+            status = self.capabilities.update_config(name, changes)
         with self._lock:
             merged_caps = dict(self.settings.capabilities)
             merged_caps[name] = self.capabilities.configs()[name]

@@ -73,6 +73,7 @@ def test_run_managed_example_auto_resume_stop_and_revoke(app):
         api.post(route + "start")
     with pytest.raises(ApiFailure, match="授权"):
         api.post(route + "authorize", {"ticket": "a" * 48})
+    svc.engine.set_pages([a.stem, b.stem])
     svc.engine._on_foreground_change(a, True)
     ticket = receipt(svc, spec)
     assert api.post(route + "authorize", ticket)["enabled"]
@@ -89,6 +90,14 @@ def test_run_managed_example_auto_resume_stop_and_revoke(app):
     wait_for(lambda: svc.engine.feeds.get(topic)["value"]["unit"] == "GB")
     assert api.post(route + "start")["state"] == "running"
     assert old.proc == host.runs["storage"].children[0].proc
+    svc.engine.set_pages([b.stem])
+    assert host.status("storage")["state"] == "running" and old.proc.poll() is None
+    with plugins.LOCK:
+        svc.engine.set_pages(["neos_clock"])
+        svc.engine.set_pages([b.stem])
+    wait_for(lambda: old.proc.poll() is not None)
+    wait_for(lambda: host.status("storage")["state"] == "running")
+    assert host.runs["storage"].children[0].proc != old.proc
     svc.shutdown()
     assert old.proc.poll() is not None and key not in svc.engine.companions.links
     svc, api = app()
@@ -104,7 +113,67 @@ def test_run_managed_example_auto_resume_stop_and_revoke(app):
     assert not svc.plugins.runs and not svc.plugins.grants
     with pytest.raises(ApiFailure):
         api.post(route + "start")
+    svc.engine.set_pages(["neos_clock"])
     api.delete("/api/plugins/storage")
+
+
+def test_unused_worker_is_killed_even_when_cleanup_blocks(app, tmp_path):
+    svc, api = app()
+    folder = tmp_path / "slow"
+    plugins.scaffold(folder)
+    (folder / "clock.py").write_text(
+        "import time\ndef apply(ctx):\n    ctx.on_stop(lambda: time.sleep(60))\n")
+    spec = install(api, folder)
+    route = "/api/plugins/slow/"
+    assert api.post(route + "authorize", receipt(svc, spec))["state"] == "idle"
+    assert api.post(route + "restart")["state"] == "idle"
+    assert not svc.plugins.runs
+    svc.engine.set_pages(["slow_main"])
+    wait_for(lambda: svc.plugins.status("slow")["state"] == "running")
+    child, = svc.plugins.runs["slow"].children
+    svc.engine.set_pages(["neos_clock"])
+    wait_for(lambda: svc.plugins.status("slow")["state"] == "idle")
+    assert child.proc.poll() is not None and child.key not in svc.engine.companions.links
+    assert svc.plugins.grants["slow"]["enabled"]
+    svc.shutdown()
+    svc, api = app()
+    wait_for(lambda: svc.plugins.status("slow")["state"] == "idle")
+    assert not svc.plugins.runs
+    (plugins.root() / "slow" / "clock.py").write_text("def apply(ctx): pass")
+    svc.engine.set_pages(["slow_main"])
+    wait_for(lambda: svc.plugins.status("slow")["state"] == "error")
+    assert not svc.plugins.runs
+
+
+def test_temporary_page_can_share_a_worker_until_display_ends(app, tmp_path):
+    from neos75screen.live.runner import WidgetRunner
+
+    svc, api = app()
+    spec = install(api)
+    engine = svc.engine
+    engine.set_pages(["storage_meter"])
+    api.post("/api/plugins/storage/authorize", receipt(svc, spec))
+    wait_for(lambda: svc.plugins.status("storage")["state"] == "running")
+    child, = svc.plugins.runs["storage"].children
+    widget, = library.resolve(["storage_meter"])
+    runner = WidgetRunner([widget], out_dir=tmp_path, feed_policy=engine.feed_policy,
+                          on_subscriptions_changed=engine._on_runner_subscriptions_changed)
+    engine._runner = runner
+    try:
+        runner._resolve_widget_feeds(widget, "companion")
+        runner._notify_subscriptions_changed()
+        runner.temporary = widget
+        runner._notify_subscriptions_changed()
+        engine.set_pages(["neos_clock"])
+        assert child.key in engine.companions.demand()
+        assert child.proc.poll() is None
+        # Even if the old slot still reports the same combined subscriptions.
+        runner.temporary = None
+        runner._notify_subscriptions_changed()
+        wait_for(lambda: svc.plugins.status("storage")["state"] == "idle")
+        assert child.proc.poll() is not None
+    finally:
+        engine._runner = None
 
 
 def test_changes_invalidate_grant_and_receipt(app):
@@ -120,6 +189,7 @@ def test_changes_invalidate_grant_and_receipt(app):
     with pytest.raises(ApiFailure, match="变更"):
         api.post(route + "authorize", receipt(service, spec))
     current = api.post(route + "review")
+    service.engine.set_pages(["storage_meter"])
     api.post(route + "authorize", receipt(service, current))
     wait_for(lambda: service.plugins.status("storage")["state"] == "error")
     assert "初始化" in service.plugins.status("storage")["error"]
@@ -168,9 +238,10 @@ def test_same_package_multiple_sources_require_choice(app, tmp_path, reverse):
     path.write_text(json.dumps(spec))
     installed = install(api, folder)
     api.post("/api/plugins/dual/authorize", receipt(svc, installed))
-    wait_for(lambda: svc.plugins.status("dual")["state"] == "running")
+    assert svc.plugins.status("dual")["state"] == "idle"
     widget, = library.resolve(["dual_main"])
     engine = svc.engine
+    engine.set_pages([widget.stem])
     engine._on_foreground_change(widget, True)
 
     def choose(source):
@@ -184,11 +255,14 @@ def test_same_package_multiple_sources_require_choice(app, tmp_path, reverse):
     assert dep["candidates"] == ["dual/alt", "dual/clock"]
     assert not engine.companions.readers
     choose("dual/clock")
+    wait_for(lambda: svc.plugins.status("dual")["state"] == "running")
+    assert [c.entry for c in svc.plugins.runs["dual"].children] == ["clock.py"]
     dep = dependency()
     assert dep["plugin"] == dep["provider"] == "dual"
     assert dep["source"] == "dual/clock" and dep["state"] == "ready"
     assert engine.companions.readers == {feeds.service_id(plugins.root() / "dual", "clock")}
     choose("")
+    wait_for(lambda: svc.plugins.status("dual")["state"] == "idle")
     assert dependency()["state"] == "unbound"
     assert not engine.companions.readers
 
@@ -209,7 +283,12 @@ def test_cli_scaffold_and_cleanup(app, tmp_path, capsys, monkeypatch):
     assert not json.loads(capsys.readouterr().out)["plugins"][0]["host"]["authorized"]
     spec = api.post("/api/plugins/myclock/review")
     api.post("/api/plugins/myclock/authorize", receipt(svc, spec))
+    assert not svc.plugins.runs
+    svc.engine.set_pages(["myclock_main"])
     wait_for(lambda: svc.plugins.status("myclock")["state"] == "running")
+    svc.engine.set_pages(["neos_clock"])
+    wait_for(lambda: svc.plugins.status("myclock")["state"] == "idle")
+    assert flag.exists() and not svc.plugins.runs
     assert cli.main(["plugin", "remove", "myclock", "--json"]) == 0
     assert flag.exists() and not svc.plugins.runs and not svc.plugins.grants
 
@@ -251,13 +330,13 @@ def test_standalone_providers_are_scoped_and_composable(app, tmp_path, capsys, m
             assert command("plugin", "dependencies", uid)["dependencies"][0]["state"] == "missing"
         else:
             api.post(f"/api/plugins/{uid}/authorize", receipt(svc, installed))
-            wait_for(lambda: svc.plugins.status(uid)["state"] == "running")
-            assert command("plugin", "logs", uid)["events"][-1]["event"] == "running"
+            assert svc.plugins.status(uid)["state"] == "idle"
 
     assert len(command("capability", "providers", "clock.local")["providers"]) == 2
     assert "title" in command("capability", "describe", "media.now-playing@1")["providers"][0]["fields"]
     widget, = library.resolve(["dial_main?private=secret"])
     engine = svc.engine
+    engine.set_pages(["dial_main?private=secret"])
     runner = WidgetRunner([widget], out_dir=tmp_path, feeds=engine.feeds, feed_policy=engine.feed_policy)
     engine._on_foreground_change(widget, True)
     assert not engine.companions.readers
@@ -265,6 +344,9 @@ def test_standalone_providers_are_scoped_and_composable(app, tmp_path, capsys, m
 
     def choose(cap, source):
         api.put("/api/plugins/sources", {"consumer": "dial_main", "capability": cap, "source": source})
+        uid = source.split("/")[0]
+        wait_for(lambda: svc.plugins.status(uid)["state"] == "running")
+        assert command("plugin", "logs", uid)["events"][-1]["event"] == "running"
         runner._resolve_widget_feeds(widget, "")
 
     with pytest.raises(ApiFailure):
@@ -281,6 +363,7 @@ def test_standalone_providers_are_scoped_and_composable(app, tmp_path, capsys, m
     assert snapshot()["clock.local"]["value"] == {"name": "first"}
     assert snapshot()["lab.other"]["state"] == "empty"
     choose("clock.local@1", "second/clock")
+    wait_for(lambda: svc.plugins.status("first")["state"] == "idle")
     assert snapshot()["clock.local"]["value"] == {"name": "second"}
     assert len(engine.companions.readers) == 1
     svc.shutdown()
@@ -321,12 +404,14 @@ def test_builtin_contracts_and_overrides(app, tmp_path):
     (folder / "clock.py").write_text("def apply(ctx): ctx.publish({'lines': [1]})")
     spec = install(api, folder)
     api.post("/api/plugins/song/authorize", receipt(svc, spec))
-    wait_for(lambda: svc.plugins.status("song")["state"] == "running")
+    engine.set_pages(["neos_lyrics"])
+    assert svc.plugins.status("song")["state"] == "idle"
     page, = library.resolve(["neos_lyrics"])
     runner = WidgetRunner([page], out_dir=tmp_path, feeds=engine.feeds, feed_policy=engine.feed_policy)
     runner._resolve_widget_feeds(page, "lyrics")
     assert runner._feed_subs[page]["lyrics"] == ("lyrics", True)
     api.put("/api/plugins/sources", {"consumer": "builtin", "capability": "media.lyrics@1", "source": "song/clock"})
+    wait_for(lambda: svc.plugins.status("song")["state"] == "running")
     runner._resolve_widget_feeds(page, "lyrics")
     assert runner._build_feed_delta(object(), page)[0]["lyrics"]["value"]["lines"] == [1]
     api.post("/api/plugins/song/stop")
@@ -367,6 +452,7 @@ def test_binding_does_not_leak_private_fallback_and_exports_are_scoped(app, tmp_
     widget, = library.resolve(["desk_main"])
     assert next(w for w in svc.engine.widgets() if w["name"] == widget.stem)["plugin"] == "desk"
     api.post("/api/plugins/desk/authorize", receipt(svc, spec))
+    svc.engine.set_pages(["desk_main"])
     wait_for(lambda: svc.plugins.status("desk")["state"] == "running")
     assert "/media.lyrics" not in svc.engine.registry.resolve(widget).feeds
     api.post("/api/plugins/desk/stop")
@@ -480,6 +566,7 @@ def test_bundled_worker_follows_the_same_consent_and_routing(app, tmp_path, monk
         api.post("/api/plugins/dial/start")
     spec = api.post("/api/plugins/dial/review")
     api.post("/api/plugins/dial/authorize", receipt(svc, spec))
+    svc.engine.set_pages(["dial_main"])
     wait_for(lambda: svc.plugins.status("dial")["state"] == "running")
     widget, = library.resolve(["dial_main"])
     svc.engine._on_foreground_change(widget, True)
@@ -521,6 +608,7 @@ def test_rule_is_an_independent_consumer_of_an_authorized_worker(app):
     assert not svc.engine.companions.visible
     runtime.configure(cfg, False)
     assert not svc.engine.companions.watchers
+    wait_for(lambda: svc.plugins.status("storage")["state"] == "idle")
     api.post("/api/plugins/storage/stop")
     runtime.configure(cfg, True)
     assert not runtime.sample(time.monotonic(), {})

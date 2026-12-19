@@ -548,7 +548,7 @@ function createWindow() {
     backgroundColor: chrome.bg, show: !HIDDEN && !SHOTS, title: FAKE ? "Neos75 屏幕（模拟设备）" : "Neos75 屏幕", icon: iconImage(256),
     ...platform.windowChromeOptions(chrome),
     webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true,
-                      backgroundThrottling: !SHOTS },
+                      offscreen: !!SHOTS && HIDDEN, backgroundThrottling: !SHOTS },
   });
   win.loadFile(path.join(__dirname, "renderer", "index.html"));
   win.on("close", e => {
@@ -979,8 +979,10 @@ async function takeShots() {
   if (!SHOTS || !win) return;
   const dir = path.resolve(SHOTS);
   fs.mkdirSync(dir, { recursive: true });
-  /** @param {number} ms */
-  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const started = Date.now();
+  let count = 0;
+  const debug = win.webContents.debugger;
+  debug.attach("1.3");
   /** @param {string} js */
   const run = js => {
     if (!win) throw new Error("window closed");
@@ -989,25 +991,24 @@ async function takeShots() {
   /** @param {string} name */
   const shot = async name => {
     if (!win) return;
-    win.webContents.invalidate();                 // repaint now, so the capture is not the previous frame
-    // A hidden window may not composite a theme switch or scroll until the first capture.
-    if (HIDDEN) await win.webContents.capturePage(undefined, { stayHidden: true });
-    await wait(400);
-    fs.writeFileSync(path.join(dir, name), (await win.webContents.capturePage(undefined, { stayHidden: HIDDEN })).toPNG());
+    await run(`window.__shots.ready(${JSON.stringify(name)})`);
+    // Request a fresh compositor snapshot. capturePage can return the previous
+    // surface after a resize or a theme change, even after two animation frames.
+    const { data } = await debug.sendCommand("Page.captureScreenshot", { format: "png", optimizeForSpeed: true });
+    await fs.promises.writeFile(path.join(dir, name), data, "base64");
+    count++;
   };
-  await run("window.__shots.ready(120000)");
-  if (HIDDEN) await win.webContents.insertCSS("* { transition: none !important; }");
-  await run("window.__shots.mirror(60000)");
+  await win.webContents.insertCSS(`
+    *, *::before, *::after { transition: none !important; animation: none !important; }
+    #knob-flash { visibility: hidden !important; }
+  `);
   await run("window.__shots.knob(1)");          // the screen knob turns to Page 8 (fake device)
-  await wait(3500);
   await shot("01-screen.png");
   await run('document.querySelector("#screen-add").click()');
   await shot("01-add-menu.png");
   await run('document.querySelector("#btn-browse").click()');
-  await wait(1100);
   await shot("04-library.png");
   await run('document.querySelector("#back-to-cycle").click()');
-  await wait(900);
   await run('document.querySelector("#rules-open").click()');
   await run(`(async () => {
     for (let n = 0; n < 120 && !document.querySelector("#rules-list .slot-edit"); n++)
@@ -1023,7 +1024,6 @@ async function takeShots() {
     document.querySelector("#scene-panel").scrollTop = 0;`);
   await shot("01-standby.png");
   await run('document.querySelector("#scene-close").click()');
-  await wait(100);
   await run('document.querySelector(".rule-presets button:last-child").click()');
   await shot("01-rule-edit.png");
   await run('document.querySelector("#scene-close").click()');
@@ -1031,10 +1031,8 @@ async function takeShots() {
   const [originalWidth, originalHeight] = win.getSize();
   win.setSize(1120, 720);
   await run('window.__shots.setTheme("athena")');
-  await wait(500);
   await shot("01-screen-compact.png");
   await run('document.querySelector("#rules-open").click()');
-  await wait(500);
   await shot("01-rules-compact.png");
   await run(`document.querySelector("#rule-add").click();
     const drawerWidth = document.querySelector("#scene-name").getBoundingClientRect().width;
@@ -1075,25 +1073,18 @@ async function takeShots() {
   win.setSize(originalWidth, originalHeight);
   await run('window.__shots.setTheme("hades")');
   await run("window.__shots.openOptions()");
-  await run("window.__shots.ready(60000)");
-  await wait(1500);
   await shot("02-page-options.png");
   await run("window.__shots.closeAll(); window.__shots.openLibraryItem('neos_hifi_player')");
-  await run("window.__shots.ready(60000)");
-  await wait(1200);
   await shot("03-add-page.png");
   for (const page of ["neos_radio", "neos_pip", ...(process.env.NEOS75_SHOTS_PLUGIN ? ["storage_meter"] : [])]) {
     await run("window.__shots.closeAll(); window.__shots.openLibraryItem('" + page + "')");
-    await run("window.__shots.ready(60000)");
     await shot("30-" + page + ".png");
   }
   const sampleMedia = [path.join(ART, "page2_bg.jpg"), path.join(__dirname, "assets", "ring.png")].find(p => fs.existsSync(p)) || "";
   await run(`window.__shots.closeAll(); window.__shots.openPage5(${JSON.stringify({ path: sampleMedia })})`);
-  await wait(800);
   await shot("21-page5-modal.png");
   // the keyboard's pages (a simulated keyboard in --fake mode)
   await run("window.__shots.closeAll(); window.__shots.view('keys')");
-  await run("window.__shots.keyboardReady()");
   await shot("16-bindings.png");
   await run(`document.querySelector('.binding-toggle').click()`);
   await shot("19-bindings-list.png");
@@ -1105,12 +1096,9 @@ async function takeShots() {
   await run(`document.querySelector('.binding-swap').click(); document.querySelector('.kb-stage [data-key="0-9"]').click()`);
   await shot("17-swap.png");
   await run("window.__shots.closeAll(); window.__shots.selectKey(4, 1)");
-  await wait(600);
   await shot("05-keys.png");
   await run("window.__shots.closeAll(); window.__shots.view('knobs')");
-  await run("window.__shots.keyboardReady()");
   await run("window.__shots.selectKnob('screen', 'cw', 'kb')");
-  await wait(600);
   await shot("06-knobs.png");
   // Compare geometry in Chromium, including fractional shifts from variable fonts.
   if (FAKE) await run(`(() => {
@@ -1133,48 +1121,36 @@ async function takeShots() {
   })()`);
   await run("window.__shots.closeAll(); window.__shots.view('macros')");
   await run("window.__shots.demoMacro()");
-  await wait(600);
   await shot("07-macros.png");
   for (const [name, file] of [["advanced", "08-advanced.png"], ["lighting", "09-lighting.png"],
                               ["performance", "10-performance.png"], ["device", "11-device.png"], ["settings", "12-settings.png"]]) {
     await run(`window.__shots.closeAll(); window.__shots.view('${name}')`);
-    await wait(900);
     await shot(file);
   }
   await run(`window.__shots.selectSettings("updates");
     renderUpdateState({current:"1.11.4", latest:"1.11.5", hasUpdate:true, currentIsPrerelease:false,
       channel:"stable", autoUpdateKind:"modules", canAutoUpdate:true, downloadUrl:"https://github.com/"})`);
-  await wait(350);
   await shot("12a-module-update.png");
   await run('renderUpdateState(null); window.__shots.selectSettings("advanced")');
-  await wait(350);
   await shot("12b-transfer.png");
   await run('window.__shots.selectSettings("general")');
   await run('document.querySelector(".nav-item[data-view=plugins]").click()');
-  await wait(500);
-  await run("window.__shots.ready(15000)");
   await shot("31-plugins.png");
   win.setSize(1120, 720);
   await run('window.__shots.setTheme("athena")');
-  await wait(500);
   await shot("31-plugins-compact.png");
   await run('document.querySelector(\'[data-entry="screen-clock"]\')?.click()');
-  await run("window.__shots.ready(15000)");
   await shot("32-builtins.png");
   await run('document.querySelector(\'[data-entry="screen-calendar"]\')?.click()');
-  await run("window.__shots.ready(15000)");
   await shot("32-single.png");
   for (const [id, file] of [["weather", "33-weather.png"], ["radio", "33-radio.png"],
                             ["lyrics", "33-lyrics.png"], ["media-history", "33-history.png"], ["typing", "33-typing.png"]]) {
     await run(`document.querySelector('[data-entry="screen-${id}"]').click()`);
-    await run("window.__shots.ready(15000)");
     await shot(file);
   }
   win.setSize(originalWidth, originalHeight);
   for (const [theme, file] of [["selene", "13-theme-selene.png"], ["venus", "14-theme-venus.png"], ["athena", "15-theme-athena.png"]]) {
     await run(`window.__shots.setTheme('${theme}'); window.__shots.view('keys')`);
-    await run("window.__shots.keyboardReady()");
-    await wait(600);
     await shot(file);
   }
   await run("window.__shots.setTheme('hades')");
@@ -1182,7 +1158,6 @@ async function takeShots() {
   // fixtures only, never requests to the flasher or to a download server.
   if (FAKE) {
     await run("S.events?.close(); window.__shots.view('firmware')");
-    await wait(500);
     await run(`{
       S.status.service = { fake: false };
       S.status.runner = { ...S.status.runner, state: "running", visible: true, error: null, error_code: null };
@@ -1253,6 +1228,8 @@ async function takeShots() {
     }`);
     await shot("28-firmware-disconnected.png");
   }
+  debug.detach();
+  console.log(`共 ${count} 张截图，耗时 ${((Date.now() - started) / 1000).toFixed(1)} 秒`);
   quitting = true;
   app.quit();
 }

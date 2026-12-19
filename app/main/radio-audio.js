@@ -29,14 +29,17 @@ function createRadioAudioController({ BrowserWindow }) {
         autoplayPolicy: "no-user-gesture-required",
       },
     });
+    const host = win;
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     win.webContents.on("will-navigate", e => e.preventDefault());
     win.webContents.setAudioMuted(false);
     win.webContents.on("did-finish-load", () => {
+      if (win !== host) return;
       ready = true;
       if (pending) push(pending);
     });
     win.once("closed", () => {
+      if (win !== host) return;
       win = null;
       ready = false;
     });
@@ -46,9 +49,8 @@ function createRadioAudioController({ BrowserWindow }) {
 
   /** @param {{ base: string, token: string, state: any }} payload */
   function push(payload) {
+    if (!payload.state?.playing) return close();
     pending = payload;
-    const isPlaying = !!(payload && payload.state && payload.state.playing);
-    if (!isPlaying && (!win || win.isDestroyed())) return;
     const target = ensureWindow();
     if (!target || !ready || target.isDestroyed()) return;
     target.webContents

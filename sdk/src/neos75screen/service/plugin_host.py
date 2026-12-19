@@ -1,4 +1,4 @@
-"""Supervise approved plugin snapshots independently of page rendering and HID ownership."""
+"""Run approved plugin services only while a page or active rule needs them."""
 from __future__ import annotations
 
 import contextlib
@@ -29,16 +29,20 @@ class Child:
     name: str
     entry: str
     proc: subprocess.Popen
+    files: tempfile.TemporaryDirectory
     exports: tuple = ()
     job: int | None = None
+    started: float = field(default_factory=time.monotonic)
+    ready: bool = False
 
 
 @dataclass
 class Run:
-    files: tempfile.TemporaryDirectory
     children: list[Child] = field(default_factory=list)
-    started: float = field(default_factory=time.monotonic)
-    ready: bool = False
+
+    @property
+    def ready(self):
+        return all(child.ready for child in self.children)
 
 
 class PluginHost:
@@ -48,6 +52,7 @@ class PluginHost:
         self.links = engine.companions
         self.path = engine.state_dir / "plugin-grants.json"
         self.runs: dict[str, Run] = {}
+        self.service_keys: dict[str, set[str]] = {}
         self.errors: dict[str, str] = {}
         self.diagnostics: dict[str, dict] = {}
         self.history = {}
@@ -57,7 +62,7 @@ class PluginHost:
 
     def refresh_routes(self):
         self.engine.providers.sync()
-        active = {child.key: child.exports for run in self.runs.values() if run.ready for child in run.children}
+        active = {child.key: child.exports for run in self.runs.values() for child in run.children if child.ready}
         self.engine.registry.refresh(active)
         self.engine.routes_changed()
 
@@ -113,6 +118,8 @@ class PluginHost:
             run = self.runs.get(uid)
             error = self.errors.get(uid)
             state = "error" if error else ("running" if run.ready else "starting") if run else "stopped"
+            if state == "stopped" and uid in self.service_keys:
+                state = "idle"
             result = {"state": state, "authorized": uid in self.grants, "error": error,
                       "enabled": bool(self.grants.get(uid, {}).get("enabled"))}
             if uid in self.diagnostics:
@@ -137,6 +144,10 @@ class PluginHost:
                     host.update(state="error", error=error)
                 installed.append({**pkg, "host": host, "dependencies": needs.get(uid, []),
                                   "consumers": sorted(consumers.get(uid, ()))})
+            for contract in contracts:
+                for source in contract["providers"]:
+                    if source["id"] != "builtin":
+                        source["enabled"] = source["plugin"] in self.service_keys
             from .automation import INPUTS
             return {"plugins": installed, "contracts": contracts, "inputs": INPUTS}
 
@@ -158,6 +169,7 @@ class PluginHost:
                 return self.status(uid)
             if action in ("stop", "revoke"):
                 self._record(uid, action)
+                self.service_keys.pop(uid, None)
                 self._stop(uid)
                 if uid in self.grants:
                     self._save(uid, None if action == "revoke" else {**self.grants[uid], "enabled": False})
@@ -185,33 +197,47 @@ class PluginHost:
                 return self.status(uid)
             self._save(uid, {"digest": spec["digest"], "enabled": True})
             self._stop(uid)
+            installed = Path(spec["folder"])
+            self.service_keys[uid] = {feeds.service_id(installed, s["id"]) for s in services}
             self.errors.pop(uid, None)
             self.diagnostics.pop(uid, None)
             try:
                 self._record(uid, action)
-                self._launch(uid, services, data, Path(spec["folder"]))
+                self._launch(uid, services, data, installed)
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 self._fail(uid, str(exc) if isinstance(exc, ValueError) else "启动失败，请检查运行环境")
             self.refresh_routes()
             return self.status(uid)
 
     def _launch(self, uid, services, data, installed):
-        run = self.runs[uid] = Run(tempfile.TemporaryDirectory(prefix="neos75-plugin-"))
-        folder = Path(run.files.name)
-        # The installed directory may have been edited since approval. Execute only the
-        # verified bytes, without undeclared modules, Python path or desktop credentials.
-        for name, content in data.items():
-            (folder / name).write_bytes(content)
+        run = self.runs.get(uid)
+        wanted = self.links.demand() & self.service_keys[uid]
+        if run:
+            wanted.difference_update(child.key for child in run.children)
+        if not wanted:
+            return
+        if not run:
+            run = self.runs[uid] = Run()
         allowed = {"HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "SYSTEMROOT", "WINDIR",
                    "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL"}
         env = {k: v for k, v in os.environ.items() if k.upper() in allowed}
         for svc in services:
             key = feeds.service_id(installed, svc["id"])
-            proc = subprocess.Popen([sys.executable, "-I", "-B", "-u", str(WORKER)],
-                                    cwd=folder, env=env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL, start_new_session=os.name == "posix",
-                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            child = Child(key, svc["name"], svc["entry"], proc, tuple(svc.get("provides", ())))
+            if key not in wanted:
+                continue
+            # Another service may already be running in a writable directory. Each
+            # new child must start from the freshly verified snapshot.
+            with contextlib.ExitStack() as pending:
+                files = tempfile.TemporaryDirectory(prefix="neos75-plugin-")
+                pending.callback(files.cleanup)
+                for name, content in data.items():
+                    (Path(files.name) / name).write_bytes(content)
+                proc = subprocess.Popen([sys.executable, "-I", "-B", "-u", str(WORKER)],
+                                        cwd=files.name, env=env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL, start_new_session=os.name == "posix",
+                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                pending.pop_all()
+            child = Child(key, svc["name"], svc["entry"], proc, files, tuple(svc.get("provides", ())))
             run.children.append(child)
             child.job = end_with_parent(proc)
             if os.name == "nt" and not child.job:
@@ -221,16 +247,18 @@ class PluginHost:
             proc.stdin.write(json.dumps(config).encode() + b"\n")
             proc.stdin.flush()
 
-    def _stop(self, uid, deadline=None):
-        run = self.runs.pop(uid, None)
+    def _stop(self, uid, deadline=None, *, keep=()):
+        run = self.runs.get(uid)
         if not run:
             return
-        for child in run.children:
+        retiring = [child for child in run.children if child.key not in keep]
+        for child in retiring:
             with contextlib.suppress(OSError):
                 child.proc.stdin.close()
+            self.links.detach(child.key)
         if deadline is None:
             deadline = time.monotonic() + .7
-        for child in run.children:
+        for child in retiring:
             proc = child.proc
             try:
                 proc.wait(timeout=max(0, deadline - time.monotonic()))
@@ -246,11 +274,15 @@ class PluginHost:
             if proc.poll() is None:
                 proc.kill()
             proc.wait(timeout=2)
-            self.links.detach(child.key)
-        with contextlib.suppress(OSError):
-            run.files.cleanup()
+            run.children.remove(child)
+            with contextlib.suppress(OSError):
+                child.files.cleanup()
+        if run.children:
+            return
+        del self.runs[uid]
 
     def _fail(self, uid, reason):
+        self.service_keys.pop(uid, None)
         self._stop(uid)
         self.errors[uid] = reason
         self._record(uid, "error")
@@ -258,8 +290,8 @@ class PluginHost:
             self._save(uid, {**self.grants[uid], "enabled": False})
         self.refresh_routes()
 
-    def _diagnose(self, uid, run, child):
-        path = Path(run.files.name) / (".error-" + child.entry)
+    def _diagnose(self, uid, child):
+        path = Path(child.files.name) / (".error-" + child.entry)
         try:
             if path.is_symlink() or not path.is_file() or path.stat().st_size > 1024:
                 return
@@ -274,23 +306,53 @@ class PluginHost:
         except (OSError, RecursionError):
             pass
 
+    def _reconcile(self):
+        """Stop unused children first. A change in demand never grants permission to run new code."""
+        demand, keep = self.links.worker_changes()
+        changed = False
+        for uid, run in list(self.runs.items()):
+            if any(child.key not in keep for child in run.children):
+                self._stop(uid, keep=keep)
+                self._record(uid, "idle" if uid not in self.runs else "release")
+                changed = True
+        for uid, keys in list(self.service_keys.items()):
+            run = self.runs.get(uid)
+            active = {child.key for child in run.children} if run else set()
+            if not (keys & demand) - active:
+                continue
+            try:
+                spec, data = plugins.review(uid)
+                if self.grants[uid]["digest"] != spec["digest"]:
+                    raise ValueError("插件内容已变更，请重新授权")
+                self._launch(uid, spec["services"], data, Path(spec["folder"]))
+                changed = True
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                self._fail(uid, str(exc) if isinstance(exc, ValueError) else "启动失败，请检查运行环境")
+        if changed:
+            self.refresh_routes()
+
     def _check(self):
         with plugins.LOCK:
+            if self.closed.is_set():
+                return
+            if self.links.demand_changed.is_set():
+                self._reconcile()
             for uid, run in list(self.runs.items()):
+                was_ready = run.ready
                 for child in run.children:
                     code = child.proc.poll()
                     if code is not None:
                         if code in STAGES:
-                            self._diagnose(uid, run, child)
+                            self._diagnose(uid, child)
                         self._fail(uid, child.name + " · " + STAGES.get(code, f"进程退出 ({code})"))
                         break
                     if not self.links.online(child.key):
-                        if run.ready or time.monotonic() - run.started > TIMEOUT:
+                        if child.ready or time.monotonic() - child.started > TIMEOUT:
                             self._fail(uid, child.name + " · 服务未响应")
                         break
+                    child.ready = True
                 else:
-                    if not run.ready:
-                        run.ready = True
+                    if not was_ready:
                         self._record(uid, "running")
                         self.refresh_routes()
 
@@ -303,14 +365,18 @@ class PluginHost:
                     except (ValueError, OSError):
                         self.errors[uid] = "插件文件已改变，请检查并重新授权"
                         self.refresh_routes()
-        while not self.closed.wait(.5):
+        while not self.closed.is_set():
+            self.links.demand_changed.wait(.5)
             try:
                 self._check()
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 self.engine.log(f"插件回收失败：{exc}")
+                self.closed.wait(.5)
+                self.links.demand_changed.set()
 
     def close(self):
         self.closed.set()
+        self.links.demand_changed.set()
         with plugins.LOCK:
             deadline = time.monotonic() + 1
             for run in self.runs.values():

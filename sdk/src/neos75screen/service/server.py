@@ -372,9 +372,9 @@ class Service:
         if path.startswith("/api/companions/") and method == "DELETE":
             return e.companions.revoke(path.removeprefix("/api/companions/"))
         if path == "/api/radio" or path.startswith("/api/radio/"):
-            return self._radio(method, path[len("/api/radio"):], body, query)
+            return _call_cap(lambda: self._radio(method, path[len("/api/radio"):], body, query))
         if path == "/api/pip" or path.startswith("/api/pip/"):
-            return self._pip(method, path[len("/api/pip"):], body, query)
+            return _call_cap(lambda: self._pip(method, path[len("/api/pip"):], body, query))
         if path.startswith("/api/keyboard/via"):
             return self._keyboard(method, path[len("/api/keyboard/via"):], body, query)
         if (method, path) == ("GET", "/api/knobs"):
@@ -840,7 +840,11 @@ def _handler(service: Service) -> type[BaseHTTPRequestHandler]:
                         name = event.get("type")
                         if name not in ("pip", "radio"):
                             continue
-                        state = service.engine.capabilities.get(name).snapshot()
+                        provider = service.engine.capabilities.get(name)
+                        if provider is None:
+                            # Unloading a provider also terminates its desktop session.
+                            return
+                        state = provider.snapshot()
                         state.pop("stations_full", None)
                         event = {"type": name, **state}
                     self._event(event)

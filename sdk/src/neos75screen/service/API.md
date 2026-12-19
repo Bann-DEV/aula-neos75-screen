@@ -130,7 +130,7 @@ Labels: index 0 is "Page 7" (the stock pages are 1-6).
 - 桌面端实时预览下方会自动渲染对应的紧凑动作按钮，点击调用 `POST /api/screen/action`。
 - 8 个预留的「屏幕控制」动作槽位（`screen:primary` / `secondary` / `prev` / `next` / `up` / `down` / `left` / `right`，对应 VIA 键码 `F16`–`F23` / `0x6B`–`0x72` 与电脑端旋钮动作 `screen_primary`–`screen_right`）由用户在「按键映射」或「旋钮」中自由绑定（亦可在「按键映射」一键填充空闲的 `Fn` 层预设组合）；服务仅在当前可见前台页面声明了对应槽位时按设备过滤拦截 `F16`–`F23`，绝不借用或拦截普通打字键与媒体键。
 - 若页面同时声明 `<body data-control="timer">` 或 `<body data-control="state:<ns>">`，匹配到的动作会直接由服务端路由至对应有状态后台能力（`FeedProvider.invoke()`），在旋钮循环内切页或重启不丢状态、后台定时自动唤醒；未声明 `data-control` 时，动作事件以 `[{action, trigger, ...}]` 推入前台页面下一帧的 `DATA.frame.actions`。
-- **旋钮循环作用域与离线隔离**：页面仅在位于当前旋钮循环（`pages.json`，Page 7–14）中时处于在线状态；一旦从旋钮循环移出，服务会立即销毁其离屏渲染标签页并终止所有关联的后台能力与定时任务（包括终止 `timer` 计时会话并释放联动状态灯牌、取消 `state:<ns>` 的 `countdown` 后台规则与定时唤醒、停止 `media_history` 录歌与 `weather`/`calendar`/`audio`/`lyrics`/`typing` 后台采集并清理隐私缓存），离线能力调用控制动作返回 409；待页面再次加入旋钮循环时才重新启用。
+- **旋钮循环作用域与离线隔离**。服务以旋钮循环和实际显示的临时页为准，移除页面后关闭对应的离屏标签页。共享数据源在最后一个页面或独立指令不再使用时停采。仅监听状态不能维持电台播放、投屏或专注计时。离线后终止 `timer` 会话、释放联动灯牌、取消对应 `state:<ns>` 的倒计时和定时唤醒，停止播放历史记录和后台采集。离线控制动作返回 409。
 
 页面可通过 `<body data-feeds="...">` 按需订阅系统、内置能力与外部推送主题：支持 `traffic`、`keymap`、`audio`、`lyrics`、`media_history`、`typing`、`calendar`、`weather` / `weather:{city}`、`timer`、`state:<名称>` / `state:{channel}`、`status` / `status:{channel}`、`agent` / `agent:{channel}`、`custom:<名称>` / `custom:{channel}`（`state:foo` / `custom:foo` 分别对应别名 `DATA.feeds["state:foo"]` / `DATA.feeds["custom:foo"]`，带选项占位符的主题映射到前缀别名）。
 每个主题在 `DATA.feeds[alias]` 中以 `{v, rev, state, value, updated_at?, expires_at?}` 下发（`state` 可为 `ready` / `stale` / `empty` / `disabled` / `permission_required` / `error` / `unauthorized`，`widgetFeed(alias)` 读取 `ready` 值；其中 `media_history` 的 `value` 为 `{items: [{key, title, artist, album, app, cover_id, source_artwork_id, artwork_id, artwork, artwork_color, played_at}, ...]}`，按最近播放倒序排列。`cover_id` 供封面流在当前历史内识别同图的不同分辨率，`source_artwork_id` 表示播放器传入的图片，`artwork_id` 对应历史选用的清晰版本。同一张封面的不同歌曲分条保留；`timer` 的 `value` 为 `{state, stage_index, phase, phase_label, round, rounds, total_ms, remaining_ms, end_at_ms, work, break, long, auto_advance, completed_rounds}`；`state:<ns>` 的 `value` 为 `{data, rules}`）。
@@ -289,9 +289,13 @@ A `: ping` comment every 15 s keeps idle connections open.
 | `POST /api/companions/pair` | 发送 `{"page":"页面名"}`，返回 `id, code, expires_in` |
 | `DELETE /api/companions/<id>` | 撤销授权及待用配对码，清除关联数据和操作 |
 
+托管 Python 服务按旋钮循环、正在显示的临时页和生效的快捷指令分别计算需求。最后一个使用者退出后回收对应进程。已授权启用但没有运行需求时，`host.enabled=true`、`host.state=idle`。此时调用 `start` 或 `restart` 仍然待机。
+
 配套程序使用 `X-Neos75-Companion` 请求头。`POST /api/companion/v1/connect` 用一次性密钥换取令牌，`POST /api/companion/v1/sync` 用专用令牌同步状态与操作。配套程序无需读取 `service.json`。
 
 ## 网络收音机
+
+`keep_playing` 仅控制切页时是否继续收听。最后一个收音机页面移出循环且不再临时显示时，播放立即结束，旧播放地址失效，电台收藏和音量保留。只读订阅和快捷指令监听不能延长播放。此时 `in_cycle=false`，播放控制返回 409。
 
 - `GET /api/radio` 返回播放状态、音量和电台摘要。`POST /api/radio/action` 接收 `{"action":"select","params":{"id":"cnr1","play":true}}`。另支持 `toggle`、`play`、`pause`、`next`、`prev`、`next_group`、`set_volume`、`toggle_mute` 和宿主的 `report_player`。
 - `GET/PUT/POST /api/radio/stations` 读取、替换、添加电台。`DELETE /api/radio/stations/<id>` 删除电台，`POST /api/radio/stations/reset` 重置列表。完整电台地址可能包含私人参数。
@@ -301,6 +305,8 @@ A `: ping` comment every 15 s keeps idle connections open.
 - 开发环境下可用 SDK 虚拟环境运行 `python tools/smoke_radio.py`，通过 Electron 静音实播每条内置音源。可附加电台 ID 仅测指定电台，例如 `python tools/smoke_radio.py cnr1 jazz24`。测试需要联网，不使用当前服务或键盘。
 
 ## 画中画投屏
+
+切页暂停采集。最后一个投屏页面移出循环且不再临时显示时，清空采集授权、窗口信息和缓存帧，重新加入后需手动开始投屏。离线时更新投屏设置返回 409。
 
 - `GET /api/pip` 读取状态。`PUT /api/pip` 更新 `armed`、`mode`（`auto_pip`、`window`、`screen`）、`source_id`、`source_name`、`fit` 和 `fps`。来源列表由桌面端枚举。
 - `POST /api/pip/action` 支持 `toggle_fit` 和 `stop`。`POST /api/pip/status` 按 `capture_id` 报告来源失效或错误。

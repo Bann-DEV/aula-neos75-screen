@@ -5016,16 +5016,18 @@ function showView(name) {
   if (navFoot) navFoot.classList.toggle("hidden", name === "screen" || name === "keys");
   $("#views").scrollTop = 0;
   if (name !== "screen") { $("#screen-add-menu").hidePopover(); closeDrawer(); standbyPanel.close(); }
-  if (KB_VIEWS[name]) showKbView(name);
+  let pending;
+  if (KB_VIEWS[name]) pending = showKbView(name);
   else stopRecording();
   if (name === "screen") { ensureScreenBindingData(); renderScreenActions(); renderScreenBrightness(); syncScreenDiagPolling(); }
   else { syncScreenDiagPolling(); }
   if (typeof pageServices !== "undefined") pageServices.pluginsView(name === "plugins");
-  if (name === "firmware") refreshFirmwareStatus().catch(e => toast(e.message, true));
-  if (name === "settings") openSettings().catch(e => toast(e.message, true));
+  if (name === "firmware") pending = refreshFirmwareStatus().catch(e => toast(e.message, true));
+  if (name === "settings") pending = openSettings().catch(e => toast(e.message, true));
   if (name === "faq") renderFaqView();
   if (name === "log") api("GET", "/api/log").then(l => { S.logs = l; renderLog(); }).catch(() => renderLog());
   renderFirmwareUpgradeChrome();
+  return pending;
 }
 
 // --- events ----------------------------------------------------------------------------------------------
@@ -5537,35 +5539,51 @@ function wire() {
 }
 
 // --- screenshot hooks (app started with --shots) ---------------------------------------------------------
+async function waitForShot(label, check, timeout) {
+  const end = performance.now() + timeout;
+  while (!check()) {
+    if (performance.now() >= end) throw Error("截图等待超时 · " + label);
+    await new Promise(resolve => setTimeout(resolve, 30));
+  }
+}
+
 window.__shots = {
-  ready: async (timeout = 60000) => {
-    const end = Date.now() + timeout;
-    while (Date.now() < end) {
-      const imgs = $$("img[data-preview], #d-preview").filter(i => i.offsetParent !== null && i.getAttribute("src"));
-      if (S.status && imgs.every(i => i.classList.contains("ready"))) return true;
-      await new Promise(r => setTimeout(r, 250));
-    }
-    return false;
+  ready: async name => {
+    await waitForShot(name, () => {
+      if (S.view === "plugins" && !$("#plugin-list [data-entry]")) return false;
+      if ((S.view === "plugins" || S.drawer) && pageServices.pending()) return false;
+      if (KB_VIEWS[S.view] && !KB.state) throw Error(KB.error || "键盘未就绪");
+      // A drawer reuses one image. Its previous load can still be marked ready.
+      if (S.drawer && $("#d-crop-stage").classList.contains("hidden") &&
+          $("#d-preview").src !== previewUrl(currentEntry(), S.drawer.label)) return false;
+      for (const img of $$("img[data-preview], #d-preview, img.crop-media")) {
+        if (!img.offsetParent || !img.getAttribute("src")) continue;
+        const rect = img.getBoundingClientRect();
+        if (rect.bottom <= 0 || rect.top >= innerHeight || rect.right <= 0 || rect.left >= innerWidth) continue;
+        if (!img.complete || (!img.matches(".crop-media") && !img.classList.contains("ready"))) return false;
+        if (!img.naturalWidth) throw Error(name + " 预览失败 · " + (img.alt || img.id));
+      }
+      return true;
+    }, 60000);
+    await document.fonts.ready;
+    // Hidden windows can throttle animation frames. The capture itself forces a repaint.
+    await new Promise(resolve => {
+      const timer = setTimeout(resolve, 80);
+      requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(timer); resolve(undefined); }));
+    });
   },
-  mirror: async (timeout = 60000) => {
-    const end = Date.now() + timeout;
-    while (Date.now() < end) {
-      if (S.status && S.status.runner.frames > 0 && $("#mirror-img").getAttribute("src")) return true;
-      await new Promise(r => setTimeout(r, 250));
-    }
-    return false;
+  knob: async direction => {
+    await waitForShot("模拟屏幕", () => S.widgets.length && S.status?.runner.frames && S.mirrorSrc, 120000);
+    const before = S.mirrorSrc, index = S.status.runner.page_index;
+    await api("POST", "/api/knob", { direction });
+    if (S.pages.length === 1) return;
+    await waitForShot("旋钮切页", () => S.status.runner.page_index !== index
+      && S.mirrorSrc && S.mirrorSrc !== before, 60000);
   },
-  knob: direction => api("POST", "/api/knob", { direction }),
   openOptions: () => { showView("screen"); const i = S.pages.findIndex(p => p.name === "neos_photo"); openDrawer({ mode: "edit", index: i < 0 ? 0 : i }); },
   openLibraryItem: name => { showView("screen"); openDrawer({ mode: "add", name }); },
   openPage5: preset => { showView("screen"); openPage5Dialog(preset || {}); },
   view: name => showView(name),
-  keyboardReady: async (timeout = 30000) => {
-    const end = Date.now() + timeout;
-    while (Date.now() < end && !KB.state && !KB.error) await new Promise(r => setTimeout(r, 200));
-    await new Promise(r => setTimeout(r, 300));
-    return !!KB.state;
-  },
   selectKey: (row, col) => { KB.target = { kind: "key", row, col, code: KB.state.keymap[KB.layer][row][col] }; renderKb(); },
   bindingSearch: query => {
     const input = $(".key-find");
