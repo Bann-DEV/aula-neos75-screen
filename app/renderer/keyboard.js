@@ -441,7 +441,6 @@ function board(opts) {
   const s = KB.state, keymap = s.keymap[opts.layer];
   const stage = el("div", "kb-stage");
   const chassis = el("div", "neos-chassis");
-  chassis.append(el("div", "neos-brand", "AULA"));
 
   const body = el("div", "neos-body");
 
@@ -785,6 +784,7 @@ function renderKnobs() {
   for (const knob of catalog.knobs) {
     const enc = KNOB_ENCODER[knob.id];
     const card = el("div", "knob-card");
+    card.dataset.knobId = knob.id;
     const heading = el("h3", null, knob.label);
     const dial = el("i", "dial");
     dial.setAttribute("aria-hidden", "true");
@@ -976,10 +976,20 @@ async function saveKnobConfig(change, announce = true) {
   renderKb();
 }
 
+// Visual feedback only. These encoders have no absolute position or end stop.
+function showKnobStep(dial, direction) {
+  if (!dial || !direction || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const angle = parseFloat(dial.style.getPropertyValue("--turn")) || 0;
+  dial.style.setProperty("--turn", (angle + Math.sign(direction) * 18) + "deg");
+}
+
 function kbFlashGesture(e) {
   if (KB.view !== "knobs") return;
   const row = $(`.gesture-row[data-gesture="${e.knob}.${e.gesture}"]`);
   if (!row) return;
+  if (e.gesture.endsWith("cw")) {
+    showKnobStep(row.closest(".knob-card")?.querySelector(".dial"), e.gesture.endsWith("ccw") ? -1 : 1);
+  }
   row.classList.add("flash");
   clearTimeout(row.timer);
   row.timer = setTimeout(() => row.classList.remove("flash"), 500);

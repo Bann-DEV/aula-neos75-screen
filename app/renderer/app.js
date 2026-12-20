@@ -129,6 +129,16 @@ function widgetCategory(w) {
 
 // --- colorway themes (Hades / Selene / Venus / Athena / System) ------------------------------------------
 const SYSTEM_LIGHT_MQ = window.matchMedia("(prefers-color-scheme: light)");
+/** @param {UIStyle} style */
+function applyUIStyle(style) {
+  document.documentElement.dataset.uiStyle = style;
+  for (const radio of $$('input[name="ui-style"]')) radio.checked = radio.value === style;
+  // app.json is authoritative. The local copy lets theme-init paint the first frame.
+  if (!S.info?.shots) {
+    try { localStorage.setItem("neos75-ui-style", style); } catch { /* storage unavailable */ }
+  }
+}
+
 function resolveTheme(pref) {
   if (THEMES.some(t => t.id === pref)) return pref;
   return SYSTEM_LIGHT_MQ.matches ? "athena" : "hades";
@@ -4486,7 +4496,7 @@ function renderFirmwareView() {
         } else if (det.source_kind === "official_base_upgrade") {
           body = "已保留原厂备份。将更新官方固件和实时补丁，重启后自动验证，请保持连接。";
         } else if (det.source_kind === "official_cloud_cdn") {
-          body = `已备份原厂固件，将基于狼蛛官方云端基线升级至第 ${det.patch_version || latestPatchVer} 版实时补丁。`;
+          body = `已备份原厂固件，将基于原厂云端固件升级至第 ${det.patch_version || latestPatchVer} 版实时补丁。`;
         }
         children.push(el("h4", null, heading));
         if (det.build_string) {
@@ -5079,6 +5089,7 @@ function connectEvents() {
         if (s) { s.runner.visible = e.visible; renderStatus(); }
         break;
       case "knob": {
+        if (e.knob !== "volume") showKnobStep($("#knob-sim .dial"), e.direction);
         const f = $("#knob-flash");
         f.textContent = { 1: "顺时针 ›", "-1": "‹ 逆时针", 0: "按下" }[e.direction] || "";
         f.style.opacity = 1;
@@ -5211,8 +5222,57 @@ function wireScreenAdd() {
   $("#btn-add-html").onclick = $("#btn-import-html").onclick = () => importHtmlInteractive();
 }
 
+// Move only the selected segment's backing. Measure before the click handler
+// changes selection, then use the committed state (some keyboard views rebuild).
+function wireSegmentMotion() {
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+  const selected = 'button:is(.active, [aria-selected="true"])';
+  document.addEventListener("click", event => {
+    if (S.info?.shots || reduce.matches || document.documentElement.dataset.uiStyle === "renaissance" ||
+        !(event.target instanceof Element)) return;
+    const button = event.target.closest(":is(.screen-tabs, .seg, .filters) > button");
+    if (!button || button.matches(selected)) return;
+    const group = button.parentElement;
+    const current = group.querySelector(selected);
+    if (!current) return;
+    const from = current.getBoundingClientRect();
+    const to = button.getBoundingClientRect();
+    if (!from.width || !to.width) return;
+    // A second click can interrupt the slide. Start at the visible position.
+    const transform = getComputedStyle(current, "::before").transform;
+    const matrix = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
+    const dx = from.x + from.width / 2 + matrix.e - to.x - to.width / 2;
+    const ratio = from.width * matrix.a / to.width;
+    const view = group.closest(".kb-view");
+    const index = view ? [...view.querySelectorAll(".seg")].indexOf(group) : -1;
+    requestAnimationFrame(() => {
+      const next = button.isConnected ? button : view?.querySelectorAll(".seg")[index]?.querySelector(selected);
+      if (!next?.matches(selected) || reduce.matches) return;
+      // Avoid sweeping across unrelated options when the row wraps.
+      const sameRow = Math.abs(from.y - to.y) < 1;
+      next.animate({
+        transform: [sameRow ? `translateX(${dx}px) scaleX(${ratio})` : "scale(.88)", "none"],
+        scale: ["1", "1.08 .94", ".99 1.02", "1"]
+      }, { duration: 310, easing: "cubic-bezier(.25,0,.25,1)", pseudoElement: "::before" });
+    });
+  }, true);
+}
+
 // --- wiring ----------------------------------------------------------------------------------------------
 function wire() {
+  wireSegmentMotion();
+  $(".style-picker").onchange = async e => {
+    const value = e.target.value;
+    if (value !== "glass" && value !== "renaissance") return;
+    applyUIStyle(value);
+    if (S.info?.shots) return;
+    try {
+      S.appSettings = await window.neos.setAppSettings({ uiStyle: value });
+    } catch {
+      if (document.documentElement.dataset.uiStyle === value) applyUIStyle(S.appSettings?.uiStyle || "glass");
+      toast("界面风格保存失败", true);
+    }
+  };
   standbyPanel.wire();
   wireScreenAdd();
   $("#btn-run").onclick = () => {
@@ -5605,6 +5665,7 @@ window.__shots = {
 (async function main() {
   S.info = await window.neos.info();
   const savedApp = await window.neos.appSettings().catch(() => null);
+  applyUIStyle(S.info.shots ? "glass" : savedApp?.uiStyle || document.documentElement.dataset.uiStyle || "glass");
   if (savedApp) {
     S.appSettings = savedApp;
     applyTheme(savedApp.theme || S.themePref, { persist: false });

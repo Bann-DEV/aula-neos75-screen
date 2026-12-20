@@ -70,6 +70,7 @@ function renderGuide(state) {
   currentState = state;
   const theme = state.theme || "hades";
   document.documentElement.dataset.theme = theme;
+  document.documentElement.dataset.uiStyle = state.uiStyle || "glass";
   const scheme = DARK_THEMES.has(theme) ? "dark" : "light";
   const meta = document.querySelector('meta[name="color-scheme"]');
   if (meta) meta.setAttribute("content", scheme);

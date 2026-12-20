@@ -9,6 +9,7 @@
 <script src="theme-init.js"></script>
 <link rel="stylesheet" href="../../design/vendor/misans/Normal/MiSans.min.css">
 <link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="renaissance.css">
 </head>
 <body>
 <header class="titlebar">
@@ -24,7 +25,13 @@
     <span class="tb-update-dot" aria-hidden="true"></span>
     <span class="tb-update-text" id="tb-update-text">发现新版本</span>
   </button>
-  <div class="theme-dots" id="theme-dots" role="group" aria-label="切换键盘配色主题"></div>
+  <div class="appearance">
+    <div class="style-picker" role="radiogroup" aria-label="界面风格">
+      <label><input type="radio" name="ui-style" value="glass" checked>Liquid Glass</label>
+      <label><input type="radio" name="ui-style" value="renaissance">新文艺复兴</label>
+    </div>
+    <div class="theme-dots" id="theme-dots" role="group" aria-label="切换键盘配色主题"></div>
+  </div>
   <button type="button" class="tb-status" id="tb-status" title="查看设备与备份"></button>
 </header>
 
@@ -72,7 +79,7 @@
     <section class="view kb-view" data-view="keys">
       <div class="view-head"><div><h2>按键映射</h2><p class="dim">点按键修改功能，或在下方查找功能并交换键位。</p></div>
         <div class="view-tools">
-          <button class="pill ghost" id="manual-open" title="在浏览器中打开狼蛛官方说明书 PDF"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></svg>说明书 ↗</button>
+          <button class="pill ghost" id="manual-open" title="在浏览器中打开 Neos75 说明书 PDF"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></svg>说明书 ↗</button>
           <div class="view-tools" data-kb-tools></div>
         </div></div>
       <div class="kb-body" data-kb-body></div>
@@ -170,9 +177,11 @@
             <strong id="mirror-title"></strong><span class="dim" id="sb-page"></span>
             <div class="knob-sim hidden" id="knob-sim" role="group" aria-label="控制屏幕旋钮">
               <span class="knob-flash" id="knob-flash"></span>
-              <button type="button" data-knob="-1" title="上一页 · 逆时针转动屏幕旋钮" aria-label="上一页"><svg viewBox="0 0 24 24"><path d="m14 6-6 6 6 6"/></svg></button>
-              <button type="button" data-knob="0" id="knob-press" title="模拟按下屏幕旋钮">按下</button>
-              <button type="button" data-knob="1" title="下一页 · 顺时针转动屏幕旋钮" aria-label="下一页"><svg viewBox="0 0 24 24"><path d="m10 6 6 6-6 6"/></svg></button>
+              <button type="button" data-knob="-1" title="上一页 · 逆时针转动屏幕旋钮" aria-label="逆时针转动屏幕旋钮，上一页"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 6M4 4v6h6"/></svg></button>
+              <span class="dial">
+                <button type="button" data-knob="0" id="knob-press" title="模拟按下屏幕旋钮" aria-label="按下屏幕旋钮"></button>
+              </span>
+              <button type="button" data-knob="1" title="下一页 · 顺时针转动屏幕旋钮" aria-label="顺时针转动屏幕旋钮，下一页"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6"/></svg></button>
             </div>
           </div>
           <div class="screen-brightness hidden" id="screen-brightness" role="group" aria-label="实时屏幕亮度">
@@ -545,8 +554,8 @@
       <div class="settings-stack">
         <section class="panel narrow-panel" id="s-general">
           <div class="setting col">
-            <div><div>外观主题</div><div class="dim">界面和键盘预览会一起更换配色</div></div>
-            <div class="theme-grid" id="s-themes" role="radiogroup" aria-label="外观主题"></div>
+            <div>键盘配色</div>
+            <div class="theme-grid" id="s-themes" role="radiogroup" aria-label="键盘配色"></div>
           </div>
           <div class="setting"><div><label for="s-autostart" class="setting-label">开机时启动</label><div class="dim">登录后在后台自动运行</div></div>
             <label class="switch"><input type="checkbox" id="s-autostart"><i></i></label></div>
@@ -692,7 +701,7 @@
       <search class="faq-toolbar">
         <div class="faq-search-row">
           <label class="visually-hidden" for="faq-search">搜索常见问题或报错关键词</label>
-          <input class="field faq-search-input" id="faq-search" type="search" placeholder="搜索问题，如 ZG06、原厂固件、2.4G、黑屏、Aula Hub…">
+          <input class="field faq-search-input" id="faq-search" type="search" placeholder="搜索问题，如 ZG06、原厂固件、2.4G、黑屏…">
           <button type="button" class="pill ghost hidden" id="faq-search-clear">清空</button>
         </div>
         <div class="faq-cats" id="faq-cats" role="group" aria-label="问题分类"></div>

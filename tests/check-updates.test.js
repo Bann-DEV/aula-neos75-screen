@@ -358,6 +358,24 @@ test("macOS ad-hoc build uses GitHub Releases detection without invoking Squirre
   }
 });
 
+test("interface style is persisted independently of the keyboard finish", () => {
+  const { handlers, tempRoot } = loadMain({ version: "1.6.1", isPackaged: true });
+  try {
+    const get = handlers.get("app-settings");
+    const set = changes => handlers.get("set-app-settings")(null, changes);
+    assert.equal(get().uiStyle, "glass");
+    assert.equal(set({ uiStyle: "renaissance" }).theme, "hades");
+    assert.equal(set({ theme: "venus" }).uiStyle, "renaissance");
+    assert.equal(set({ uiStyle: "unknown" }).uiStyle, "renaissance");
+    const saved = JSON.parse(fs.readFileSync(path.join(tempRoot, "home", "app.json"), "utf8"));
+    assert.equal(saved.uiStyle, "renaissance");
+    assert.equal(set({ uiStyle: "glass" }).theme, "venus");
+    assert.equal(get().uiStyle, "glass");
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
 test("autoCheckUpdates defaults to true and persists manual toggle in app.json", () => {
   const { handlers, tempRoot } = loadMain({ version: "1.6.1", isPackaged: true });
   try {

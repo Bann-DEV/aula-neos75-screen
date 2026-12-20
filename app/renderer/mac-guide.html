@@ -22,7 +22,8 @@ html, body {
   display: flex;
   flex-direction: column;
   border: 1px solid var(--hair);
-  border-radius: 12px;
+  border-radius: var(--radius-panel);
+  corner-shape: var(--corner-curve);
   background: var(--panel);
   box-sizing: border-box;
   overflow: hidden;
@@ -96,7 +97,8 @@ html, body {
 /* Mini macOS System Settings toggle illustration */
 .mock-pane {
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius-card);
+  corner-shape: var(--corner-curve);
   background: var(--card);
   padding: 10px 12px;
   display: flex;
@@ -116,7 +118,8 @@ html, body {
   justify-content: space-between;
   gap: 10px;
   padding: 7px 10px;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
+  corner-shape: var(--corner-curve);
   background: var(--inset);
   border: 1px solid var(--line);
 }
@@ -137,7 +140,8 @@ html, body {
 .mock-toggle {
   width: 34px;
   height: 20px;
-  border-radius: 10px;
+  border-radius: var(--radius-capsule);
+  corner-shape: var(--capsule-curve);
   background: var(--accent);
   position: relative;
   flex: none;
@@ -169,7 +173,8 @@ html, body {
   gap: 10px;
   padding: 10px 11px;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius-card);
+  corner-shape: var(--corner-curve);
   background: var(--card);
 }
 .alt-copy {
@@ -224,7 +229,8 @@ html, body {
   align-items: center;
   gap: 11px;
   padding: 10px 12px;
-  border-radius: 10px;
+  border-radius: var(--radius-card);
+  corner-shape: var(--corner-curve);
   border: 1px dashed var(--accent-border);
   background: var(--accent-soft);
   cursor: grab;
@@ -282,7 +288,8 @@ html, body {
   align-items: center;
   gap: 9px;
   padding: 9px 11px;
-  border-radius: 9px;
+  border-radius: var(--radius-card);
+  corner-shape: var(--corner-curve);
   border: 1px solid var(--line);
   background: var(--card);
   font-size: 12px;
@@ -345,6 +352,7 @@ html, body {
 }
 .hidden { display: none !important; }
 </style>
+<link rel="stylesheet" href="renaissance.css">
 </head>
 <body>
 <div class="guide-shell">

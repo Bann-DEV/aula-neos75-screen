@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+  <filter id="grain" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+    <feTurbulence type="fractalNoise" baseFrequency="1.27" numOctaves="2" stitchTiles="stitch"/>
+    <!-- Barely perceptible luminance variation on smooth anodized faces. -->
+    <feColorMatrix values="0 0 0 1.6 -.3
+                           0 0 0 1.6 -.3
+                           0 0 0 1.6 -.3
+                           0 0 0 0    .03"/>
+  </filter>
+  <rect width="128" height="128" filter="url(#grain)"/>
+</svg>

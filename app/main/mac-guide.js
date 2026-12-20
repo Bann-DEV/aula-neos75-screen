@@ -46,7 +46,7 @@ function isPaneGranted(pane, probe) {
  *   appDir: string,
  *   execPath: string,
  *   getPaths: () => { repo: string, resourcesPath: string, packaged: boolean },
- *   getTheme: () => { id: ThemeId, bg: string },
+ *   getTheme: () => { id: ThemeId, uiStyle: UIStyle, bg: string },
  *   onPermissionsUpdated?: (probe: PlatformCapabilities) => void,
  *   onGranted?: (pane: PrivacyPane) => void,
  *   systemMediaStatus?: () => Promise<SystemMediaStatus | null>,
@@ -105,6 +105,7 @@ function createMacGuideController(deps) {
     return {
       pane: activePane,
       theme: theme.id,
+      uiStyle: theme.uiStyle,
       appName: "Neos75 屏幕",
       bundlePath,
       canDrag: Boolean(bundlePath && dragIcon && !dragIcon.isEmpty()),
