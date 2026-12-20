@@ -1,5 +1,186 @@
 [
   {
+    "tag_name": "v1.14.0",
+    "draft": false,
+    "prerelease": false,
+    "published_at": "2026-12-20T11:07:22Z",
+    "body": "### 两种界面风格，四种键盘配色\r\n\r\n- 在窗口右上角切换 Liquid Glass 和「新文艺复兴」，旁边就能选键盘配色。风格和配色分别保存，重启后沿用上次选择。\r\n- Liquid Glass 使用连续圆角，按下按钮时玻璃会轻微收缩，下沿泛起高光。「新文艺复兴」的按钮沿用键盘功能键的阳极氧化铝质感，按下时键面下沉，松手后回弹，选中的按键保持压低。\r\n- 两种风格共用同一把拟物键盘。功能键保留平整键面，字母键带有浅凹弧面，旋钮和圆形媒体键也更容易区分。开启系统的「减少动态效果」后，界面会减少位移和动画。\r\n\r\n本次只需更新桌面应用，无需重刷屏幕固件。\r\n",
+    "assets": [
+      {
+        "name": "Neos75Screen-1.14.0-arm64.dmg",
+        "size": 173773402
+      },
+      {
+        "name": "Neos75Screen-1.14.0-arm64.zip",
+        "size": 169681805
+      },
+      {
+        "name": "Neos75Screen-1.14.0-darwin-arm64-art.n75",
+        "size": 13658238
+      },
+      {
+        "name": "Neos75Screen-1.14.0-darwin-arm64-desktop.n75",
+        "size": 9229941
+      },
+      {
+        "name": "Neos75Screen-1.14.0-darwin-arm64-files.n75",
+        "size": 9603768
+      },
+      {
+        "name": "Neos75Screen-1.14.0-darwin-arm64-firmware.n75",
+        "size": 224611
+      },
+      {
+        "name": "Neos75Screen-1.14.0-darwin-arm64-modules.txt",
+        "size": 2689
+      },
+      {
+        "name": "Neos75Screen-1.14.0-darwin-arm64-native.n75",
+        "size": 224971
+      },
+      {
+        "name": "Neos75Screen-1.14.0-darwin-arm64-pages.n75",
+        "size": 798039
+      },
+      {
+        "name": "Neos75Screen-1.14.0-darwin-arm64-runtime.n75",
+        "size": 32091653
+      },
+      {
+        "name": "Neos75Screen-1.14.0-darwin-arm64-service.n75",
+        "size": 476240
+      },
+      {
+        "name": "Neos75Screen-1.14.0-darwin-x64-art.n75",
+        "size": 13658238
+      },
+      {
+        "name": "Neos75Screen-1.14.0-darwin-x64-desktop.n75",
+        "size": 9229940
+      },
+      {
+        "name": "Neos75Screen-1.14.0-darwin-x64-files.n75",
+        "size": 9602412
+      },
+      {
+        "name": "Neos75Screen-1.14.0-darwin-x64-firmware.n75",
+        "size": 224611
+      },
+      {
+        "name": "Neos75Screen-1.14.0-darwin-x64-modules.txt",
+        "size": 2687
+      },
+      {
+        "name": "Neos75Screen-1.14.0-darwin-x64-native.n75",
+        "size": 235839
+      },
+      {
+        "name": "Neos75Screen-1.14.0-darwin-x64-pages.n75",
+        "size": 798039
+      },
+      {
+        "name": "Neos75Screen-1.14.0-darwin-x64-runtime.n75",
+        "size": 33037030
+      },
+      {
+        "name": "Neos75Screen-1.14.0-darwin-x64-service.n75",
+        "size": 476241
+      },
+      {
+        "name": "Neos75Screen-1.14.0-win32-arm64-art.n75",
+        "size": 13658238
+      },
+      {
+        "name": "Neos75Screen-1.14.0-win32-arm64-desktop.n75",
+        "size": 9229932
+      },
+      {
+        "name": "Neos75Screen-1.14.0-win32-arm64-files.n75",
+        "size": 9520145
+      },
+      {
+        "name": "Neos75Screen-1.14.0-win32-arm64-firmware.n75",
+        "size": 298139
+      },
+      {
+        "name": "Neos75Screen-1.14.0-win32-arm64-modules.txt",
+        "size": 2361
+      },
+      {
+        "name": "Neos75Screen-1.14.0-win32-arm64-pages.n75",
+        "size": 798039
+      },
+      {
+        "name": "Neos75Screen-1.14.0-win32-arm64-runtime.n75",
+        "size": 15529418
+      },
+      {
+        "name": "Neos75Screen-1.14.0-win32-arm64-service.n75",
+        "size": 474893
+      },
+      {
+        "name": "Neos75Screen-1.14.0-win32-x64-art.n75",
+        "size": 13658238
+      },
+      {
+        "name": "Neos75Screen-1.14.0-win32-x64-desktop.n75",
+        "size": 9229931
+      },
+      {
+        "name": "Neos75Screen-1.14.0-win32-x64-files.n75",
+        "size": 9520808
+      },
+      {
+        "name": "Neos75Screen-1.14.0-win32-x64-firmware.n75",
+        "size": 224706
+      },
+      {
+        "name": "Neos75Screen-1.14.0-win32-x64-modules.txt",
+        "size": 2359
+      },
+      {
+        "name": "Neos75Screen-1.14.0-win32-x64-pages.n75",
+        "size": 798039
+      },
+      {
+        "name": "Neos75Screen-1.14.0-win32-x64-runtime.n75",
+        "size": 20961352
+      },
+      {
+        "name": "Neos75Screen-1.14.0-win32-x64-service.n75",
+        "size": 474893
+      },
+      {
+        "name": "Neos75Screen-1.14.0-x64.dmg",
+        "size": 181730803
+      },
+      {
+        "name": "Neos75Screen-1.14.0-x64.zip",
+        "size": 177591454
+      },
+      {
+        "name": "Neos75Screen-Setup-1.14.0-arm64.exe",
+        "size": 141836934
+      },
+      {
+        "name": "Neos75Screen-Setup-1.14.0-arm64.exe.blockmap",
+        "size": 148514
+      },
+      {
+        "name": "Neos75Screen-Setup-1.14.0-x64.exe",
+        "size": 150481229
+      },
+      {
+        "name": "Neos75Screen-Setup-1.14.0-x64.exe.blockmap",
+        "size": 157606
+      },
+      {
+        "name": "latest.yml",
+        "size": 541
+      }
+    ]
+  },
+  {
     "tag_name": "v1.13.0",
     "draft": false,
     "prerelease": false,
