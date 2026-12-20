@@ -182,30 +182,15 @@ def windows_dfu_problem() -> int | None:
     """
     import ctypes
     from ctypes import wintypes as w
+    from neos75screen._windows_usb import present_usb_nodes
 
-    cm = ctypes.WinDLL('cfgmgr32')
-    cm.CM_Get_Device_ID_List_SizeW.argtypes = [w.PULONG, w.LPCWSTR, w.ULONG]
-    cm.CM_Get_Device_ID_ListW.argtypes = [w.LPCWSTR, w.LPWSTR, w.ULONG, w.ULONG]
-    cm.CM_Locate_DevNodeW.argtypes = [w.PULONG, w.LPCWSTR, w.ULONG]
-    cm.CM_Get_DevNode_Status.argtypes = [w.PULONG, w.PULONG, w.ULONG, w.ULONG]
-    device_id = r'USB\VID_5542&PID_1000'
-    flags = 0x0001 | 0x0100  # CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT
-    size = w.ULONG()
-    for _ in range(3):
-        rc = cm.CM_Get_Device_ID_List_SizeW(ctypes.byref(size), device_id, flags)
-        if rc:
-            raise OSError(f'CM_Get_Device_ID_List_SizeW: CONFIGRET {rc:#x}')
-        buf = ctypes.create_unicode_buffer(size.value)
-        rc = cm.CM_Get_Device_ID_ListW(device_id, buf, size.value, flags)
-        if rc != 0x1A:  # CR_BUFFER_SMALL: PnP changed between size and list
-            break
-    if rc:
-        raise OSError(f'CM_Get_Device_ID_ListW: CONFIGRET {rc:#x}')
-    ids = [s for s in buf[:].split('\0') if s.upper().startswith(device_id + '\\')]
+    cm, ids = present_usb_nodes(r'USB\VID_5542&PID_1000')
     if not ids:
         return None
     if len(ids) != 1:
         raise ValueError(f'检测到 {len(ids)} 个 DFU 屏幕设备，请只连接一把 Neos75 键盘')
+    cm.CM_Locate_DevNodeW.argtypes = [w.PULONG, w.LPCWSTR, w.ULONG]
+    cm.CM_Get_DevNode_Status.argtypes = [w.PULONG, w.PULONG, w.ULONG, w.ULONG]
     node, status, problem = w.ULONG(), w.ULONG(), w.ULONG()
     rc = cm.CM_Locate_DevNodeW(ctypes.byref(node), ids[0], 0)
     if not rc:
@@ -229,7 +214,7 @@ def classify_dfu_open_error(exc, platform=sys.platform):
         return 'disconnected', '设备已断开，请等待 USB 重新枚举。'
     if platform == 'win32' and (isinstance(exc, NotImplementedError) or code == getattr(errno, 'ENOTSUP', -1)
                                 or native == -12 or 'winusb driver missing' in msg or 'not supported' in msg):
-        return 'driver_missing', '请使用 Zadig 为 DFU 接口绑定 WinUSB。'
+        return 'driver_missing', '请检查升级接口 5542:1000 的驱动状态，切勿替换现有驱动。'
     return 'other', '请检查 DFU 设备连接及错误信息。'
 
 

@@ -167,7 +167,7 @@ interface FlasherPromptDetails {
 interface FlasherPrompt {
   type?: "prompt";
   id: string;
-  kind: "zadig" | "aula_hub" | "confirm_write" | string;
+  kind: "aula_hub" | "confirm_write" | string;
   title: string;
   message: string;
   details?: FlasherPromptDetails;
@@ -179,6 +179,7 @@ interface FlasherEvent {
   code?: string | null;
   mode?: "patch" | "restore" | "verify" | "already_latest" | "already_stock" | "cancelled" | string;
   targetVersion?: number;
+  rescue?: boolean;
   restoreSource?: FirmwareRestoreSource;
   restore_source?: string;
   baseline_verified?: boolean;
@@ -214,6 +215,7 @@ interface FlasherState {
   writing: boolean;
   mode: "patch" | "restore" | "verify" | null;
   targetVersion?: number;
+  rescue?: boolean;
   restoreSource?: FirmwareRestoreSource;
   force?: boolean;
   step: number;
@@ -277,8 +279,6 @@ interface FirmwareProbe {
   prebuilt_ready?: boolean;
   patch_engine?: "prebuilt" | "toolchain" | string;
   driver_mode?: "winusb" | "native";
-  zadig_needed?: boolean;
-  zadig_bundled?: boolean;
   toolchain_dir?: string;
   toolchain_ready?: boolean;
   default_backup_dir?: string;
@@ -286,6 +286,7 @@ interface FirmwareProbe {
   dfu_present?: boolean;
   /** Windows PnP problem code when the DFU device is visible only to Windows. */
   dfu_problem?: number | null;
+  screen_driver_mismatch?: string | null;
   dfu_error?: string | null;
   aula_hub_running?: boolean;
   supported_targets?: FirmwareTargetInfo[];
@@ -298,15 +299,9 @@ interface FirmwareStartOptions {
   targetVersion?: 3 | 4 | 5 | 6;
   force?: boolean;
   expectDfu?: boolean;
+  rescue?: boolean;
   restoreSource?: FirmwareRestoreSource;
   backupDir?: string;
-}
-
-interface OpenZadigResult extends ActionResult {
-  bundled?: boolean;
-  exited?: boolean;
-  canceled?: boolean;
-  busy?: boolean;
 }
 
 interface ImportHtmlResult extends ActionResult {
@@ -392,7 +387,6 @@ interface NeosBridge {
   firmwareReply: (id: string, action: string) => Promise<ActionResult>;
   firmwareCancel: () => Promise<ActionResult>;
   onFirmwareEvent: (cb: (evt: FlasherEvent) => void) => void;
-  openZadig: () => Promise<OpenZadigResult>;
   restartService: () => Promise<ServiceInfo>;
   onServiceExit: (cb: (code: number | null) => void) => void;
   onServiceRestarted: (cb: (info: { service: ServiceInfo; code: number | null }) => void) => void;

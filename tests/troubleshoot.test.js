@@ -149,6 +149,15 @@ test("diagnoseScreenIssue handles absent, booting, browser, timeout, config, unk
   assert.ok(unknown.actions.some(a => a.action === "copy_diag"));
 });
 
+test("a misbound normal screen gets recovery steps before generic USB cable advice", () => {
+  const diag = ts.diagnoseScreenIssue({ device: { state: "absent", error_code: "SCREEN_DRIVER_MISMATCH" },
+    runner: { state: "waiting" } });
+  assert.equal(diag.faqId, "screen-driver");
+  assert.ok(diag.actions.some(a => a.action === "firmware" && a.label.includes("救砖")));
+  const faq = ts.filterFaqItems("恢复屏幕驱动", "error").find(item => item.id === diag.faqId);
+  assert.match(faq.points.join(""), /VID_5542&PID_0001.*HidUsb.*显示兼容硬件.*USB 输入设备/);
+});
+
 test("FAQ search & categories cover ZG06, wireless modes, Aula Hub, Zadig, Page 5, and macOS", () => {
   assert.ok(ts.FAQ_ITEMS.length >= 10);
   const zg06 = ts.filterFaqItems("zg06");

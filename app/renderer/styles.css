@@ -1717,7 +1717,6 @@ button.pill.fw-cta:active { opacity: .92; }
 .fw-prompt { padding: 16px 18px; border-radius: 12px; border: 1px solid var(--accent-border); background: var(--inset); margin: 12px 0 4px; }
 .fw-prompt h4 { margin: 0 0 6px; font-size: 14.5px; font-weight: 500; color: var(--text-strong); }
 .fw-prompt p { margin: 0 0 12px; font-size: 13px; line-height: 1.6; color: var(--text); }
-.fw-zadig-steps { margin: 0 0 14px; padding-left: 20px; font-size: 12.5px; line-height: 1.75; color: var(--text); }
 .fw-tech-details { margin: 0 0 14px; }
 .fw-tech-details > summary { cursor: pointer; font-size: 12px; color: var(--dim); user-select: none; }
 .fw-confirm-facts { margin: 8px 0 0; font-size: 12px; word-break: break-all; }

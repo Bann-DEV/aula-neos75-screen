@@ -40,7 +40,6 @@ contextBridge.exposeInMainWorld("neos", {
   firmwareReply: (id, action) => ipcRenderer.invoke("firmware-reply", { id, action }),
   firmwareCancel: () => ipcRenderer.invoke("firmware-cancel"),
   onFirmwareEvent: cb => ipcRenderer.on("firmware-event", (_e, evt) => cb(evt)),
-  openZadig: () => ipcRenderer.invoke("open-zadig"),
   restartService: () => ipcRenderer.invoke("restart-service"),
   pipRefreshSources: () => ipcRenderer.invoke("pip-refresh-sources"),
   onServiceExit: cb => ipcRenderer.on("service-exit", (_e, code) => cb(code)),

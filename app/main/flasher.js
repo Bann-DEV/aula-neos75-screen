@@ -1,10 +1,9 @@
-// Built-in screen firmware flasher & offline Zadig controller (Windows/macOS).
+// Built-in screen firmware flasher (Windows/macOS).
 // Extracted from app/main.js with dependency injection so both Electron and unit-test harnesses can drive it cleanly.
 "use strict";
 
 const { createFirmwareHistory } = require("./firmware-trace");
 
-const ZADIG_URL = "https://zadig.akeo.ie/";
 const LATEST_PATCH_VERSION = 6;
 const LATEST_FLAGS = 255;
 const LATEST_FLAGS2 = 0x43f;
@@ -83,9 +82,6 @@ function createFlasher(deps) {
   let flasherProc = null;
   /** @type {string | null} */
   let baselineConfirmedSha = null;
-  /** @type {import("child_process").ChildProcess | null} */
-  let zadigProc = null;
-
   /** @type {FlasherState} */
   const flasherState = {
     active: false,
@@ -114,11 +110,8 @@ function createFlasher(deps) {
     const prebuilt = PACKAGED
       ? path.join(ROOT, "flasher", "prebuilt")
       : path.join(ROOT, "firmware", "prebuilt");
-    const zadig = PACKAGED
-      ? path.join(ROOT, "flasher", "tools", "zadig-2.9.exe")
-      : path.join(ROOT, "tools", "zadig-2.9.exe");
     const workTmp = path.join(dataDir(), "flasher_tmp");
-    return { script, py, toolchain, prebuilt, zadig, workTmp };
+    return { script, py, toolchain, prebuilt, workTmp };
   }
 
   /** @param {ReturnType<typeof resolveFlasherPaths>} paths */
@@ -132,7 +125,6 @@ function createFlasher(deps) {
       ...(WINDOWS || fs.existsSync(paths.toolchain) ? { NEOS75_TOOLCHAIN: paths.toolchain } : {}),
       NEOS75_WORK_TMP: paths.workTmp,
       ...(fs.existsSync(paths.prebuilt) ? { NEOS75_PREBUILT: paths.prebuilt } : {}),
-      ...(WINDOWS && fs.existsSync(paths.zadig) ? { NEOS75_ZADIG: paths.zadig } : {}),
       ...(PACKAGED ? { NEOS75_ROOT: ROOT } : {}),
     };
   }
@@ -147,9 +139,11 @@ function createFlasher(deps) {
       flasherState.title = evt.title || "";
       flasherState.progress = null;
     } else if (evt.type === "progress") {
-      if (flasherState.mode !== "verify" && ["flash", "boot", "trial", "display"].includes(evt.phase || "")) {
+      if (evt.phase === "driver" || (flasherState.mode !== "verify" && !(flasherState.rescue && flasherState.step <= 2)
+          && ["flash", "boot", "trial", "display"].includes(evt.phase || ""))) {
         flasherState.writing = true;
       }
+      if (evt.phase === "driver" && evt.percent === 100) flasherState.writing = false;
       flasherState.progress = { phase: evt.phase || "", percent: evt.percent || 0, detail: evt.detail || "" };
     } else if (evt.type === "prompt") {
       flasherState.prompt = /** @type {FlasherPrompt} */ (evt);
@@ -202,7 +196,6 @@ function createFlasher(deps) {
       supported: SUPPORTED_OS && fs.existsSync(paths.script),
       supports_backup_free_restore: SUPPORTED_OS && fs.existsSync(paths.script),
       driver_mode: WINDOWS ? "winusb" : "native",
-      zadig_needed: WINDOWS,
       fake: FAKE,
       platform: processObj.platform,
       scriptFound: fs.existsSync(paths.script),
@@ -218,7 +211,6 @@ function createFlasher(deps) {
         supports_cloud_fallback: true,
         prebuilt_ready: false,
         patch_engine: "toolchain",
-        zadig_bundled: false,
         toolchain_ready: false,
         backups: [],
         dfu_present: false,
@@ -300,7 +292,11 @@ function createFlasher(deps) {
     const paths = resolveFlasherPaths();
     if (!fs.existsSync(paths.script)) return { ok: false, error: `找不到刷写脚本：${paths.script}` };
 
+    if (opts.rescue && (mode !== "restore" || restoreSource !== "auto" || opts.force || opts.backupDir !== undefined)) {
+      return { ok: false, error: "自动救砖不能指定写入来源或强制刷写。" };
+    }
     const cliArgs = ["-B", paths.script, "--gui-json"];
+    if (opts.rescue) cliArgs.push("--rescue");
     if (mode === "verify") cliArgs.push("--verify-display");
     if (explicitVersion !== undefined) cliArgs.push("--release-version", String(explicitVersion));
     if (mode === "restore") cliArgs.push("--restore", "--restore-source", restoreSource);
@@ -329,13 +325,14 @@ function createFlasher(deps) {
       active: true,
       writing: false,
       mode,
+      rescue: !!opts.rescue,
       restoreSource: mode === "restore" ? restoreSource : undefined,
       targetVersion,
       force: opts.force === true,
       step: 0,
       total: mode === "verify" ? 4 : mode === "restore" ? 5 : 6,
       title: baseline ? "正在准备恢复官方基准…" : mode === "verify" ? "正在验证显示…"
-        : mode === "restore" ? "正在准备恢复原机固件…" : "正在启动一键刷写流程…",
+        : opts.rescue ? "正在检查屏幕连接…" : mode === "restore" ? "正在准备恢复原机固件…" : "正在启动一键刷写流程…",
       prompt: null,
       progress: null,
       logs: [],
@@ -345,7 +342,7 @@ function createFlasher(deps) {
     try {
       deps.onPowerProtection(true);
       pushFlasherEvent({ type: "started", mode, total: flasherState.total, targetVersion,
-        restoreSource: flasherState.restoreSource, force: opts.force === true });
+        rescue: flasherState.rescue, restoreSource: flasherState.restoreSource, force: opts.force === true });
       proc = spawn(paths.py, cliArgs, {
         windowsHide: true,
         env: flasherEnv(paths),
@@ -491,61 +488,6 @@ function createFlasher(deps) {
     }
   }
 
-  /** @returns {Promise<OpenZadigResult>} */
-  function openZadigTool() {
-    const paths = resolveFlasherPaths();
-    if (!WINDOWS) return Promise.resolve({ ok: false, error: "当前平台使用原生 USB 驱动。" });
-    if (!fs.existsSync(paths.zadig)) {
-      return Promise.resolve(shell.openExternal(ZADIG_URL)).then(() => ({ ok: true, bundled: false }));
-    }
-    if (zadigProc) {
-      return Promise.resolve({
-        ok: false,
-        bundled: true,
-        busy: true,
-        error: "内置驱动工具（Zadig）已在运行，请在弹出的窗口中完成 WinUSB 安装。",
-      });
-    }
-    const psScript = [
-      "try {",
-      "  Start-Process -FilePath $env:NEOS75_ZADIG_EXE -WorkingDirectory $env:NEOS75_ZADIG_DIR -Wait -ErrorAction Stop",
-      "  exit 0",
-      "} catch {",
-      "  if ($_.Exception.InnerException -and $_.Exception.InnerException.NativeErrorCode -eq 1223) { exit 1223 }",
-      "  [Console]::Error.WriteLine($_.Exception.Message)",
-      "  exit 1",
-      "}",
-    ].join("\n");
-    return new Promise(resolve => {
-      const proc = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript], {
-        windowsHide: true,
-        env: {
-          ...processObj.env,
-          NEOS75_ZADIG_EXE: paths.zadig,
-          NEOS75_ZADIG_DIR: path.dirname(paths.zadig),
-        },
-        stdio: ["ignore", "ignore", "pipe"],
-      });
-      zadigProc = proc;
-      let err = "";
-      if (proc.stderr) proc.stderr.on("data", d => { err += d.toString("utf8"); });
-      proc.on("error", e => {
-        if (zadigProc === proc) zadigProc = null;
-        resolve({ ok: false, bundled: true, error: `无法启动内置 Zadig：${e.message || e}` });
-      });
-      proc.on("exit", code => {
-        if (zadigProc === proc) zadigProc = null;
-        if (code === 0) {
-          resolve({ ok: true, bundled: true, exited: true });
-        } else if (code === 1223) {
-          resolve({ ok: false, bundled: true, canceled: true, error: "已取消管理员授权，可重新点击打开内置驱动工具。" });
-        } else {
-          resolve({ ok: false, bundled: true, error: (err.trim() || `内置 Zadig 启动失败（code ${code}）`).slice(0, 300) });
-        }
-      });
-    });
-  }
-
   return {
     flasherState,
     resolveFlasherPaths,
@@ -555,8 +497,7 @@ function createFlasher(deps) {
     startFirmwareJob,
     replyFirmwarePrompt,
     cancelFirmwareJob,
-    openZadigTool,
   };
 }
 
-module.exports = { createFlasher, ZADIG_URL, LATEST_PATCH_VERSION, LATEST_FLAGS, LATEST_FLAGS2 };
+module.exports = { createFlasher, LATEST_PATCH_VERSION, LATEST_FLAGS, LATEST_FLAGS2 };

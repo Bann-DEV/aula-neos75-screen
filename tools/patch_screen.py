@@ -5,7 +5,7 @@ Automates the full safe workflow while keeping every hardware safety guard intac
      (confirming the device is released before proceeding)
   2. Probe the unique verified FF60:61 screen HID (5542:0001) or DFU (5542:1000)
   3. Enter DFU safely on that exact verified HID interface (allow-listed `13 02` packet) with
-     guided WinUSB/Zadig retry on driver errors only
+     use Windows inbox WinUSB on driver errors only
   4. Read-only dump bootloader/app/config, validate/isolate permanent stock backup atomically
      (binding bootloader, app SHA-256, config, and manifest; never overwriting an existing backup)
   5. Auto-detect stock firmware build (factory Sep 6 2026 23:18:16 OR Aula Hub cloud Sep 6 2026
@@ -60,6 +60,7 @@ for extra in (REPO / 'firmware', REPO / 'tools', REPO / 'sdk' / 'src'):
         sys.path.insert(0, str(extra))
 
 import dfu_ops
+import screen_driver
 from dfu_ops import (acquire_win_mutex as _acquire_win_mutex, aula_hub_running as _aula_hub_running,
                      check_dfu_identity as _check_dfu_identity, dfu_identity as _dfu_identity,
                      release_win_mutex as _release_win_mutex)
@@ -318,16 +319,12 @@ def _toolchain_ready(tc_dir: Path) -> bool:
     return all((tc_dir / 'bin' / make_patch.tool_name(tool)).is_file() for tool in ('gcc', 'nm', 'objcopy'))
 
 
-def bundled_zadig_path() -> Path | None:
-    """Return the bundled offline Zadig executable path when present, else None."""
+def screen_driver_mismatch() -> str | None:
+    """Keep standalone probes on other platforms independent of the Windows SDK module."""
     if sys.platform != 'win32':
         return None
-    override = os.environ.get('NEOS75_ZADIG')
-    if override:
-        p = Path(override).expanduser().resolve()
-        return p if p.is_file() else None
-    candidate = REPO / 'tools' / 'zadig-2.9.exe'
-    return candidate if candidate.is_file() else None
+    from neos75screen import _windows_usb
+    return _windows_usb.screen_driver_mismatch()
 
 
 def _check_cancelled() -> None:
@@ -566,7 +563,6 @@ def run_probe_json(backup_dir: Path) -> int:
     """Fast, non-destructive read-only status probe for the desktop UI."""
     tc_dir = make_patch.toolchain_dir()
     prebuilt_ready = make_patch.prebuilt_ready()
-    zadig_path = bundled_zadig_path()
     dfu_present = False
     dfu_problem = None
     dfu_error = None
@@ -585,7 +581,6 @@ def run_probe_json(backup_dir: Path) -> int:
         'platform': sys.platform,
         'supported': sys.platform in ('win32', 'darwin'),
         'driver_mode': 'winusb' if sys.platform == 'win32' else 'native',
-        'zadig_needed': sys.platform == 'win32',
         'supports_backup_free_restore': True,
         'supports_baseline_restore': True,
         'baseline_targets': [
@@ -603,7 +598,6 @@ def run_probe_json(backup_dir: Path) -> int:
         'latest_flags2': LATEST_FLAGS2,
         'prebuilt_ready': prebuilt_ready,
         'patch_engine': 'prebuilt' if prebuilt_ready else 'toolchain',
-        'zadig_bundled': zadig_path is not None,
         'toolchain_dir': str(tc_dir),
         'toolchain_ready': compiler_ready,
         'default_backup_dir': str(backup_dir),
@@ -611,6 +605,7 @@ def run_probe_json(backup_dir: Path) -> int:
         'dfu_present': dfu_present,
         'dfu_problem': dfu_problem,
         'dfu_error': dfu_error,
+        'screen_driver_mismatch': screen_driver_mismatch(),
         'aula_hub_running': _aula_hub_running(),
         'upgrade_target': (
             {'name': up.name, 'label': up.label or up.name, 'build_string': up.build_string}
@@ -2201,42 +2196,26 @@ def _require_no_dfu() -> None:
                            '请确认只连接了一把键盘。' + DFU_WAIT_HINT)
 
 
-def _prompt_winusb(reason: str) -> None:
-    """Offer the same manual, device-specific driver instructions in the GUI and CLI."""
-    zadig = bundled_zadig_path()
-    message = 'Windows 已识别屏幕升级接口，但尚未绑定 WinUSB 驱动。'
-    if zadig:
-        message += '已内置离线 Zadig，无需联网下载。'
-    steps = [
-        '点击「打开内置驱动工具（Zadig）」' if zadig else '下载并运行 Zadig，在 Options 中勾选 List All Devices',
-        '只选择 USB ID 为 5542 1000 的 "UBEST DFU Screen Firmware Update"，找不到请取消',
-        '确认目标驱动为 WinUSB，点击 Install Driver 或 Replace Driver',
-        '安装成功后工具会自动关闭，应用将重新连接屏幕' if zadig else '安装成功后点击「已安装，继续」',
-    ]
-    print(f'  {message}（{reason}）', flush=True)
-    if _GUI is not None:
-        action = _GUI.prompt(
-            'zadig', '首次刷机：请为 DFU 设备安装 WinUSB 驱动', message,
-            details={'error': reason, 'usb_id': '5542 1000', 'device_name': 'UBEST DFU Screen Firmware Update',
-                     'bundled': zadig is not None, 'steps': steps},
-        )
-        cancelled = action != 'continue'
-    else:
-        print(f'  请运行 {zadig or "https://zadig.akeo.ie/"}，在 Options 中勾选 List All Devices。', flush=True)
-        for instruction in steps[1:3]:
-            print(f'  {instruction}', flush=True)
-        cancelled = input('  安装完成后按回车重试（输入 q 退出）：').strip().lower() == 'q'
-    if cancelled:
-        raise CancelledByUser('已取消驱动安装引导，未写入固件。请等待屏幕自动恢复。')
+def _bind_driver(mode: str) -> None:
+    label = '恢复屏幕 HID 驱动' if mode == 'hid' else '安装升级接口 WinUSB 驱动'
+    _check_cancelled()
+    _emit_progress('driver', 5, f'正在{label}，请在 Windows 授权窗口中确认。')
+    try:
+        screen_driver.bind(mode)
+    except screen_driver.AuthorizationCancelled as exc:
+        raise CancelledByUser('已取消驱动授权，未写入固件。') from exc
+    finally:
+        _emit_progress('driver', 100, '驱动检查结束')
+    _check_cancelled()
 
 
 def open_dfu_with_driver_help(wait_s: float = DFU_WAIT_S, *, allow_ext_ui_read: bool = False):  # noqa: ANN201
     """Wait for a unique DFU screen and open a validated read-only session.
 
-    Only a confirmed missing driver triggers Zadig. Never substitute a PnP
+    Only a confirmed missing driver triggers installation. Never substitute a PnP
     device instance for libusb, including after the driver installation.
     """
-    post_zadig_retries = 0
+    driver_attempted = False
     previous = None
     deadline = time.monotonic() + wait_s
     print(f'  等待屏幕升级接口 DFU 5542:1000（最长 {wait_s:g} 秒）…', flush=True)
@@ -2282,13 +2261,21 @@ def open_dfu_with_driver_help(wait_s: float = DFU_WAIT_S, *, allow_ext_ui_read: 
                     continue
                 if kind != 'driver_missing':
                     raise RuntimeError(f'{hint}（{exc}）') from exc
+                # libusb's NOT_SUPPORTED also occurs with an existing driver or a stale handle.
+                if dfu_ops.windows_dfu_problem() != dfu_ops.CM_PROB_FAILED_INSTALL:
+                    if time.monotonic() < deadline:
+                        time.sleep(0.4)
+                        continue
+                    raise DfuConnectionTimeout('无法确认升级接口 5542:1000 缺少驱动，请勿替换现有驱动。') from exc
                 reason = str(exc)
-        if post_zadig_retries > 0:
-            post_zadig_retries -= 1
-            time.sleep(0.8)
+        if driver_attempted:
+            if time.monotonic() >= deadline:
+                raise DfuConnectionTimeout('升级驱动未就绪，已停止重试。请保持供电，等待屏幕启动。')
+            time.sleep(0.4)
             continue
-        _prompt_winusb(reason)
-        post_zadig_retries = 3
+        print(f'  {reason}，正在为屏幕升级接口安装 Windows 自带驱动。', flush=True)
+        _bind_driver('dfu')
+        driver_attempted = True
         deadline = time.monotonic() + wait_s
     try:
         session.validate()
@@ -2586,7 +2573,7 @@ def observe_release_startup(first: dict, expected_build: str, *, cancellable: bo
     _emit_progress('trial', 100, '屏幕启动通信复验通过。')
 
 
-def wait_for_normal_hid(*, cancellable: bool = False):
+def wait_for_normal_hid(*, cancellable: bool = False, rescue_dfu: bool = False):
     """Observe enumeration only. Never open DFU or send a report to make it leave."""
     deadline = time.monotonic() + RECONNECT_WAIT_S
     previous = None
@@ -2596,6 +2583,8 @@ def wait_for_normal_hid(*, cancellable: bool = False):
         _, dfu, problem = probe_dfu()
         path = unique_screen_path()
         interfaces = (path is not None, dfu is not None or problem is not None)
+        if rescue_dfu and not interfaces[1]:
+            rescue_dfu = False  # A later DFU enumeration could be a different device.
         if previous != interfaces:
             _checkpoint('enumeration', state='hid' if interfaces[0] else 'absent', dfu_present=interfaces[1])
             previous = interfaces
@@ -2605,6 +2594,8 @@ def wait_for_normal_hid(*, cancellable: bool = False):
             break
         remaining = deadline - time.monotonic()
         if remaining <= 0:
+            if rescue_dfu and interfaces == (False, True):
+                return None  # Still in DFU. Only the normal verified restore path may proceed.
             raise DisplayUnverified('未等到屏幕恢复正常接口，请保持供电并检查连接。本次没有重新刷写。')
         _emit_progress('reconnect', 100 * (1 - remaining / RECONNECT_WAIT_S),
                        f'等待屏幕自行启动，最多还需 {int(remaining + 0.999)} 秒，请保持连接。')
@@ -2627,6 +2618,32 @@ def wait_for_normal_hid(*, cancellable: bool = False):
         raise
     _emit_progress('boot', 100, '准备检查屏幕固件。')
     return path
+
+
+def rescue_connection(expect_dfu: bool) -> dict | None:
+    """Never enter DFU to diagnose a normal screen. Only persistent DFU can need a restore."""
+    step(2, 5, '检查屏幕驱动与启动状态')
+    _, dev, problem = probe_dfu()
+    in_dfu = dev is not None or problem is not None
+    mismatch = screen_driver_mismatch()
+    if in_dfu and (not expect_dfu or mismatch or unique_screen_path() is not None):
+        raise RuntimeError('屏幕接口状态不一致，请只连接一把键盘，重新检查后再试。')
+    if mismatch:
+        _bind_driver('hid')
+    elif not in_dfu and unique_screen_path() is None:
+        raise RuntimeError('未检测到屏幕。请用 USB 数据线直连键盘，切到有线模式后重试。')
+    path = wait_for_normal_hid(cancellable=True, rescue_dfu=in_dfu)
+    if path is None:
+        if not in_dfu:
+            raise RuntimeError('正常屏幕连接已变化，已停止救砖。')
+        return None
+    _check_cancelled()
+    info = probe_hid_screen()
+    if not info or info.get('path') != path or info.get('model') != SCREEN_MODEL:
+        raise DisplayUnverified('屏幕未正常应答或型号不匹配，本次未写入固件。')
+    _require_no_dfu()
+    _record_reply('before', info)
+    return info
 
 
 def _supports_build(version: int, build: str) -> bool:
@@ -2918,6 +2935,7 @@ def main(argv: list[str] | None = None) -> int:
                     help='指定当前原厂底包对应的正式版本，配合 --force 可重装同一版')
     ap.add_argument('--verify-display', action='store_true',
                     help='等待屏幕自行启动并通过本机服务验证当前页面，不进入 DFU 或写入固件')
+    ap.add_argument('--rescue', action='store_true', help='先修复驱动并等待正常启动，仅对持续停在升级模式的屏幕尝试恢复')
     ap.add_argument('--expect-dfu', action='store_true', help='仅继续已有 DFU 会话，若屏幕已启动则停止，不再主动进入 DFU')
     ap.add_argument('--input', type=Path, help='配合 --dry-run 指定测试用的固件文件')
     ap.add_argument('--ui-image', type=Path, help='配合 --dry-run 验证配套的外部屏幕 UI 资源包（0x70080000）')
@@ -2932,6 +2950,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--allow-unknown-bootloader', action='store_true',
                     help='（仅开发者）允许未知稳定指纹的新批次 Bootloader')
     args = ap.parse_args(argv)
+    if args.rescue and (not args.restore or args.restore_source != 'auto' or args.return_beta_v6
+                        or args.force or args.yes or args.probe_json or args.dry_run or args.allow_unknown_bootloader
+                        or args.allow_unregistered_patch or args.allow_unapproved_build or args.backup != DEFAULT_BACKUP_DIR):
+        ap.error('--rescue 只能配合 --restore 自动核验，不能强制刷写、指定备份或跳过确认。')
     public_pair = args.restore_source == 'public-pair'
     beta_snapshot = args.return_beta_v6
     if beta_snapshot and (not args.restore or args.restore_source != 'auto'):
@@ -3065,6 +3087,24 @@ def main(argv: list[str] | None = None) -> int:
             if remaining:
                 wait_for_reboot_silence(time.monotonic() + remaining, cancellable=args.verify_display)
             _check_cancelled()
+            if args.rescue:
+                recovered = rescue_connection(args.expect_dfu)
+                if recovered is not None:
+                    summary = '屏幕已恢复通信，本次未写入固件。'
+                    if recovered['realtime'] and _supported_release(recovered):
+                        verify_release_boot(first=recovered, verify_only=True)
+                        if prior_runner:
+                            return finish_release('verify', recovered, summary)
+                        summary += '启动验证通过，显示服务保持停止。'
+                    resume_allowed = True
+                    print(summary, flush=True)
+                    if _GUI is not None:
+                        _GUI.done('connected', summary, info=recovered)
+                    return 0
+                _check_cancelled()
+            if driver := screen_driver_mismatch():
+                raise RuntimeError(f'正常屏幕 5542:0001 使用了 {driver}。请先在「屏幕固件」点击「一键救砖」恢复驱动。'
+                                   '切勿替换键盘驱动。')
             if args.verify_display:
                 step(2, total_steps, '等待屏幕自行启动')
                 info = verify_release_boot(verify_only=True)
@@ -3080,15 +3120,15 @@ def main(argv: list[str] | None = None) -> int:
             hid_info: dict | None = None
             hid_stock_info: dict | None = None
             if dfu_dev is None and dfu_problem is None:
-                if args.expect_dfu:
+                if args.expect_dfu or args.rescue:
                     raise RuntimeError('屏幕已离开升级模式，本次未写入。请保持供电，等待正常显示后重新检查状态。')
                 waiting_path = None
                 # A manual install is also available from a stopped/unstable
                 # session. There is no previous live connection proving uptime.
-                idle_install = (manual or baseline) and svc_client is not None and prior_runner is None
+                idle_install = (manual or args.restore) and svc_client is not None and prior_runner is None
                 if idle_install and unique_screen_path() is None:
                     raise RuntimeError('未找到正常屏幕接口或升级接口，请保持连接后重新检查状态。')
-                if (prior_runner == 'waiting' or idle_install) and (not args.restore or baseline) and not args.ep0_variant:
+                if (prior_runner == 'waiting' or idle_install) and not args.ep0_variant:
                     waiting_path = wait_for_normal_hid(cancellable=True)
                 try:
                     hid_info = probe_hid_screen()

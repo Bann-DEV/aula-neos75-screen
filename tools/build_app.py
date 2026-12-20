@@ -26,7 +26,6 @@ from __future__ import annotations
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
-import configparser
 import datetime as dt
 import gzip
 import hashlib
@@ -114,29 +113,12 @@ FLASHER_FILES = (
     ("firmware/runtime.ld", "flasher/firmware/runtime.ld"),
     ("firmware/hid_feature.h", "flasher/firmware/hid_feature.h"),
     ("firmware/dual_hid.h", "flasher/firmware/dual_hid.h"),
+    ("tools/screen_driver.py", "flasher/tools/screen_driver.py"),
     ("tools/dfu_ops.py", "flasher/tools/dfu_ops.py"),
     ("tools/fw_bundle.py", "flasher/tools/fw_bundle.py"),
     ("tools/flash.py", "flasher/tools/flash.py"),
     ("tools/enter_dfu.py", "flasher/tools/enter_dfu.py"),
     ("tools/patch_screen.py", "flasher/tools/patch_screen.py"),
-)
-ZADIG_FILENAME = "zadig-2.9.exe"
-ZADIG_URL = "https://github.com/pbatard/libwdi/releases/download/v1.5.1/zadig-2.9.exe"
-ZADIG_SHA256 = "4ecaa95df3da3621486a043aef8b3050b8bafe7c901402871e816229ef82039b"
-ZADIG_INI = (
-    "# Pre-configured by Neos75Screen for offline DFU WinUSB driver setup\n"
-    "[general]\n"
-    "  advanced_mode = false\n"
-    "  exit_on_success = true\n"
-    "  log_level = 1\n"
-    "\n"
-    "[device]\n"
-    "  list_all = true\n"
-    "  include_hubs = false\n"
-    "  trim_whitespaces = true\n"
-    "\n"
-    "[driver]\n"
-    "  default_driver = 0\n"
 )
 
 
@@ -683,14 +665,6 @@ def flasher_bundle(prebuilt=None, *, stage_only=False, arch: str = "x64", res_di
         dll = _bundle_win_arm64_libusb(base)
         print(f"   ok: bundled official ARM64 libusb ({dll.name})", flush=True)
 
-    zadig_cache = CACHE / ZADIG_FILENAME
-    with _cache_lock(ZADIG_FILENAME):
-        _download_verified(ZADIG_URL, zadig_cache, ZADIG_SHA256)
-    tools_dst = base / "flasher" / "tools"
-    tools_dst.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(zadig_cache, tools_dst / ZADIG_FILENAME)
-    (tools_dst / "zadig.ini").write_text(ZADIG_INI, encoding="utf-8", newline="\r\n")
-
 
 def design(res_dir: Path | None = None, *, sync_fonts: bool = True) -> None:
     base = res_dir or RES
@@ -779,7 +753,7 @@ def _clean_smoke_env(resources: Path, sandbox: Path) -> dict[str, str]:
     drop = {
         "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV",
         "NEOS75_CUSTOM", "NEOS75_HOME", "NEOS75_BACKUP",
-        "NEOS75_TOOLCHAIN", "NEOS75_PREBUILT", "NEOS75_ZADIG", "NEOS75_WORK_TMP",
+        "NEOS75_TOOLCHAIN", "NEOS75_PREBUILT", "NEOS75_WORK_TMP",
         "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
         "http_proxy", "https_proxy", "all_proxy", "no_proxy",
     }
@@ -863,6 +837,7 @@ def _smoke_flasher_clean_env(exe: Path, resources: Path, env: dict[str, str], sa
     probe_code = (f"import sys; sys.path.insert(0, {str(tools_dir)!r}); import patch_screen; "
                   "patch_screen.find_dfu_device = lambda: (None, None); "
                   "patch_screen.dfu_ops.windows_dfu_problem = lambda: None; "
+                  "patch_screen.screen_driver_mismatch = lambda: None; "
                   "raise SystemExit(patch_screen.main(['--probe-json']))")
     # patch_screen writes UTF-8 even on Windows hosts with a GBK console.
     out = subprocess.check_output([str(exe), "-B", "-c", probe_code], env=env, encoding="utf-8")
@@ -874,20 +849,12 @@ def _smoke_flasher_clean_env(exe: Path, resources: Path, env: dict[str, str], sa
     assert info.get("latest_flags2") == make_patch.RELEASE_FLAGS2, info
     assert info.get("patch_engine") == "prebuilt", f"unexpected patch engine: {info}"
     assert info.get("toolchain_ready") is False, f"clean env unexpectedly saw toolchain: {info}"
-    assert info.get("zadig_bundled") is (not MAC), f"bundled Zadig missing in bundle: {info}"
     assert info.get("backups") == [], f"clean env unexpectedly saw backups: {info}"
 
     if not MAC:
-        zadig_exe = resources / "flasher" / "tools" / ZADIG_FILENAME
-        zadig_ini = resources / "flasher" / "tools" / "zadig.ini"
-        assert zadig_ini.is_file(), f"missing {zadig_ini}"
-        assert _file_sha256(zadig_exe) == ZADIG_SHA256, f"Zadig SHA-256 mismatch at {zadig_exe}"
-        cfg = configparser.ConfigParser()
-        cfg.read(zadig_ini, encoding="utf-8")
-        assert cfg.getboolean("general", "exit_on_success") is True
-        assert cfg.getboolean("device", "list_all") is True
-        assert cfg.getint("driver", "default_driver") == 0
-        print("   ok: clean-env probe, prebuilt manifest & offline Zadig 2.9 verified", flush=True)
+        subprocess.run([str(exe), "-I", "-S", "-B", str(tools_dir / "screen_driver.py"), "check-infs"],
+                       env=env, check=True)
+        print("   ok: Windows inbox WinUSB & HID driver selection (read-only)", flush=True)
 
     # Run real Step 1 in clean offline env (USB/HID stubbed so attached hardware is NEVER touched).
     clean_step1_code = r"""
@@ -903,6 +870,7 @@ def reject(*a, **kw):
 
 patch_screen.find_dfu_device = lambda: (None, None)
 patch_screen.dfu_ops.windows_dfu_problem = lambda: None
+patch_screen.screen_driver_mismatch = lambda: None
 patch_screen.probe_hid_screen = lambda: None
 patch_screen.enter_dfu_via_hid = reject
 patch_screen.open_dfu_with_driver_help = reject
@@ -1071,10 +1039,7 @@ def smoke(resources: Path = RES, arch: str | None = None, *, verify_arch: bool =
             fut.result()
     if not can_execute_target_arch(target_arch):
         if not MAC and has_flasher:
-            zadig_exe = resources / "flasher" / "tools" / ZADIG_FILENAME
-            zadig_ini = resources / "flasher" / "tools" / "zadig.ini"
-            if not zadig_ini.is_file() or _file_sha256(zadig_exe) != ZADIG_SHA256:
-                raise RuntimeError(f"bundled Zadig verification failed in {resources}")
+            assert (resources / "flasher/tools/screen_driver.py").is_file()
         pages = list((resources / "bundled-plugins").glob("*/*.html"))
         if len(pages) < 10:
             raise RuntimeError(f"expected >= 10 pages in {resources / 'bundled-plugins'}, found {len(pages)}")
@@ -1686,8 +1651,6 @@ def _prepare_shared_inputs(
         return media_remote_cache
 
     def _prep_win_shared() -> None:
-        with _cache_lock(ZADIG_FILENAME):
-            _download_verified(ZADIG_URL, CACHE / ZADIG_FILENAME, ZADIG_SHA256)
         if "arm64" in arches:
             with ThreadPoolExecutor(max_workers=2) as pool:
                 f1 = pool.submit(_download_win_arm64_libusb_cache)

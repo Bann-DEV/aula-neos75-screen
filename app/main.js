@@ -472,7 +472,6 @@ const {
   startFirmwareJob,
   replyFirmwarePrompt,
   cancelFirmwareJob,
-  openZadigTool,
 } = flasher;
 
 /** @type {(url: string, timeoutMs?: number, redirects?: number) => Promise<any>} */
@@ -803,7 +802,6 @@ ipcMain.handle("firmware-start", (e, opts) => {
 });
 ipcMain.handle("firmware-reply", (e, { id, action } = {}) => (isMainWindowFrame(e) ? replyFirmwarePrompt(id, action) : { ok: false }));
 ipcMain.handle("firmware-cancel", e => (isMainWindowFrame(e) ? cancelFirmwareJob() : { ok: false }));
-ipcMain.handle("open-zadig", e => (isMainWindowFrame(e) ? openZadigTool() : { ok: false, error: "未授权的调用来源" }));
 /** @param {string} sourcePath */
 function importCustomHtml(sourcePath) {
   if (typeof sourcePath !== "string" || !sourcePath.trim()) {
@@ -1227,6 +1225,17 @@ async function takeShots() {
       $("#fw-btn-issues").click();
     }`);
     await shot("28-firmware-disconnected.png");
+    await run(`{
+      $("#fw-history-panel").open = false;
+      $("#views").scrollTop = 0;
+      S.fwProbe.screen_driver_mismatch = "WinUSB";
+      S.status.device = { state: "absent", error_code: "SCREEN_DRIVER_MISMATCH" };
+      S.status.runner = { state: "waiting", error_code: "SCREEN_DRIVER_MISMATCH" };
+      renderStatus();
+    }`);
+    await shot("29-firmware-driver.png");
+    await run('window.__shots.view("screen"); renderStatus()');
+    await shot("30-screen-driver.png");
   }
   debug.detach();
   console.log(`共 ${count} 张截图，耗时 ${((Date.now() - started) / 1000).toFixed(1)} 秒`);

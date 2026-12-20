@@ -13,7 +13,7 @@ function fields(value) {
     "winerror", "sectors", "percent", "elapsed_ms", "overflow_count", "flips", "ring_peak", "tx_peak"]) {
     if (Number.isFinite(value[k])) result[k] = value[k];
   }
-  for (const k of ["force", "dual_active", "dual_serialized", "cache", "display_verified", "baseline_verified", "trial_pending", "dfu_present", "realtime"]) {
+  for (const k of ["force", "rescue", "dual_active", "dual_serialized", "cache", "display_verified", "baseline_verified", "trial_pending", "dfu_present", "realtime"]) {
     if (typeof value[k] === "boolean") result[k] = value[k];
   }
   for (const k of ["event", "mode", "phase", "channel", "kind", "code", "state", "error_code", "target", "restoreSource"]) {
@@ -129,6 +129,7 @@ function firmwareActivity(timeline) {
     job.at_ms = row.at_ms;
     if (row.event === "started") {
       job.mode = row.mode;
+      if (row.rescue) job.rescue = true;
       job.version = row.targetVersion;
       job.baseline = row.restoreSource === "baseline";
       job.force = row.force;
@@ -152,7 +153,7 @@ function firmwareActivity(timeline) {
       job.outcome = row.event === "error" ? "error"
         : ["cancelled", "awaiting_boot", "already_stock"].includes(row.mode) ? row.mode
         : ["patch", "already_latest", "verify"].includes(row.mode) && row.display_verified !== true ? "unverified"
-        : row.display_verified ? "verified" : row.mode === "restore" ? "done" : "unknown";
+        : row.display_verified ? "verified" : ["restore", "connected"].includes(row.mode) ? "done" : "unknown";
     }
     jobs.set(row.job, job);
   }

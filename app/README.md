@@ -96,7 +96,7 @@ sdk\.venv\Scripts\python tools\build_app.py
 - 下载和 `sdk/.venv` 同版本的官方 Python 嵌入版，把 SDK 和小组件依赖（psutil、媒体信息；音频频谱直接用标准库 WASAPI + 纯 Python FFT，不再打包 numpy/OpenBLAS）
   装进去，放在 `resources/python`；
 - 复制页面、素材与智能体技能到 `resources/design`、`resources/skill`，包括入口文档、参考资料和接入脚本。
-- （Windows）预编译出厂版与云端版的纯开源实时补丁运行时到 `resources/flasher/prebuilt`（共约 12 KB，不含任何原厂固件代码），并内置 SHA-256 校验过的官方签名离线 Zadig 2.9 及预配置 `zadig.ini`，让首次刷机无需额外下载工具链或驱动工具；
+- （Windows）预编译出厂版与云端版的纯开源实时补丁运行时到 `resources/flasher/prebuilt`（共约 12 KB，不含任何原厂固件代码）。首次升级按需请求管理员授权，使用系统自带的 WinUSB。屏幕驱动误装时可用「一键救砖」恢复 HID。
 - 用 electron-builder 打成 NSIS 安装包。
 
 为什么里面有 Python：窗口是 Electron，但和键盘通信（USB HID）、渲染页面、读取系统和媒体信息的屏幕服务

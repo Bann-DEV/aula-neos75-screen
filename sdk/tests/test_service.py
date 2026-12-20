@@ -744,6 +744,32 @@ def test_a_lost_screen_is_opened_again(service) -> None:  # noqa: ANN001
     assert api.get("/api/status")["device"]["state"] == "connected"
 
 
+def test_screen_driver_mismatch_clears_on_unplug(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from neos75screen import transport
+    from neos75screen.errors import DeviceNotFound
+
+    driver = "WinUSB"
+    monkeypatch.setattr(engine_module, "RETRY_S", 0.02)
+    monkeypatch.setattr(engine_module, "screen_driver_mismatch", lambda: driver)
+    monkeypatch.setattr(transport, "screen_present", lambda: False)
+    engine = Engine(Settings(run_on_start=False), fake=False, config=home / "pages.json", log_stdout=False)
+
+    def absent():
+        raise DeviceNotFound("screen not enumerated")
+
+    monkeypatch.setattr(engine, "_open_screen", absent)
+    try:
+        engine.start()
+        wait_for(lambda: engine.runner_error_code == "SCREEN_DRIVER_MISMATCH")
+        assert engine.device_error_code == engine.runner_error_code
+        assert "WinUSB" in engine.runner_error
+        driver = None
+        wait_for(lambda: engine.runner_error_code == "DEVICE_ABSENT")
+        assert engine.device_error_code == "DEVICE_ABSENT"
+    finally:
+        engine.close()
+
+
 def test_a_screen_that_appears_again_is_opened_after_its_boot(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """While the screen is missing it is looked for every RETRY_S; once it is enumerated again (it has just booted)
     it is opened only APPEAR_WAIT_S later."""

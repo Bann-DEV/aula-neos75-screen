@@ -539,6 +539,23 @@ function firmwareRenderer() {
   return { context, run, state, kb, get };
 }
 
+test("a replaced normal screen driver blocks writes and offers recovery even with the runner stopped", () => {
+  const { run, state, get } = firmwareRenderer();
+  state.status = { service: {}, device: { state: "idle" }, runner: { state: "stopped" } };
+  state.fwProbe = { platform: "win32", supported: true, screen_driver_mismatch: "WinUSB", supports_backup_free_restore: true };
+  run("renderFirmwareView()");
+  assert.match(get("#fw-state-desc").text, /一键救砖/);
+  assert.equal(get("#fw-btn-restore").disabled, false);
+  assert.equal(get("#fw-btn-driver-help").classes.has("hidden"), false);
+  for (const id of ["patch", "version", "continue", "verify"]) {
+    assert.equal(get("#fw-btn-" + id).disabled, true);
+  }
+  state.fwProbe.screen_driver_mismatch = null;
+  run("renderFirmwareView()");
+  assert.equal(get("#fw-btn-driver-help").classes.has("hidden"), true);
+  assert.equal(get("#fw-btn-patch").disabled, false);
+});
+
 test("firmware view separates a wired keyboard from a missing or driverless screen", () => {
   const { run, state, kb, get } = firmwareRenderer();
   state.status = { service: {}, device: { state: "absent" } };
@@ -720,6 +737,17 @@ function firmwareSession(version) {
   return { ...ui, starts, replies, messages };
 }
 
+test("one-click rescue is the default even when backups exist or the screen driver is wrong", async () => {
+  for (const mismatch of [null, "WinUSB"]) {
+    const { run, state, get, starts } = firmwareSession(null);
+    Object.assign(state.fwProbe, { supports_backup_free_restore: true, screen_driver_mismatch: mismatch });
+    run("renderFirmwareView()");
+    assert.equal(get("#fw-btn-restore").textContent, "一键救砖");
+    await run('startFirmware("restore")');
+    assert.deepEqual(starts, [{ mode: "restore", rescue: true, restoreSource: "auto" }]);
+  }
+});
+
 const baselines = [
   { name: "cloud_20260906_2047", build_string: "V1.0.3 Sep  6 2026 20:47:09", stock_shas: ["a".repeat(64)] },
   { name: "beta_20261111_0021", build_string: november, stock_shas: ["b".repeat(64), "c".repeat(64)] },
@@ -728,14 +756,14 @@ const baselines = [
 test("baseline has its own explicit confirmation, including DFU and view reload, independent of backup choice", async () => {
   for (const [index, target] of baselines.entries()) {
     const { run, state, get, starts, replies, context } = firmwareSession(index ? null : 6);
-    assert.equal(get("#fw-btn-baseline").disabled, true);
+    assert.ok(!get("#fw-backup-select").children.some(o => o.value === "baseline"));
     Object.assign(state.fwProbe, { dfu_present: !!index, supports_baseline_restore: true,
       supports_backup_free_restore: true, baseline_targets: baselines });
     state.fwCustomBackupDir = "local-backup";
     run("renderFirmwareView()");
-    get("#fw-backup-select").value = "custom:local-backup";
-    assert.equal(get("#fw-btn-baseline").disabled, false);
-    await run('startFirmware("restore", {restoreSource:"baseline"})');
+    assert.ok(get("#fw-backup-select").children.some(o => o.value === "baseline"));
+    get("#fw-backup-select").value = "baseline";
+    await run('startFirmware("restore")');
     assert.deepEqual(starts, [{ mode: "restore", restoreSource: "baseline", ...(index ? { expectDfu: true } : {}) }]);
     const details = { mode: "restore", restore_source: "baseline", target: target.name, build_string: target.build_string,
       stock_sha256: target.stock_shas.at(-1), snapshot_dir: "pre", backup_dir: null };

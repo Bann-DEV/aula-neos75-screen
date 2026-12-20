@@ -25,6 +25,7 @@ from typing import Any
 from urllib.parse import parse_qsl
 
 from .. import knobmap, knobpress
+from .._windows_usb import screen_driver_mismatch
 from ..live import actions as actions_mod, capabilities as capabilities_mod, feeds as feeds_mod, library, render
 from ..live import contracts, runner as runner_module
 from ..live.platform_mac import helper_path
@@ -986,7 +987,11 @@ class Engine:
                 booting = "handshake not ready" in str(exc)
                 code = "SCREEN_BOOTING" if booting else "DEVICE_ABSENT"
                 msg = "屏幕正在启动，等待握手就绪…" if booting else "键盘屏幕未连接"
-                self._set_device("connecting" if booting else "absent", str(exc), code)
+                driver = screen_driver_mismatch() if not booting and not self.fake else None
+                if driver:
+                    code = "SCREEN_DRIVER_MISMATCH"
+                    msg = f"正常屏幕 5542:0001 使用了 {driver}，请在「屏幕固件」点击「一键救砖」恢复 USB 输入设备驱动。"
+                self._set_device("connecting" if booting else "absent", msg if driver else str(exc), code)
                 self._set_runner("waiting", msg, code)
             except StockFirmware:
                 self._early_loss_at = None

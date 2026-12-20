@@ -41,8 +41,8 @@ for (const platform of ["darwin", "win32"]) {
       assert.equal(result.latest_flags, 255);
       assert.equal(result.latest_flags2, 0x43f);
       assert.equal(result.driver_mode, windows ? "winusb" : "native");
-      assert.equal(result.zadig_needed, windows);
-      assert.equal(Boolean(probe.env.NEOS75_ZADIG), windows);
+      assert.equal(flasher.openZadigTool, undefined);
+      assert.equal(Boolean(probe.env.NEOS75_ZADIG), false);
       assert.equal(flasher.startFirmwareJob({ mode: "patch", expectDfu: true, force: true }).ok, false);
       for (const mode of ["patch", "restore"]) {
         const restore = mode === "restore";
@@ -72,9 +72,21 @@ for (const platform of ["darwin", "win32"]) {
         if (!restore) assert.equal(flasher.flasherState.lastResult.mode, "awaiting_boot");
         else assert.equal(flasher.flasherState.lastResult.type, "error", "exit 0 alone cannot confirm a flash");
       }
-      if (!windows) assert.equal((await flasher.openZadigTool()).ok, false);
+      assert.equal(flasher.startFirmwareJob({ mode: "patch", rescue: true }).ok, false);
+      assert.equal(flasher.startFirmwareJob({ mode: "restore", rescue: true, force: true }).ok, false);
       assert.deepEqual(external, []);
-      assert.equal(spawns.length, 3);
+      assert.equal(flasher.startFirmwareJob({ mode: "restore", rescue: true, restoreSource: "baseline" }).ok, false);
+      assert.ok(flasher.startFirmwareJob({ mode: "restore", rescue: true }).ok);
+      const rescue = spawns.at(-1);
+      assert.deepEqual(rescue.args, ["-B", script, "--gui-json", "--rescue", "--restore", "--restore-source", "auto"]);
+      rescue.child.stdout.emit("data", Buffer.from('{"type":"progress","phase":"driver","percent":5}\n'));
+      assert.equal(flasher.cancelFirmwareJob().ok, false);
+      rescue.child.stdout.emit("data", Buffer.from('{"type":"progress","phase":"driver","percent":100}\n'));
+      assert.equal(flasher.flasherState.writing, false);
+      rescue.child.stdout.emit("data", Buffer.from('{"type":"done","mode":"connected"}\n'));
+      rescue.child.emit("close", 0);
+      assert.equal(flasher.flasherState.lastResult.mode, "connected");
+      assert.equal(spawns.length, 4);
     });
   }
 }

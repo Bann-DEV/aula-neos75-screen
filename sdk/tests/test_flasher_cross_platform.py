@@ -44,6 +44,8 @@ def offline(tmp_path, monkeypatch):
         monkeypatch.setattr(dfu_ops.tempfile, 'gettempdir', lambda: str(tmp_path))
     monkeypatch.setattr(transport, '_hidapi', lambda: pytest.fail('unexpected real HID'))
     monkeypatch.setattr(patch_screen, 'find_dfu_device', lambda: pytest.fail('unexpected real USB'))
+    monkeypatch.setattr(patch_screen, 'screen_driver_mismatch', lambda: None)
+    monkeypatch.setattr(patch_screen.screen_driver, 'bind', lambda mode: pytest.fail('unexpected driver install'))
 
 
 def device(**updates):
@@ -794,6 +796,65 @@ def test_windows_dfu_problem_only_uses_present_exact_usb_devices(monkeypatch):
         dfu_ops.windows_dfu_problem()
 
 
+def test_windows_normal_screen_driver_only_matches_present_physical_device(monkeypatch):
+    from neos75screen import _windows_usb as usb
+    monkeypatch.setattr(sys, 'platform', 'win32')
+    cm = Mock()
+    monkeypatch.setattr(ctypes, 'WinDLL', lambda name: cm, raising=False)
+    target = r'USB\VID_5542&PID_0001'
+    ids = [target + r'&MI_01\BULK', r'USB\VID_5542&PID_1000\DFU',
+           r'USB\VID_1EA7&PID_4884&MI_01\KB', target + r'0\OTHER']
+
+    def size(length, name, flags):
+        assert name == target and flags == 0x101
+        length._obj.value = 512
+        return 0
+
+    def fill(name, buf, length, flags):
+        data = '\0'.join(ids) + '\0\0'
+        buf[:len(data)] = data
+        return 0
+
+    cm.CM_Get_Device_ID_List_SizeW.side_effect = size
+    cm.CM_Get_Device_ID_ListW.side_effect = fill
+    service = Mock(return_value='winusb')
+    monkeypatch.setattr(usb, '_service', service)
+    assert usb.screen_driver_mismatch() is None
+    service.assert_not_called()
+    ids.append(target.lower() + r'\SCREEN')
+    assert usb.screen_driver_mismatch() == 'WinUSB'
+    service.assert_called_once_with(ids[-1])
+    for driver in ('HidUsb', 'usbccgp'):
+        service.return_value = driver
+        assert usb.screen_driver_mismatch() is None
+    service.side_effect = PermissionError()
+    assert usb.screen_driver_mismatch() is None
+
+
+def test_windows_misbound_screen_blocks_flash_before_hid_or_dfu(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sys, 'platform', 'win32')
+    monkeypatch.setattr(dfu_ops, 'FlashMutex', Mock())
+    monkeypatch.setattr(patch_screen, 'screen_driver_mismatch', lambda: 'WinUSB')
+    monkeypatch.setattr(patch_screen, '_aula_hub_running', lambda: False)
+    monkeypatch.setattr(patch_screen, 'pause_service', lambda: (None, None, None))
+    monkeypatch.setattr(patch_screen, 'probe_hid_screen', lambda: pytest.fail('unexpected HID'))
+    monkeypatch.setattr(sys, 'stdin', io.StringIO())
+    patch_screen.main(['--gui-json', '--restore', '--backup', str(tmp_path)])
+    last = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert last['type'] == 'error' and '5542:0001' in last['message'] and 'WinUSB' in last['message']
+
+
+@pytest.mark.parametrize('problem', [None, 0, 43])
+def test_libusb_not_supported_alone_never_prompts_for_driver(monkeypatch, problem):
+    monkeypatch.setattr(sys, 'platform', 'win32')
+    monkeypatch.setattr(patch_screen, 'find_dfu_device', lambda: (USB(1), device()))
+    monkeypatch.setattr(flash, 'Session', Mock(side_effect=NotImplementedError()))
+    monkeypatch.setattr(dfu_ops, 'windows_dfu_problem', lambda: problem)
+
+    with pytest.raises(patch_screen.DfuConnectionTimeout, match='请勿替换'):
+        patch_screen.open_dfu_with_driver_help(wait_s=0)
+
+
 def test_windows_driverless_dfu_resume_and_cancel(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(patch_screen, 'unique_screen_path', lambda: None)
     monkeypatch.setattr(sys, 'platform', 'win32')
@@ -808,25 +869,29 @@ def test_windows_driverless_dfu_resume_and_cancel(tmp_path, monkeypatch, capsys)
     info = json.loads(capsys.readouterr().out)
     assert info['dfu_present'] and info['dfu_problem'] == 28
 
-    monkeypatch.setattr(sys, 'stdin', io.StringIO('{"id":"p1","action":"cancel"}\n'))
+    monkeypatch.setattr(sys, 'stdin', io.StringIO())
+    install = Mock(side_effect=patch_screen.screen_driver.AuthorizationCancelled())
+    monkeypatch.setattr(patch_screen.screen_driver, 'bind', install)
     assert patch_screen.main(['--gui-json', '--restore', '--backup', str(tmp_path)]) == 0
     events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
-    prompt, = [e for e in events if e['type'] == 'prompt']
-    assert prompt['kind'] == 'zadig' and prompt['details']['usb_id'] == '5542 1000'
+    install.assert_called_once_with('dfu')
+    assert not any(e['type'] == 'prompt' for e in events)
     assert events[-1]['mode'] == 'cancelled'
 
 
 def test_windows_driver_install_waits_for_real_validated_dfu(monkeypatch):
     usb, dev = USB(1), device()
     gui = Mock()
-    gui.prompt.return_value = 'continue'
+    install = Mock()
+    monkeypatch.setattr(patch_screen.screen_driver, 'bind', install)
     monkeypatch.setattr(patch_screen, '_GUI', gui)
     monkeypatch.setattr(sys, 'platform', 'win32')
     monkeypatch.setattr(patch_screen, 'time', SimpleNamespace(monotonic=lambda: 0, sleep=lambda s: None))
     monkeypatch.setattr(patch_screen, 'find_dfu_device', Mock(side_effect=[(None, None)] * 4 + [(usb, dev)]))
     monkeypatch.setattr(dfu_ops, 'windows_dfu_problem', Mock(side_effect=[28, 28, None, 0]))
     backend, actual, session = patch_screen.open_dfu_with_driver_help()
-    gui.prompt.assert_called_once()
+    install.assert_called_once_with('dfu')
+    gui.prompt.assert_not_called()
     assert backend is usb and actual is dev and session.gate.descriptors_ok
     session.close()
     assert usb.calls[-1] == 'close' and 'erase' not in usb.calls
@@ -885,7 +950,7 @@ def test_safe_probe_missing_libusb(tmp_path, monkeypatch, capsys):
     patch_screen.run_probe_json(tmp_path)
     info = json.loads(capsys.readouterr().out)
     assert info['supported'] and info['supports_backup_free_restore']
-    assert info['driver_mode'] == 'native' and not info['zadig_needed'] and not info['zadig_bundled']
+    assert info['driver_mode'] == 'native' and 'zadig_bundled' not in info
     assert info['dfu_error'] == 'missing pyusb'
     assert dfu_ops.restore_command(tmp_path).startswith('python3 -B tools/patch_screen.py --restore')
 
@@ -1200,3 +1265,53 @@ def test_build_rejects_invalid_prebuilt(tmp_path, damage):
     path.write_text(json.dumps(manifest))
     with pytest.raises(ValueError):
         build_app.load_prebuilt_bundle(tmp_path)
+
+
+@pytest.mark.parametrize('override', ['--force', '--yes', '--allow-unknown-bootloader', '--restore-source=baseline', '--backup=tmp'])
+def test_rescue_refuses_overrides(override):
+    with pytest.raises(SystemExit) as exc:
+        patch_screen.main(['--restore', '--rescue', override])
+    assert exc.value.code == 2
+
+
+@pytest.mark.parametrize('mismatch', [None, 'WinUSB'])
+def test_rescue_restores_hid_without_entering_dfu(mismatch, monkeypatch, capsys):
+    monkeypatch.setattr(sys, 'stdin', io.StringIO())
+    monkeypatch.setattr(dfu_ops, 'FlashMutex', Mock())
+    monkeypatch.setattr(patch_screen, 'pause_service', lambda: (None, None, None))
+    monkeypatch.setattr(patch_screen, 'ensure_aula_hub_closed', lambda: None)
+    monkeypatch.setattr(patch_screen, 'probe_dfu', lambda: (None, None, None))
+    monkeypatch.setattr(patch_screen, 'screen_driver_mismatch', lambda: mismatch)
+    install = Mock()
+    monkeypatch.setattr(patch_screen.screen_driver, 'bind', install)
+    monkeypatch.setattr(patch_screen, 'unique_screen_path', lambda: 'screen')
+    wait = Mock(return_value='screen')
+    monkeypatch.setattr(patch_screen, 'wait_for_normal_hid', wait)
+    monkeypatch.setattr(patch_screen, 'probe_hid_screen', lambda: dict(
+        _release_info(), path='screen', model=patch_screen.SCREEN_MODEL, realtime=False))
+    for name in ('enter_dfu_via_hid', 'open_dfu_with_driver_help', 'write_image_with_recovery'):
+        monkeypatch.setattr(patch_screen, name, Mock(side_effect=AssertionError(name)))
+    assert patch_screen.main(['--gui-json', '--restore', '--rescue']) == 0
+    result = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert result['mode'] == 'connected'
+    wait.assert_called_once_with(cancellable=True, rescue_dfu=False)
+    if mismatch:
+        install.assert_called_once_with('hid')
+    else:
+        install.assert_not_called()
+
+
+def test_only_continuous_expected_dfu_can_reach_restore(monkeypatch):
+    monkeypatch.setattr(patch_screen, 'probe_dfu', lambda: (None, device(), None))
+    monkeypatch.setattr(patch_screen, 'unique_screen_path', lambda: None)
+    monkeypatch.setattr(patch_screen, 'RECONNECT_WAIT_S', 0)
+    with pytest.raises(RuntimeError, match='接口状态'):
+        patch_screen.rescue_connection(False)
+    assert patch_screen.rescue_connection(True) is None
+    times = iter([0, 0, 2])
+    responses = iter([device(), None, device()])
+    monkeypatch.setattr(patch_screen, 'RECONNECT_WAIT_S', 1)
+    monkeypatch.setattr(patch_screen, 'probe_dfu', lambda: (None, next(responses), None))
+    monkeypatch.setattr(patch_screen, 'time', SimpleNamespace(monotonic=lambda: next(times), sleep=lambda _: None))
+    with pytest.raises(patch_screen.DisplayUnverified):
+        patch_screen.rescue_connection(True)

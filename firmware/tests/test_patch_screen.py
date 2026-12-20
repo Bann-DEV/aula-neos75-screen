@@ -54,6 +54,8 @@ def offline_only(monkeypatch, tmp_path):
     for name in ('find_dfu_device', 'open_dfu_with_driver_help', 'probe_hid_screen', 'enter_dfu_via_hid'):
         monkeypatch.setattr(patch_screen, name, reject)
     monkeypatch.setattr(patch_screen.dfu_ops, 'windows_dfu_problem', lambda: None)
+    monkeypatch.setattr(patch_screen, 'screen_driver_mismatch', lambda: None)
+    monkeypatch.setattr(patch_screen.screen_driver, 'bind', reject)
     monkeypatch.setattr(patch_screen, 'unique_screen_path', lambda: None)
     # Independent fake keyboards must not share the desktop's lock or other xdist workers' markers.
     monkeypatch.setattr(patch_screen.dfu_ops, 'default_data_dir', lambda: tmp_path / 'profile')
@@ -385,7 +387,7 @@ def test_rollback_identity_and_driver_error_classification():
             {'serial': 'UB32', 'bus': 1, 'ports': None, 'address': 7},
             {'serial': 'UB32', 'bus': 1, 'ports': None, 'address': 7},
         )
-    # Tight driver open error classification: generic I/O / EIO containing 'open' must NOT trigger Zadig.
+    # Tight driver open error classification: generic I/O / EIO containing 'open' must NOT trigger installation.
     classify = patch_screen.dfu_ops.classify_dfu_open_error
     eio = OSError(errno.EIO, 'failed to open stream: input/output error')
     assert classify(eio, 'win32')[0] == 'other'
@@ -1361,7 +1363,7 @@ def test_gui_bridge_jsonl_framing_and_prompt_roundtrip():
     finally:
         patch_screen._GUI = prev_gui
     # EOF returns cancel safely
-    assert bridge.prompt('zadig', '驱动', '安装') == 'cancel'
+    assert bridge.prompt('driver', '驱动', '安装') == 'cancel'
 
     events = [json.loads(line) for line in raw_out.getvalue().splitlines() if line.strip()]
     assert [e['type'] for e in events] == ['log', 'log', 'step', 'progress', 'prompt', 'prompt', 'prompt']
@@ -1597,14 +1599,12 @@ def test_gui_patch_uses_prebuilt_without_downloading_toolchain(run_firmware_job,
     assert '内置补丁' in step_titles[0]
 
 
-def test_probe_json_reports_prebuilt_and_bundled_zadig(tmp_path: Path, capsys: pytest.CaptureFixture[str],
+def test_probe_json_reports_prebuilt_and_driver_mode(tmp_path: Path, capsys: pytest.CaptureFixture[str],
                                                        monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(patch_screen, 'find_dfu_device', lambda: (None, None))
     monkeypatch.setattr(patch_screen, '_aula_hub_running', lambda: False)
     prebuilt = tmp_path / 'prebuilt'
-    zadig = tmp_path / 'zadig-2.9.exe'
     monkeypatch.setenv('NEOS75_PREBUILT', str(prebuilt))
-    monkeypatch.setenv('NEOS75_ZADIG', str(zadig))
 
     assert patch_screen.main(['--probe-json', '--backup', str(tmp_path / 'bak')]) == 0
     before = json.loads(capsys.readouterr().out)
@@ -1612,23 +1612,19 @@ def test_probe_json_reports_prebuilt_and_bundled_zadig(tmp_path: Path, capsys: p
     assert before['supported_targets'] and not any(t['hw_verified'] for t in before['supported_targets'])
     assert before['prebuilt_ready'] is False
     assert before['patch_engine'] == 'toolchain'
-    assert before['zadig_bundled'] is False
 
     patch.build_prebuilt_bundle(prebuilt)
-    zadig.write_bytes(b'MZ-fake-zadig')
     assert patch_screen.main(['--probe-json', '--backup', str(tmp_path / 'bak')]) == 0
     after = json.loads(capsys.readouterr().out)
     assert after['latest_patch_version'] == 6 and after['latest_flags2'] == 0x43F
     assert not any(t['hw_verified'] for t in after['supported_targets'])
     assert after['prebuilt_ready'] is True
     assert after['patch_engine'] == 'prebuilt'
-    assert after['zadig_bundled'] is (sys.platform == 'win32')
+    assert after['driver_mode'] == ('winusb' if sys.platform == 'win32' else 'native')
 
 
-def test_open_dfu_bundled_zadig_prompt_and_pnp_retry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    zadig = tmp_path / 'zadig-2.9.exe'
-    zadig.write_bytes(b'MZ-fake-zadig')
-    monkeypatch.setenv('NEOS75_ZADIG', str(zadig))
+def test_open_dfu_system_driver_and_pnp_retry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(patch_screen.dfu_ops, 'windows_dfu_problem', lambda: 28)
     dev = SimpleNamespace(iSerialNumber=0)
     monkeypatch.setattr(patch_screen, 'find_dfu_device', lambda: ('backend', dev))
     monkeypatch.setattr(patch_screen.time, 'sleep', lambda s: None)
@@ -1641,8 +1637,6 @@ def test_open_dfu_bundled_zadig_prompt_and_pnp_retry(tmp_path: Path, monkeypatch
         def __init__(self, backend, device, plan=None, *, allow_config_prepare=False):
             nonlocal attempts
             attempts += 1
-            # 1st attempt: driver not bound -> show bundled Zadig prompt.
-            # 2nd attempt (immediately after Zadig exits): brief PnP transition -> auto-retry without re-prompting.
             # 3rd attempt: WinUSB ready -> succeed!
             if attempts in (1, 2):
                 raise NotImplementedError('Operation not supported or unimplemented on this platform')
@@ -1658,14 +1652,14 @@ def test_open_dfu_bundled_zadig_prompt_and_pnp_retry(tmp_path: Path, monkeypatch
 
     monkeypatch.setattr(dfu_flash, 'Session', TransitionSession)
     prompts = []
+    monkeypatch.setattr(patch_screen.screen_driver, 'bind', prompts.append)
 
     class StubGui:
-        def check_cancelled(self):
+        def progress(self, *args):
             pass
 
-        def prompt(self, kind, title, message, details=None):
-            prompts.append((kind, title, message, details))
-            return 'continue'
+        def check_cancelled(self):
+            pass
 
     prev_gui = patch_screen._GUI
     patch_screen._GUI = StubGui()
@@ -1677,10 +1671,7 @@ def test_open_dfu_bundled_zadig_prompt_and_pnp_retry(tmp_path: Path, monkeypatch
 
     assert attempts == 3
     assert len(prompts) == 1
-    kind, _title, msg, details = prompts[0]
-    assert kind == 'zadig' and details['bundled'] is True
-    assert '离线 Zadig' in msg
-    assert any('打开内置驱动工具（Zadig）' in s for s in details['steps'])
+    assert prompts == ['dfu']
 
 
 @pytest.mark.parametrize('version, flags, flags2, skip', [
@@ -2158,74 +2149,3 @@ def test_restore_blocks_cross_version_downgrade_and_preserves_intact_custom_stoc
     assert terminal['sectors'] == 0 and terminal['backup_dir'] is None
     assert terminal['device_build_string'] == newer_build and terminal['build_string'] == newer_build
     assert not any(e['type'] == 'prompt' for e in events)
-
-
-@pytest.mark.skipif(not shutil.which('node'), reason='requires Node for Electron IPC contract')
-def test_electron_open_zadig_ipc_uses_bundled_cwd_and_handles_uac_cancel():
-    script = r"""
-const assert = require('node:assert/strict');
-const { EventEmitter } = require('node:events');
-const path = require('node:path');
-const vm = require('node:vm');
-const handlers = new Map();
-const frame = {};
-const winStub = { isDestroyed: () => false, webContents: { mainFrame: frame, send() {} } };
-let bundledExists = true;
-const externalUrls = [];
-const spawns = [];
-function spawn(cmd, args, opts) {
-  const proc = Object.assign(new EventEmitter(), { stderr: new EventEmitter() });
-  spawns.push({ cmd, args: Array.from(args), env: opts.env, proc });
-  return proc;
-}
-const app = { requestSingleInstanceLock: () => false, quit() {} };
-const shell = { openExternal: url => { externalUrls.push(url); return Promise.resolve(); } };
-const fs = {
-  existsSync: p => (String(p).endsWith('zadig-2.9.exe') ? bundledExists : true),
-  mkdirSync() {},
-};
-const modules = {
-  electron: { app, shell, ipcMain: { handle: (k, f) => handlers.set(k, f) } },
-  fs,
-  child_process: { spawn },
-};
-const ctx = vm.createContext({
-  require: k => modules[k] || require(k),
-  __dirname: path.resolve('app'),
-  winStub,
-  process: { platform: 'win32', argv: [], env: { NEOS75_HOME: 'home' } },
-});
-vm.runInContext(require('node:fs').readFileSync('app/main.js', 'utf8') + '\nwin = winStub;', ctx);
-
-(async () => {
-  const openZadig = (senderFrame = frame) => handlers.get('open-zadig')({ senderFrame });
-  assert.equal((await openZadig({})).ok, false);
-
-  // Bundled launch sets working directory env var and blocks concurrent launches until exit.
-  const p1 = openZadig();
-  assert.equal(spawns.length, 1);
-  assert.equal(spawns[0].cmd, 'powershell.exe');
-  assert.equal(spawns[0].env.NEOS75_ZADIG_EXE, path.join(path.resolve('.'), 'tools', 'zadig-2.9.exe'));
-  assert.equal(spawns[0].env.NEOS75_ZADIG_DIR, path.join(path.resolve('.'), 'tools'));
-  const busy = await openZadig();
-  assert.equal(busy.ok, false);
-  assert.equal(busy.busy, true);
-  spawns[0].proc.emit('exit', 0);
-  assert.deepEqual({ ...(await p1) }, { ok: true, bundled: true, exited: true });
-
-  // UAC cancel (exit code 1223) returns canceled: true without auto-continuing.
-  const p2 = openZadig();
-  spawns[1].proc.emit('exit', 1223);
-  const r2 = await p2;
-  assert.equal(r2.ok, false);
-  assert.equal(r2.canceled, true);
-
-  // When bundled zadig is absent, fall back to opening official website.
-  bundledExists = false;
-  const r3 = await openZadig();
-  assert.deepEqual({ ...r3 }, { ok: true, bundled: false });
-  assert.deepEqual(externalUrls, ['https://zadig.akeo.ie/']);
-})().catch(e => { console.error(e); process.exit(1); });
-"""
-    subprocess.run(['node', '-e', script], cwd=REPO, check=True)
-

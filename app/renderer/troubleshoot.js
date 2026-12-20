@@ -202,6 +202,23 @@ function diagnoseScreenIssue(status) {
   }
 
   // 3. Screen absent or disconnected (most commonly 2.4G/BT mode or unplugged cable).
+  if (code === "SCREEN_DRIVER_MISMATCH" && d.state === "absent") {
+    return {
+      code, severity: "err", badge: "驱动异常", title: "请恢复屏幕的 USB 输入设备驱动",
+      shortStatus: "屏幕驱动异常", idleText: "等待恢复屏幕驱动",
+      summary: "Windows 识别到了屏幕，但当前驱动让应用和 Aula Hub 都无法访问它。无需重刷固件。",
+      steps: [
+        "退出 Aula Hub，点击「一键救砖」并确认系统授权。",
+        "若自动修复失败，请查看手动恢复步骤。",
+      ],
+      faqId: "screen-driver", rawError, model,
+      actions: [
+        { id: "diag-fw", label: "前往一键救砖", action: "firmware", primary: true },
+        { id: "diag-faq", label: "手动恢复", action: "faq", faqId: "screen-driver" },
+        { id: "diag-copy", label: "复制诊断信息", action: "copy_diag" },
+      ],
+    };
+  }
   if (code === "DEVICE_ABSENT" || code === "DEVICE_LOST" || d.state === "absent") {
     const lost = code === "DEVICE_LOST" || (rawError && /已断开|disconnected/i.test(rawError));
     return {
@@ -438,11 +455,11 @@ const FAQ_ITEMS = [
     tag: "固件安全",
     question: "刷入实时屏幕固件会变砖吗？以后还能还原原厂固件吗？",
     keywords: ["变砖", "刷机", "刷固件", "还原", "恢复原厂", "备份", "bootloader", "安全", "保修"],
-    lead: "刷写流程内置了多重防变砖保护，且支持随时一键无损还原到原厂固件。",
+    lead: "刷写前会检查固件并备份。遇到异常时，先在「屏幕固件」点「一键救砖」。",
     points: [
       "只擦写 App 区（0x08000–0x7EFFF），绝不触碰 Bootloader 与 Config 配置扇区；写入前会核验官方原厂固件 SHA-256，遇到未适配的新版本会只读备份后安全中止，绝不盲刷。",
       "首次刷写会自动在 ~/Tools/aula_neos75_backup 保存完整原厂备份，并在写入后逐字节回读校验。",
-      "在「屏幕固件」的「版本选择与恢复」中可选择「恢复原厂」。换电脑或缺少本机备份时，软件会从键盘读取原厂固件并校验后还原。",
+      "「屏幕固件 → 一键救砖」会先检查驱动并等待重连。如需主动恢复原厂，可在「高级选项 → 救砖方式」选择原机备份或官方基准。",
     ],
     actions: [
       { label: "前往屏幕固件 →", view: "firmware" },
@@ -452,17 +469,32 @@ const FAQ_ITEMS = [
     id: "zadig",
     category: "firmware",
     tag: "DFU 驱动",
-    question: "第 3 步白屏，键盘还能打字怎么办？什么时候用 Zadig？",
+    question: "第 3 步白屏，键盘还能打字，怎么一键救砖？",
     keywords: ["zadig", "winusb", "dfu", "驱动", "5542:1000", "安装驱动", "刷写失败", "第三步", "有线", "白屏"],
     lead: "键盘和屏幕各有一颗主控。屏幕切换到升级模式时可能白屏，电脑也可能响起 USB 提示音，打字不受影响。",
     points: [
       "写入期间请保持连接。若写入结束后仍处于升级模式，点「验证显示」等待自动重连，无需重复刷写。",
       "Windows 下可在白屏时打开设备管理器，查看新增设备的「属性 → 详细信息 → 硬件 ID」。屏幕升级接口为 VID_5542&PID_1000，代码 28 表示缺少驱动。",
-      "向导提示缺驱动时打开 Zadig，只给 5542 1000 安装 WinUSB。找不到就取消，切勿改动键盘或正常屏幕接口 5542 0001。",
+      "Windows 会在需要时请求授权，为升级口配置系统自带的 WinUSB。无需手动选择设备或安装外部工具。",
+      "升级停止后点「一键救砖」，保持供电等待约 3 分钟。能正常启动就不刷写，写入原厂固件前会再次确认。",
       "若仍超时，请在「屏幕固件」中展开「更新与诊断记录」，导出诊断记录并附上白屏期间的设备状态。",
     ],
     actions: [
       { label: "前往屏幕固件 →", view: "firmware" },
+    ],
+  },
+  {
+    id: "screen-driver",
+    category: "error",
+    tag: "Windows 驱动",
+    question: "用过 Zadig 后，应用和 Aula Hub 都找不到屏幕，怎样恢复屏幕驱动？",
+    keywords: ["WinUSB", "HidUsb", "5542:0001", "USB 输入设备", "误装", "回退", "驱动异常"],
+    lead: "先结束升级并退出 Zadig 和 Aula Hub，在「屏幕固件」点「一键救砖」。若无法自动修复，再按下方步骤操作。",
+    points: [
+      "按 Win + X 打开设备管理器。在 AULA-Neos75 Screen 的「属性 → 详细信息」核对硬件 ID 为 USB\\VID_5542&PID_0001，不含 MI_。不要操作 5542:1000 或 1EA7:4884。",
+      "查看同一页的「服务」。如果已经是 HidUsb，请停止操作。只有确认误装 WinUSB 或 libusb 驱动时，才在「驱动程序」中点「回退驱动程序」。",
+      "若无法回退，选「更新驱动程序 → 浏览我的电脑以查找驱动程序 → 让我从计算机上的可用驱动程序列表中选取」。保留「显示兼容硬件」，选微软的「USB 输入设备」。找不到就停下，不要强制安装。",
+      "恢复后重插数据线，等待约 20 秒，再单独打开一个软件验证。仍未恢复时，请反馈硬件 ID、服务和设备状态。",
     ],
   },
   {

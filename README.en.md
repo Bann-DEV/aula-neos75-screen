@@ -49,7 +49,11 @@ Skip this step if you only need keyboard configuration. To display live custom p
 1. Connect over **USB** and close Aula Hub;
 2. Open **Screen Firmware** in the sidebar and click **One-Click Flash Realtime Firmware**.
 
-The installer bundles offline patches and driver setup. Before writing, it takes a verified full read-only backup, checks the stock build signature, and writes only the App region (bootloader and config remain untouched). Stock Pages 1–6 stay intact, and you can run **One-Click Restore Stock Firmware** anytime—even on another PC without a local backup.
+Windows uses its built-in WinUSB and HID drivers. Approve the administrator prompt if a driver change is needed. No USB device selection is required.
+
+If the screen is missing, close Aula Hub, connect one keyboard via USB and choose **Screen Firmware → One-click Rescue**. Rescue checks the driver and waits for startup. It requests confirmation before any firmware write.
+
+The installer bundles offline patches. Before writing, it takes a verified full read-only backup, checks the stock build signature, and writes only the App region (bootloader and config remain untouched). Stock Pages 1–6 stay intact, and you can select **Restore Stock Firmware** in the advanced rescue options for a supported build.
 
 <details>
 <summary>Optional PowerShell one-liner (Windows, requires Python 3.10+)</summary>
@@ -104,7 +108,7 @@ By streaming only changed 16×16 tiles with an in-RAM page cache, small animatio
 | System Telemetry | ✅ CPU / GPU / RAM / Temp / Disk / Net | ✅ CPU / GPU / RAM / Disk / Net / Thermal |
 | Media & 24-Band Audio Spectrum | ✅ WASAPI loopback | ✅ Optional "system media" reads every player; Apple Music / Spotify by default; 14.2+ Core Audio Tap |
 | PC-Side Dual-Knob Gestures | ✅ | ✅ Including reversible VIA enhanced mode |
-| One-Click Flash & Lossless Stock Restore | ✅ Bundled offline Zadig | ✅ Native driver-free USB DFU |
+| One-Click Flash & Lossless Stock Restore | ✅ Windows inbox drivers | ✅ Native driver-free USB DFU |
 
 > On macOS, live screen pages, VIA remapping, and USB DFU need no privacy grants. Optional permissions for spectrum, media, and knob listeners are shown in **Settings → macOS Permissions**.
 > Media comes from Apple Music / Spotify through automation. The same panel offers an optional **system media** switch: one click reads every player's track and position, can be removed at any time, and leaves the default fallback untouched while disabled.
@@ -145,7 +149,7 @@ Yes. It supports Windows 10 / 11 (x64 & ARM64) and macOS (Apple Silicon & Intel)
 <details>
 <summary>Is the live screen firmware safe? Does it wear out flash memory?</summary>
 
-Live frames stream purely into RAM with zero daily flash writes, and stock Pages 1–6 remain untouched. Before flashing, the app takes a verified full read-only backup and checks the stock build signature; you can restore stock firmware in one click anytime.
+Live frames stream purely into RAM with zero daily flash writes, and stock Pages 1–6 remain untouched. Before flashing, the app takes a verified full read-only backup and checks the stock build signature; you can choose a verified backup in the advanced rescue options.
 
 </details>
 

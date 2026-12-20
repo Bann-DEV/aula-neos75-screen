@@ -256,7 +256,7 @@ V6 在 macOS 上默认使用兼容模式。Windows 并发失败后，能确认�
 | `display_verification` | 与 `device.verification` 相同。等待新前台画面回执 `waiting`（最多 3 秒），收到后在原会话中后台观察 `observing`（10 秒），最后为 `verified` 或 `failed`。重复请求不会重置计时。刷写后的完整验收仍由刷写工具执行。 |
 | `tick` | `fps`, `frames`, `page_index`, `visible`, `frame_version` (sent when one changes, ≤ 1/s) |
 | `selection` | `pages` (also when the selection file was edited by someone else) |
-| `runner`, `device` | `state`, `error`, `error_code` (`STOCK_FIRMWARE`, `DEVICE_ABSENT`, `DEVICE_LOST`, `SCREEN_BOOTING`, `BROWSER_MISSING`, `BROWSER_FAILED`, `SCREEN_TIMEOUT`, `SCREEN_PROTOCOL`, `PAGE_CONFIG`, `UNKNOWN`) (+ `info` for device) |
+| `runner`, `device` | `state`, `error`, `error_code` (`STOCK_FIRMWARE`, `DEVICE_ABSENT`, `DEVICE_LOST`, `SCREEN_DRIVER_MISMATCH`, `SCREEN_BOOTING`, `BROWSER_MISSING`, `BROWSER_FAILED`, `SCREEN_TIMEOUT`, `SCREEN_PROTOCOL`, `PAGE_CONFIG`, `UNKNOWN`) (+ `info` for device) |
 | `settings` | `settings` |
 | `standby` | 同 `runner.standby`，触发状态、锁定或错误变化时推送 |
 | `capability` | `name`, `capability`：内置数据源能力配置变更或清空时推送最新状态对象 |

@@ -417,6 +417,8 @@
               <p class="fw-hero-sub dim" id="fw-state-desc">正在读取当前键盘屏幕信息…</p>
               <div class="fw-hero-actions">
                 <button type="button" class="pill primary hidden" id="fw-btn-patch">立即升级</button>
+                <button type="button" class="pill" id="fw-btn-restore" disabled>一键救砖</button>
+                <button type="button" class="pill ghost hidden" id="fw-btn-driver-help">查看恢复步骤</button>
                 <button type="button" class="pill hidden" id="fw-btn-verify" aria-describedby="fw-verify-hint" disabled>验证显示</button>
                 <button type="button" class="pill hidden" id="fw-btn-issues" aria-controls="fw-history-panel">查看异常记录</button>
                 <button type="button" class="pill ghost hidden" id="fw-btn-cancel">取消</button>
@@ -473,7 +475,7 @@
         <details class="fw-details" id="fw-restore-panel">
           <summary>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m4 0h11M3 17h11m4 0h3"/><circle cx="8" cy="7" r="2.4"/><circle cx="16" cy="17" r="2.4"/></svg>
-            版本选择与恢复<span class="dim" id="fw-maint-preview">指定补丁版本或恢复原厂</span>
+            高级选项<span class="dim" id="fw-maint-preview">补丁版本与救砖方式</span>
           </summary>
           <div class="fw-maint-list">
             <div class="setting hidden" id="fw-full-row">
@@ -500,23 +502,9 @@
                 <button type="button" class="pill" id="fw-btn-version" aria-describedby="fw-version-desc" disabled>强制刷入 V6</button>
               </div>
             </div>
-            <div class="setting hidden" id="fw-baseline-row">
-              <div>
-                <div class="fw-maint-title">官方基准固件</div>
-                <div class="dim" id="fw-baseline-desc">9 月出厂版会切换到公开版，11 月内测版保留对应原版。</div>
-              </div>
-              <button type="button" class="pill" id="fw-btn-baseline" aria-describedby="fw-baseline-desc" disabled>恢复官方基准</button>
-            </div>
-            <div class="setting">
-              <div>
-                <div class="fw-maint-title">恢复原厂（这台设备）</div>
-                <div class="dim">使用原机底包备份，或移除当前固件上的实时补丁。</div>
-              </div>
-              <button type="button" class="pill" id="fw-btn-restore" disabled>恢复原厂</button>
-            </div>
             <div class="setting fw-backup-setting hidden" id="fw-backup-pick">
               <div>
-                <label for="fw-backup-select" class="fw-maint-title setting-label">原机底包备份</label>
+                <label for="fw-backup-select" class="fw-maint-title setting-label">救砖方式</label>
                 <div class="dim" id="fw-restore-hint">仅用于恢复这台设备的原厂固件。</div>
               </div>
               <div class="fw-backup-controls">

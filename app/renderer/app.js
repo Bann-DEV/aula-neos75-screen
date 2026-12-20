@@ -3651,6 +3651,7 @@ const FW_STEP_LABELS_RESTORE = [
 const FW_STEP_LABELS_VERIFY = ["检查显示服务", "等待屏幕连接", "核对启动状态", "验证当前页面"];
 const FW_STEP_LABELS_BASELINE = ["准备恢复官方基准", "连接屏幕", "核对屏幕资源与固件", "写入并核验官方基准", "确认原版启动"];
 const FW_PHASE_TITLES = {
+  driver: "正在配置屏幕驱动",
   reconnect: "等待屏幕自动重连",
   boot: "等待屏幕重启",
   trial: "验证屏幕稳定运行",
@@ -3670,7 +3671,9 @@ function pathBaseName(p) {
 }
 
 function describeRestoreSelection(val, validBackups) {
-  if (!val || val === "auto") {
+  if (!val || val === "rescue") return "先检查驱动并等待屏幕启动。只有持续停在升级模式时才核验原厂固件。";
+  if (val === "baseline") return "9 月出厂版切换到公开版，11 月内测版保留对应原版。";
+  if (val === "auto") {
     if (validBackups.some(b => b.target === "custom_stock")) {
       return "如要恢复你的自定义原厂备份，请在下拉框中直接选中对应备份。";
     }
@@ -3691,6 +3694,10 @@ function updateRestoreHint() {
   const validBackups = ((S.fwProbe && S.fwProbe.backups) || []).filter(b => b.valid);
   const text = describeRestoreSelection(sel.value, validBackups);
   if (text) hint.textContent = text;
+  const rescue = $("#fw-btn-restore");
+  rescue.textContent = !sel.value || sel.value === "rescue" ? "一键救砖"
+    : sel.value === "baseline" ? "救砖 · 恢复官方基准" : "救砖 · 恢复原厂";
+  rescue.title = text;
 }
 
 let firmwareCheckId = 0;
@@ -3743,6 +3750,7 @@ async function refreshFirmwareStatus(reason = "check") {
       active: !!data.state.active,
       writing: !!data.state.writing,
       mode: data.state.mode || "patch",
+      rescue: !!data.state.rescue,
       restoreSource: data.state.restoreSource,
       targetVersion: data.state.targetVersion,
       force: !!data.state.force,
@@ -3836,11 +3844,13 @@ const FW_CHECKPOINT_TEXT = {
   hello: "已收到启动应答", startup_checked: "启动检查通过", first_frame: "已收到画面确认",
 };
 const FW_PHASE_LABELS = {
+  driver: "驱动",
   download: "下载", extract: "解压", backup: "备份", flash: "写入与回读", boot: "重启",
   trial: "稳定性验证", reconnect: "重连", display: "画面验证",
 };
 
 function firmwareSteps(job) {
+  if (job.rescue && job.step <= 2) return ["准备检查", "检查驱动与启动状态"];
   return job.mode === "verify" ? FW_STEP_LABELS_VERIFY : job.mode !== "restore" ? FW_STEP_LABELS_PATCH
     : job.baseline || job.restoreSource === "baseline" ? FW_STEP_LABELS_BASELINE : FW_STEP_LABELS_RESTORE;
 }
@@ -3873,7 +3883,7 @@ function firmwareActivityText(item) {
   const two = n => String(n).padStart(2, "0");
   const time = [date.getFullYear(), two(date.getMonth() + 1), two(date.getDate())].join("-") + " "
     + [date.getHours(), date.getMinutes(), date.getSeconds()].map(two).join(":");
-  const action = item.mode === "quick" ? "快速验证" : item.mode === "screen" ? "画面传输" : item.mode === "verify" ? "验证显示"
+  const action = item.rescue ? "一键救砖" : item.mode === "quick" ? "快速验证" : item.mode === "screen" ? "画面传输" : item.mode === "verify" ? "验证显示"
     : item.mode === "restore" ? item.baseline ? "恢复官方基准" : "恢复原厂"
     : item.mode === "patch" ? item.force ? "指定补丁" : "更新补丁" : "固件操作";
   const title = action + (item.version ? " V" + item.version : "") + " · "
@@ -3967,16 +3977,17 @@ function renderFirmwareSteps(job, step) {
   const list = $("#fw-steps");
   list.classList.toggle("hidden", !job.active);
   if (!job.active) return;
-  const names = job.mode === "verify" ? ["检查服务", "连接", "检查启动", "验证画面"]
+  const diagnosing = job.rescue && step <= 2;
+  const names = diagnosing ? ["准备", "检查驱动与启动"] : job.mode === "verify" ? ["检查服务", "连接", "检查启动", "验证画面"]
     : job.mode === "restore" ? ["准备", "连接", "核对固件", "恢复", "重启"]
     : ["准备", "连接", "备份", "校验", "写入", "验证"];
   const current = Math.max(1, step);
-  const key = job.mode + ":" + current + ":" + job.written;
+  const key = job.mode + ":" + names.length + ":" + current + ":" + job.written;
   if (list.dataset.key === key) return;
   list.dataset.key = key;
   list.replaceChildren(...names.map((name, i) => {
     // An already-installed image may jump straight to verification.
-    const writeStep = job.mode !== "verify" && i === names.length - 2;
+    const writeStep = !diagnosing && job.mode !== "verify" && i === names.length - 2;
     const completed = i + 1 < current && (!writeStep || job.written);
     const node = el("li", i + 1 === current ? "current" : completed ? "past" : "", name);
     if (i + 1 === current) node.setAttribute("aria-current", "step");
@@ -4014,11 +4025,13 @@ function renderFirmwareView() {
   const curPatchVer = hasPatchVer ? caps.patch_version : 0;
   const patched = !sim && dev.state === "connected" && dev.realtime === true && hasPatchVer;
   const inDfu = !sim && !!(probe && probe.dfu_present);
+  const driverMismatch = !sim && dev.state !== "connected" && (!!probe?.screen_driver_mismatch
+    || (!inDfu && dev.error_code === "SCREEN_DRIVER_MISMATCH"));
   const conflict = inDfu && dev.state === "connected";
   const checking = firmwareChecking && !running;
   const unstable = !sim && !inDfu && screenReconnectPaused(st);
   const transferIssue = !sim && !inDfu && (dev.display_trace?.first_error || dev.dual_hid?.error);
-  const blocked = checking || conflict || unstable || !!(probe?.error || probe?.dfu_error);
+  const blocked = checking || conflict || driverMismatch || unstable || !!(probe?.error || probe?.dfu_error);
   const build = !inDfu && dev.state === "connected" ? firmwareBuild(dev.build) : "";
   const currentRelease = firmwareRelease(curPatchVer);
   const official = patched && caps.proto_version === 2 && firmwareFeaturesMatch(currentRelease, caps)
@@ -4090,12 +4103,14 @@ function renderFirmwareView() {
     emblemCls = "warn";
     emblemSvg = FW_EMBLEM_SVG.usb;
   } else if (running) {
-    titleText = baseline ? "正在恢复官方基准" : verifying ? "正在验证显示" : job.mode === "restore" ? "正在恢复原机固件"
+    titleText = job.rescue ? "正在救砖" : baseline ? "正在恢复官方基准" : verifying ? "正在验证显示" : job.mode === "restore" ? "正在恢复原机固件"
       : job.force ? `正在安装 V${targetVersion} 正式版` : `正在更新至 V${targetVersion} 实时补丁`;
     if (job.prompt?.kind === "confirm_write") {
       titleText = "等待确认写入";
       descText = "请核对下方的固件版本，确认前不会擦写屏幕。";
-    } else if (phase === "display") descText = "固件已启动，正在检查当前页面能否稳定显示。";
+    } else if (phase === "driver") descText = "仅为屏幕配置系统驱动，请确认 Windows 管理员授权。";
+    else if (job.rescue && job.step <= 2) descText = "请保持供电，正在检查驱动并等待屏幕正常启动。";
+    else if (phase === "display") descText = "固件已启动，正在检查当前页面能否稳定显示。";
     else if (phase === "trial") descText = "固件已启动，请保持连接，等待自动验证。";
     else if (phase === "reconnect") descText = "请保持供电，屏幕恢复连接后会自动继续。";
     else if (verifying) descText = "本次不刷写固件，连接稳定后会启动当前页面。";
@@ -4104,6 +4119,11 @@ function renderFirmwareView() {
     else descText = "请保持 USB 有线连接，期间屏幕会短暂熄灭并自动重启，请勿拔掉数据线。";
     emblemCls = job.prompt ? "accent" : "accent busy";
     emblemSvg = job.prompt ? FW_EMBLEM_SVG.usb : FW_EMBLEM_SVG.busy;
+  } else if (driverMismatch) {
+    titleText = "请恢复屏幕的 USB 输入设备驱动";
+    descText = "点击「一键救砖」恢复屏幕驱动。Windows 会请求管理员授权，无需重刷固件。";
+    emblemCls = "err";
+    emblemSvg = FW_EMBLEM_SVG.warn;
   } else if (conflict) {
     titleText = "屏幕连接状态不一致";
     descText = "同时检测到正常连接和升级模式，请保持连接，稍后再点「检查更新」。";
@@ -4114,6 +4134,11 @@ function renderFirmwareView() {
     descText = probe.error || probe.dfu_error;
     emblemCls = "warn";
     emblemSvg = FW_EMBLEM_SVG.warn;
+  } else if (job?.rescue && result?.mode === "connected" && result.type === "done" && !inDfu && idle) {
+    titleText = "屏幕已恢复通信";
+    descText = "本次未写入固件。可启动显示服务，检查当前屏幕。";
+    emblemCls = "ok";
+    emblemSvg = FW_EMBLEM_SVG.ok;
   } else if (unstable) {
     titleText = "屏幕反复断开，已暂停自动重连";
     descText = "请保持供电，待屏幕稳定后再验证显示。";
@@ -4126,10 +4151,10 @@ function renderFirmwareView() {
     emblemSvg = FW_EMBLEM_SVG.warn;
   } else if (inDfu) {
     const needsDriver = probe.dfu_problem === 28;
-    const problem = probe.dfu_problem != null && !needsDriver;
+    const problem = !!probe.dfu_problem && !needsDriver;
     titleText = "屏幕处于升级模式";
     descText = problem ? "升级接口暂未就绪，请保持供电并检查 Windows 设备管理器。"
-      : needsDriver ? "请保持供电。仅继续安装固件时需要为升级接口安装 WinUSB。"
+      : needsDriver ? "请保持供电。如需使用升级接口，Windows 会提示授权安装 WinUSB。"
       : "请勿反复刷写。保持供电静置约 3 分钟，恢复画面后再连续通电至少 2 分钟。";
     emblemCls = "warn";
     emblemSvg = FW_EMBLEM_SVG.warn;
@@ -4288,7 +4313,10 @@ function renderFirmwareView() {
   renderFirmwareActivity(probe);
 
   $("#fw-btn-refresh").disabled = checking || running;
-  const canVerify = supported && !checking && !running && !sim && !conflict && !baselineCurrent
+  btnRestore.classList.toggle("hidden", running || sim);
+  btnRestore.classList.toggle("primary", driverMismatch || inDfu || unstable);
+  $("#fw-btn-driver-help").classList.toggle("hidden", running || checking || !driverMismatch);
+  const canVerify = supported && !checking && !running && !sim && !conflict && !baselineCurrent && !driverMismatch
     && (inDfu || unstable || (idle ? idlePatchReady : !isStock && (!patched || official)));
   const verifyButton = $("#fw-btn-verify"), hint = $("#fw-verify-hint");
   const switchPage = quickReady && st.runner.visible === false;
@@ -4319,7 +4347,7 @@ function renderFirmwareView() {
   btnPatch.disabled = !showCta || !supported || sim || running;
 
   const canContinue = inDfu && !blocked && !waiting && (probe.dfu_problem == null || probe.dfu_problem === 28);
-  $("#fw-maint-preview").textContent = canContinue ? "可继续未完成的安装" : "指定补丁版本或恢复原厂";
+  $("#fw-maint-preview").textContent = canContinue ? "可继续未完成的安装" : "补丁版本与救砖方式";
   $("#fw-continue-row").classList.toggle("hidden", !canContinue);
   $("#fw-btn-continue").disabled = !supported || running || !canContinue;
   const versionSelect = $("#fw-version"), versionButton = $("#fw-btn-version");
@@ -4338,7 +4366,7 @@ function renderFirmwareView() {
   versionSelect.disabled = running || checking;
   const selected = Number(versionSelect.value);
   const compatible = firmwareFits(firmwareRelease(selected), build);
-  versionButton.disabled = !supported || sim || running || checking || conflict || waiting || !compatible
+  versionButton.disabled = !supported || sim || running || checking || conflict || driverMismatch || waiting || !compatible
     || !!(probe?.error || probe?.dfu_error) || (inDfu && !canContinue);
   versionButton.textContent = `强制刷入 V${selected}`;
   const noV3 = !!build && !firmwareFits(firmwareRelease(3), build);
@@ -4358,18 +4386,18 @@ function renderFirmwareView() {
     }
   }
 
-  if (btnRestore) btnRestore.disabled = !supported || sim || running || blocked || (!canBackupFreeRestore && validBackups.length === 0);
   const hasBaseline = probe?.supports_baseline_restore === true && probe.baseline_targets?.some(item => FW_BASELINE_LABELS.has(item.name));
-  $("#fw-baseline-row").classList.toggle("hidden", !hasBaseline);
-  $("#fw-btn-baseline").disabled = !hasBaseline || !supported || sim || running || checking || conflict || waiting
-    || !!(probe?.error || probe?.dfu_error) || (inDfu && !canContinue);
-
-  const showRestorePicker = supported && !sim && (validBackups.length > 0 || !!S.fwCustomBackupDir || canBackupFreeRestore);
+  btnRestore.disabled = !supported || sim || running || checking || conflict || !!(probe?.error || probe?.dfu_error)
+    || (inDfu && probe.dfu_problem != null && probe.dfu_problem !== 28 && probe.dfu_problem !== 0);
+  const showRestorePicker = supported && !sim && !driverMismatch && !conflict && !unstable && !waiting
+    && (validBackups.length > 0 || !!S.fwCustomBackupDir || canBackupFreeRestore || hasBaseline);
   if (showRestorePicker && bkPick && bkSelect) {
     const prev = bkSelect.value;
     const opts = [];
     const addOpt = (val, text) => { const op = el("option", null, text); op.value = val; opts.push(op); };
-    addOpt("auto", "自动选择（推荐）");
+    addOpt("rescue", "自动诊断（推荐）");
+    if (canBackupFreeRestore || validBackups.length) addOpt("auto", "恢复原厂 · 自动匹配备份");
+    if (hasBaseline) addOpt("baseline", "恢复官方基准");
     for (const b of validBackups) {
       const label = b.target === "custom_stock" ? `自定义原厂 · ${b.build_string || b.target}` : (b.build_string || b.target);
       addOpt(`backup:${b.path}`, `本机备份：${b.name}（${label}）`);
@@ -4383,12 +4411,13 @@ function renderFirmwareView() {
     if (bkSelect.children.length !== opts.length || opts.some((opt, index) =>
       bkSelect.children[index].value !== opt.value || bkSelect.children[index].textContent !== opt.textContent)) {
       bkSelect.replaceChildren(...opts);
-      bkSelect.value = prev && opts.some(o => o.value === prev) ? prev : "auto";
+      bkSelect.value = prev && opts.some(o => o.value === prev) ? prev : "rescue";
     }
     bkPick.classList.remove("hidden");
     bkSelect.disabled = running;
     if (btnPickBk) btnPickBk.disabled = running;
   } else if (bkPick) {
+    if (!running && bkSelect) bkSelect.value = "rescue";
     bkPick.classList.add("hidden");
   }
   updateRestoreHint();
@@ -4400,7 +4429,7 @@ function renderFirmwareView() {
     $("#fw-log-details").classList.add("hidden");
   } else {
     const stepLabels = firmwareSteps(job);
-    const totalSteps = job.total || stepLabels.length;
+    const totalSteps = stepLabels.length;
     const stepIdx = Math.max(0, Math.min(totalSteps, job.step || 0));
     const humanTitle = FW_PHASE_TITLES[phase] || stepLabels[stepIdx - 1] || job.title || "正在准备…";
     renderFirmwareSteps(job, stepIdx);
@@ -4427,7 +4456,7 @@ function renderFirmwareView() {
 
     const promptBox = $("#fw-prompt");
     const wrongTarget = job.prompt?.kind === "confirm_write" && !firmwareWriteMatches(job);
-    const promptState = [wrongTarget, S.zadigRunning, probe?.zadig_bundled, targetVersion].join("/");
+    const promptState = [wrongTarget, targetVersion].join("/");
     // Status polling must not replace a focused button or collapse an open verification sheet.
     if (!job.prompt || !job.active) {
       renderedPrompt = null;
@@ -4440,11 +4469,6 @@ function renderFirmwareView() {
       const children = [];
       if (wrongTarget) {
         children.push(el("h4", null, "写入目标与本次选择不符"), el("p", null, "请取消并重新检查屏幕状态。"));
-      } else if (pr.kind === "zadig" && Array.isArray(det.steps)) {
-        children.push(el("h4", null, "请为屏幕升级接口安装 WinUSB"), el("p", null, "请勿更换键盘或其他设备的驱动。"));
-        const ol = el("ol", "fw-zadig-steps");
-        for (const s of det.steps) ol.append(el("li", null, s));
-        children.push(ol);
       } else if (pr.kind === "confirm_write") {
         const isRestore = det.mode === "restore";
         const heading = baseline ? `将恢复到${firmwareBaselineLabel(det)}` : isRestore ? "准备恢复这台设备的原厂固件"
@@ -4504,49 +4528,6 @@ function renderFirmwareView() {
       const mkBtn = (cls, text, fn) => { const b = el("button", cls, text); b.type = "button"; b.onclick = fn; return b; };
       if (wrongTarget) {
         actRow.append(mkBtn("pill ghost", "取消", () => replyFirmware("cancel")));
-      } else if (pr.kind === "zadig") {
-        const bundled = !!det.bundled || !!(probe && probe.zadig_bundled);
-        if (bundled) {
-          const openBtn = mkBtn(
-            "pill fw-cta",
-            S.zadigRunning ? "正在运行驱动工具…" : "打开内置驱动工具",
-            async () => {
-              if (S.zadigRunning) return;
-              const promptId = pr.id;
-              S.zadigRunning = true;
-              renderFirmwareView();
-              try {
-                const res = await window.neos.openZadig();
-                if (res && res.ok && res.exited) {
-                  if (S.fwJob && S.fwJob.active && S.fwJob.prompt && S.fwJob.prompt.id === promptId) {
-                    S.zadigRunning = false;
-                    await replyFirmware("continue");
-                    return;
-                  }
-                } else if (res && res.error) {
-                  toast(res.error, !res.canceled);
-                }
-              } catch (e) {
-                toast(`无法启动内置 Zadig：${errMessage(e)}`, true);
-              } finally {
-                S.zadigRunning = false;
-                renderFirmwareView();
-              }
-            }
-          );
-          openBtn.disabled = !!S.zadigRunning;
-          actRow.append(
-            openBtn,
-            mkBtn("pill", "已安装，继续", () => replyFirmware("continue")),
-            mkBtn("pill ghost", "取消", () => replyFirmware("cancel")),
-          );
-        } else {
-          actRow.append(
-            mkBtn("pill", "下载 Zadig", () => window.neos.openZadig()),
-            mkBtn("pill fw-cta", "已安装，继续", () => replyFirmware("continue")),
-            mkBtn("pill ghost", "取消", () => replyFirmware("cancel")),
-          );
-        }
       } else if (pr.kind === "aula_hub") {
         actRow.append(
           mkBtn("pill fw-cta", "已退出，继续", () => replyFirmware("continue")),
@@ -4671,7 +4652,7 @@ function renderFirmwareView() {
       : (probe && probe.toolchain_ready ? "本地 Arm GNU 工具链已就绪" : "按需准备工具链"));
     addE("刷写驱动", probe && probe.platform === "darwin"
       ? "macOS 原生免驱"
-      : (probe && probe.zadig_bundled ? "内置离线 Zadig 2.9" : "需安装 WinUSB（Zadig）"));
+      : "Windows 系统驱动 · 按需安装");
     addE("备份目录", (probe && probe.default_backup_dir) || "~/Tools/aula_neos75_backup");
     if (probe && probe.aula_hub_running) addE("提醒", "检测到 Aula Hub 正在运行，更新前请先退出");
   }
@@ -4715,14 +4696,17 @@ function renderFirmwareView() {
 async function startFirmware(mode, extra = {}) {
   if (!window.neos || !window.neos.firmwareStart) return;
   const verifying = mode === "verify";
-  const baseline = extra.restoreSource === "baseline";
+  const recovery = mode === "restore" ? $("#fw-backup-select").value || "rescue" : "";
+  const baseline = recovery === "baseline";
+  const rescue = recovery === "rescue";
+  if (mode === "restore" && !rescue && (S.fwProbe?.screen_driver_mismatch || S.status?.device?.error_code === "SCREEN_DRIVER_MISMATCH")) return;
   if (extra.restoreSource !== undefined && (!baseline || mode !== "restore" || extra.backupDir !== undefined)) return;
   const version = extra.targetVersion;
   const force = version !== undefined;
   if (force && (mode !== "patch" || version !== Number($("#fw-version").value)
       || !FW_RELEASES.some(item => item.version === version))) return;
   if (!force && extra.force) return;
-  const button = $(baseline ? "#fw-btn-baseline" : verifying ? (extra.full ? "#fw-btn-full" : "#fw-btn-verify") : mode === "restore" ? "#fw-btn-restore"
+  const button = $(verifying ? (extra.full ? "#fw-btn-full" : "#fw-btn-verify") : mode === "restore" ? "#fw-btn-restore"
     : force ? "#fw-btn-version" : extra.continueDfu ? "#fw-btn-continue" : "#fw-btn-patch");
   if (button.disabled) return;
   if (verifying && button.dataset.quickSession) {
@@ -4740,7 +4724,7 @@ async function startFirmware(mode, extra = {}) {
   const expectDfu = !verifying && !!S.fwProbe?.dfu_present;
   const previousDevice = S.status?.device;
   const expectedBuild = !expectDfu && previousDevice?.state === "connected" ? firmwareBuild(previousDevice.build) : "";
-  if (expectDfu || force || baseline) {
+  if (expectDfu || force || mode === "restore") {
     // DFU can time out without any HID event. Don't turn "continue" into
     // a request to put a newly booted screen back in upgrade mode.
     const selection = $("#fw-backup-select")?.value;
@@ -4753,7 +4737,7 @@ async function startFirmware(mode, extra = {}) {
       toast("屏幕连接或目标版本已变化，请重新确认。", true);
       return;
     }
-    if (mode === "restore" && !baseline && selection !== $("#fw-backup-select")?.value) {
+    if (mode === "restore" && (selection || "rescue") !== ($("#fw-backup-select")?.value || "rescue")) {
       toast("备份列表已变化，请重新选择恢复来源。", true);
       return;
     }
@@ -4769,7 +4753,10 @@ async function startFirmware(mode, extra = {}) {
     opts.restoreSource = "baseline";
   } else if (mode === "restore") {
     const sel = ($("#fw-backup-select") && $("#fw-backup-select").value) || "auto";
-    if (sel === "unpatch") {
+    if (rescue) {
+      opts.rescue = true;
+      opts.restoreSource = "auto";
+    } else if (sel === "unpatch") {
       opts.restoreSource = "unpatch";
     } else if (sel.startsWith("backup:") || sel.startsWith("custom:")) {
       opts.restoreSource = "backup";
@@ -4780,7 +4767,7 @@ async function startFirmware(mode, extra = {}) {
   }
   S.fwJob = {
     active: true, writing: false, mode, targetVersion: mode === "patch" ? version ?? LATEST_FIRMWARE_PATCH_VERSION : undefined,
-    force, expectedBuild, restoreSource: opts.restoreSource, step: 0,
+    force, expectedBuild, rescue, restoreSource: opts.restoreSource, step: 0,
     total: verifying ? FW_STEP_LABELS_VERIFY.length : mode === "restore" ? 5 : 6,
     title: baseline ? "准备恢复官方基准…" : verifying ? "准备验证显示…"
       : mode === "restore" ? "准备恢复原机固件…" : "准备更新屏幕固件…",
@@ -4840,6 +4827,7 @@ function handleFirmwareEvent(evt) {
       j.active = true; j.writing = false; j.mode = evt.mode || j.mode; j.total = evt.total || j.total; j.result = null;
       j.written = false;
       j.targetVersion = evt.targetVersion ?? j.targetVersion;
+      j.rescue = evt.rescue ?? j.rescue;
       j.restoreSource = evt.restoreSource ?? j.restoreSource;
       j.force = evt.force ?? j.force;
       break;
@@ -4847,7 +4835,8 @@ function handleFirmwareEvent(evt) {
       j.step = evt.step || j.step; j.total = evt.total || j.total; j.title = evt.title || j.title; j.progress = null;
       break;
     case "progress":
-      if (j.mode !== "verify" && ["flash", "boot", "trial", "reconnect", "display"].includes(evt.phase)) j.writing = true;
+      if (evt.phase === "driver") j.writing = evt.percent !== 100;
+      if (j.mode !== "verify" && !(j.rescue && j.step <= 2) && ["flash", "boot", "trial", "reconnect", "display"].includes(evt.phase)) j.writing = true;
       if (evt.phase === "flash" && evt.percent >= 98) j.written = true;
       j.progress = { phase: evt.phase, percent: evt.percent, detail: evt.detail || "" };
       break;
@@ -4863,7 +4852,9 @@ function handleFirmwareEvent(evt) {
       j.lastPhase = j.progress?.phase;
       j.finishedAt = Date.now();
       j.active = false; j.writing = false; j.prompt = null; j.progress = null; j.result = evt;
-      if (evt.mode === "awaiting_boot") toast("请保持供电，等待屏幕启动。");
+      if (j.mode === "restore") $("#fw-backup-select").value = "rescue";
+      if (j.rescue && evt.type === "done" && evt.mode === "connected") toast("屏幕已恢复通信，未写入固件。");
+      else if (evt.mode === "awaiting_boot") toast("请保持供电，等待屏幕启动。");
       else if (evt.type === "error") toast(j.mode === "verify" ? "显示未验证通过，请查看详情" : "屏幕固件操作未完成，请查看详情", true);
       else if (evt.mode !== "cancelled") toast("正在核对屏幕状态。");
       void refreshFirmwareStatus("finished");
@@ -4931,7 +4922,7 @@ function renderFaqView() {
     const reset = el("button", "pill", "清空筛选");
     reset.type = "button";
     reset.addEventListener("click", () => { S.faqQuery = ""; S.faqCat = "all"; renderFaqView(); });
-    empty.append(el("div", "dim", `没有找到包含「${S.faqQuery}」的条目，可以换个关键词（如 ZG06、原厂、2.4G、Zadig）或复制诊断信息反馈。`), reset);
+    empty.append(el("div", "dim", `没有找到包含「${S.faqQuery}」的条目，可以换个关键词（如 ZG06、原厂、2.4G、驱动）或复制诊断信息反馈。`), reset);
     list.replaceChildren(empty);
     return;
   }
@@ -5490,6 +5481,7 @@ function wire() {
   $("#btn-copy-diag").addEventListener("click", () => copyDiagnosticReport());
   $("#btn-log-faq").addEventListener("click", () => openFaq(null));
   $("#fw-btn-refresh").onclick = () => refreshFirmwareStatus();
+  $("#fw-btn-driver-help").onclick = () => openFaq("screen-driver");
   $("#fw-btn-export").onclick = exportFirmwareTrace;
   $("#fw-errors-only").onchange = () => renderFirmwareActivity(S.fwProbe);
   $("#fw-btn-issues").onclick = showFirmwareIssues;
@@ -5503,8 +5495,7 @@ function wire() {
   $("#fw-version").onchange = () => renderFirmwareView();
   $("#fw-btn-version").onclick = () => startFirmware("patch", { targetVersion: Number($("#fw-version").value) });
   $("#fw-btn-restore").onclick = () => startFirmware("restore");
-  $("#fw-btn-baseline").onclick = () => startFirmware("restore", { restoreSource: "baseline" });
-  $("#fw-backup-select").onchange = () => updateRestoreHint();
+  $("#fw-backup-select").onchange = () => { updateRestoreHint(); $("#fw-btn-restore").scrollIntoView({ block: "nearest" }); };
   $("#fw-btn-pick-backup").onclick = async () => {
     const dir = await window.neos.pickFolder();
     if (!dir) return;
