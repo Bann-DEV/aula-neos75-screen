@@ -505,7 +505,7 @@ class Service:
         entry = _q(query, "entry")
         if not entry:
             raise ApiError(400, "entry is required")
-        label = _q(query, "label", "Page 7")
+        label = _q(query, "label", self.engine.page_label(0))
         width = int(_q(query, "width", "480") or 480)
         if self.engine.previewer is None:
             raise ApiError(503, "previews are disabled")

@@ -276,7 +276,7 @@ const url = (path, params = {}) => {
   const q = new URLSearchParams({ ...params, token: S.token });
   return `${S.base}${path}?${q}`;
 };
-const previewUrl = (entry, label, width = 480) => url("/api/preview", { entry, label, width });
+const previewUrl = (entry, label = labelOf(0), width = 480) => url("/api/preview", { entry, label, width });
 
 let toastTimer = null;
 function toast(message, error = false) {
@@ -306,7 +306,7 @@ function joinEntry(name, options) {
   return parts.length ? `${name}?${parts.join("&")}` : name;
 }
 const widget = name => S.widgets.find(w => w.name === name);
-const labelOf = i => `Page ${STOCK + 1 + i}`;
+const labelOf = i => `Page ${(S.pages[0]?.position ?? STOCK + 1) + i}`;
 
 // --- official artwork ------------------------------------------------------------------------------------
 const artUrl = file => S.info?.art ? `${S.info.art}/${encodeURIComponent(file)}` : null;
@@ -1597,9 +1597,10 @@ function buildLibraryCard(w, used, full) {
   const preview = el("button", "card-preview");
   preview.type = "button";
   preview.setAttribute("aria-label", `预览 ${w.title}`);
+  const src = previewUrl(w.name, labelOf(0), 240);
   let image = libraryThumbs.get(w);
-  if (!image || image.querySelector(".failed")) {
-    image = thumb(previewUrl(w.name, "Page 7", 240));
+  if (image?.querySelector("img:not(.failed)")?.src !== src) {
+    image = thumb(src);
     libraryThumbs.set(w, image);
   }
   preview.append(image);
@@ -1944,7 +1945,7 @@ function createCropController(cfg) {
     }
     if (stripEl) stripEl.classList.toggle("hidden", isFull);
     if (pillEl) {
-      pillEl.textContent = state.label || "Page 7";
+      pillEl.textContent = state.label || labelOf(0);
       pillEl.classList.toggle("hidden", cfg.mode === "page5" || !state.pill);
     }
   }
@@ -2061,7 +2062,7 @@ function createCropController(cfg) {
     state.full = !!next.full;
     state.fit = next.fit === "contain" ? "contain" : "cover";
     state.pill = next.pill !== false;
-    state.label = next.label || "Page 7";
+    state.label = next.label || labelOf(0);
     state.speed = clampNum(Number(next.speed) || 1, 0.25, 4);
     state.zoom = parseCropFloat(next.zoom, 1, 1, 4);
     state.cx = parseCropFloat(next.cx, 0.5, 0, 1);

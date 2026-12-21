@@ -113,7 +113,7 @@ const screenRules = (() => {
       if (!preview.open) return;
       if (!scene) {
         const img = el("img");
-        img.src = previewUrl(step.target, "Page 7");
+        img.src = previewUrl(step.target);
         img.alt = "屏保预览";
         box.append(img);
         return;

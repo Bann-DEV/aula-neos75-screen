@@ -88,7 +88,7 @@ The screen is opened only while the runner runs; `stop` releases it for other to
 
 `settings.skip_stock_pages` 默认为 `false`。可用 `neos75ctl settings skip_stock_pages=true --json` 开启，修改时会重启正在运行的实时显示。
 固件支持 `device.capabilities.knob_takeover` 时，`runner.skip_stock_pages` 为真表示服务正在接管翻页，所有已选页面共用一个实时槽位（`runner.paged=false`），不使用固件的分页面预览缓存。
-页码仍从 Page 7 开始，默认翻页和映射的上一页、下一页均在已选列表内循环。其他旋钮动作保持原设置。固件不支持接管时保留偏好，沿用原厂循环。
+跳过原厂页时，已选页面从 Page 1 开始编号，默认翻页和映射的上一页、下一页均在已选列表内循环。其他旋钮动作保持原设置。固件不支持接管时保留偏好，沿用原厂循环和从 Page 7 开始的编号。
 
 `GET /api/knobs` 的 `status.capabilities` 返回平台标识 `platform` 和布尔值。
 `screen_turn` 表示可使用固件接管，当前设备是否支持见 `firmware_takeover`。
@@ -107,7 +107,7 @@ VIA 增强模式在所选层改用专用 F 键，监听需要输入监控，拦�
 锁移除且 1.5 秒去重窗口结束后，新唤醒通知可以重试。真机恢复复用设备重连流程，等待约 20 秒的开机静默期后重新握手。
 
 Entries: a widget name plus options as a query string, `neos_photo?src=D:/a.jpg&full=1` (spaces as `%20`).
-Labels: index 0 is "Page 7" (the stock pages are 1-6).
+页面列表返回的 `position` 和 `label` 对应当前显示页码，`neos75ctl pages` 也按此编号操作。API 的 `index`、添加位置和移动位置始终从 0 开始。
 
 页面可在 `neos75:options` 中分别声明独立开关，再用 `neos75:variants` 指定组合预设。
 选项的 `aliases` 可将旧值映射为一组选项。已保存的 `entry` 保持原样，`options` 和 `variant_label` 反映展开后的设置。

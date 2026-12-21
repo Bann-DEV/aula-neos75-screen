@@ -1,7 +1,7 @@
 """`screenctl`: control the screen service from a terminal or an agent. Every command takes `--json` for
 machine-readable output (one JSON document; `events` prints one JSON object per line).
 
-Pages are numbered as on the screen: the stock pages are 1-6, yours are Page 7..14. Commands that change
+Pages are numbered as on the screen: from Page 7 by default or Page 1 when skipping stock pages. Commands that change
 the page selection work without the service too (they edit the selection file, which a running service
 follows); everything about the live screen needs `neos75d`.
 """
@@ -59,7 +59,7 @@ def cmd_status(args: argparse.Namespace) -> None:
         settings = Settings.load()
         data = {
             "service": None,
-            "pages": catalog.selection(library.load(pages_file()), settings.dirs),
+            "pages": _offline_selection(library.load(pages_file()), settings),
             "settings": settings.to_dict(),
             "paths": {
                 "root": str(library.ROOT),
@@ -91,7 +91,7 @@ def cmd_status(args: argparse.Namespace) -> None:
 
 def _pages_text(pages: list[dict]) -> str:
     rows = [f"  {p['label']:8} {p['entry']}  —  {p['title']}" for p in pages]
-    return "旋钮页面（Page 1-6 为原厂页）:\n" + "\n".join(rows)
+    return "旋钮页面\n" + "\n".join(rows)
 
 
 # --- library and selection -------------------------------------------------------------------------------
@@ -125,29 +125,35 @@ def cmd_widgets(args: argparse.Namespace) -> None:
     _out(args, items, text)
 
 
-def _entries(api: Client | None) -> list[str]:
+def _offline_selection(entries: list[str], settings: Settings) -> list[dict]:
+    return catalog.selection(entries, settings.dirs, skip_stock_pages=settings.skip_stock_pages)
+
+
+def _selection(api: Client | None) -> list[dict]:
     if api is not None:
-        return [p["entry"] for p in api.get("/api/pages")]
-    return library.load(pages_file())
+        return api.get("/api/pages")
+    return _offline_selection(library.load(pages_file()), Settings.load())
 
 
 def _save(api: Client | None, entries: list[str]) -> list[dict]:
     if api is not None:
         return api.put("/api/pages", {"pages": entries})
-    library.save(pages_file(), entries, Settings.load().dirs)
-    return catalog.selection(entries, Settings.load().dirs)
+    settings = Settings.load()
+    library.save(pages_file(), entries, settings.dirs)
+    return _offline_selection(entries, settings)
 
 
-def _slot(value: str, entries: list[str], insert: bool = False) -> int:
-    """`Page 9`, `9` (a page number on the screen, 7..14) or an entry name -> list index."""
+def _slot(value: str, pages: list[dict], insert: bool = False) -> int:
+    """Resolve a displayed page number or an entry name against the same selection snapshot."""
     text = value.strip().lower().removeprefix("page").strip()
     if text.isdigit():
-        index = int(text) - library.STOCK_PAGES - 1
-        limit = len(entries) + (1 if insert else 0)
+        first = pages[0]["position"]
+        index = int(text) - first
+        limit = len(pages) + (1 if insert else 0)
         if not 0 <= index < limit:
-            raise CliError(f"page {value}: your pages are Page {library.STOCK_PAGES + 1}"
-                           f"..Page {library.STOCK_PAGES + limit}", EXIT_USAGE)
+            raise CliError(f"page {value}: your pages are Page {first}..Page {first + limit - 1}", EXIT_USAGE)
         return index
+    entries = [p["entry"] for p in pages]
     if value in entries:
         return entries.index(value)
     matches = [i for i, e in enumerate(entries) if catalog.split(e)[0] == value]
@@ -158,10 +164,10 @@ def _slot(value: str, entries: list[str], insert: bool = False) -> int:
 
 def cmd_pages(args: argparse.Namespace) -> None:
     api = _client(required=False)
-    entries = _entries(api)
+    pages = _selection(api)
+    entries = [p["entry"] for p in pages]
     action = args.action
     if action == "show":
-        pages = catalog.selection(entries, Settings.load().dirs)
         _out(args, pages, _pages_text(pages))
         return
     if action == "set":
@@ -169,30 +175,30 @@ def cmd_pages(args: argparse.Namespace) -> None:
     elif action == "add":
         if len(args.items) != 1:
             raise CliError("pages add ENTRY [--at PAGE]", EXIT_USAGE)
-        at = _slot(args.at, entries, insert=True) if args.at else len(entries)
+        at = _slot(args.at, pages, insert=True) if args.at else len(entries)
         new = entries[:at] + [args.items[0]] + entries[at:]
     elif action == "remove":
         if len(args.items) != 1:
             raise CliError("pages remove PAGE|ENTRY", EXIT_USAGE)
         new = list(entries)
-        new.pop(_slot(args.items[0], entries))
+        new.pop(_slot(args.items[0], pages))
     elif action == "move":
         if len(args.items) != 2:
             raise CliError("pages move PAGE TO_PAGE", EXIT_USAGE)
         new = list(entries)
-        item = new.pop(_slot(args.items[0], entries))
-        new.insert(_slot(args.items[1], entries), item)
+        item = new.pop(_slot(args.items[0], pages))
+        new.insert(_slot(args.items[1], pages), item)
     elif action == "replace":
         if len(args.items) != 2:
             raise CliError("pages replace PAGE ENTRY", EXIT_USAGE)
-        index = _slot(args.items[0], entries)
+        index = _slot(args.items[0], pages)
         new = list(entries)
         new[index] = args.items[1]
     elif action == "options":
         if not args.items:
             raise CliError("pages options PAGE key=value ...", EXIT_USAGE)
-        index = _slot(args.items[0], entries)
-        page = catalog.selection([entries[index]], Settings.load().dirs)[0]
+        index = _slot(args.items[0], pages)
+        page = pages[index]
         name, options = page["name"], page["options"]
         for pair in args.items[1:]:
             key, sep, value = pair.partition("=")
@@ -219,9 +225,11 @@ def cmd_preview(args: argparse.Namespace) -> None:
         png = api.preview(args.entry, label=args.label, width=args.width, fresh=args.fresh)
     else:
         from .preview import Previewer, thumbnail
-        previewer = Previewer(None, Settings.load().dirs, log=lambda *_: None)
+        settings = Settings.load()
+        label = args.label if args.label is not None else library.page_label(0, skip_stock_pages=settings.skip_stock_pages)
+        previewer = Previewer(None, settings.dirs, log=lambda *_: None)
         try:
-            png = thumbnail(previewer.render(args.entry, label=args.label), args.width)
+            png = thumbnail(previewer.render(args.entry, label=label), args.width)
         finally:
             previewer.close()
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -728,7 +736,8 @@ def cmd_check(args: argparse.Namespace) -> None:
     if custom_dir != library.CUSTOM_DIR and custom_dir not in extra_dirs:
         extra_dirs.insert(0, custom_dir)
     try:
-        report = check(args.entry, Path(args.output) if args.output else None, label=args.label,
+        label = args.label if args.label is not None else _selection(api)[0]["label"]
+        report = check(args.entry, Path(args.output) if args.output else None, label=label,
                        dirs=extra_dirs, sample_overrides=overrides)
     except ValueError as exc:
         raise CliError(str(exc), EXIT_USAGE) from exc
@@ -783,11 +792,12 @@ def cmd_custom_list(args: argparse.Namespace) -> None:
 def cmd_custom_delete(args: argparse.Namespace) -> None:
     from .check import delete_page
     api = _client(required=False)
-    entries = _entries(api)
+    pages = _selection(api)
+    entries = [p["entry"] for p in pages]
     stem = args.name[:-5] if args.name.endswith(".html") else args.name
     in_cycle = [i for i, e in enumerate(entries) if catalog.split(e)[0] == stem]
     if in_cycle and not args.force:
-        labels = ", ".join(library.page_label(i) for i in in_cycle)
+        labels = ", ".join(pages[i]["label"] for i in in_cycle)
         raise CliError(f"{stem!r} is currently in the knob cycle ({labels}); remove it from pages first or pass --force",
                        EXIT_USAGE)
     remaining = [e for i, e in enumerate(entries) if i not in in_cycle]
@@ -1153,7 +1163,7 @@ def _parser() -> argparse.ArgumentParser:
     pv = add("preview", cmd_preview, "render a page to PNG (sample data)")
     pv.add_argument("entry", help="widget name with optional ?options, or a path to an .html file")
     pv.add_argument("-o", "--output")
-    pv.add_argument("--label", default="Page 7")
+    pv.add_argument("--label")
     pv.add_argument("--width", type=int, default=480)
     pv.add_argument("--fresh", action="store_true", help="ignore the cache")
     pv.add_argument("--offline", action="store_true", help="render in this process, not in the service")
@@ -1295,7 +1305,7 @@ def _parser() -> argparse.ArgumentParser:
     ck = add("check", cmd_check, "load a page offline via Chrome/Edge CDP and report problems (+ PNG with -o)")
     ck.add_argument("entry")
     ck.add_argument("-o", "--output")
-    ck.add_argument("--label", default="Page 7")
+    ck.add_argument("--label")
     ck.add_argument("--data", help='JSON object overriding sample DATA fields (e.g. \'{"cpu":98}\')')
 
     cu = sub.add_parser("custom", help="manage custom screen pages (list, dir, new, delete, dirs)", parents=[group_common])

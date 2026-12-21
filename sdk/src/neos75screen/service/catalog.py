@@ -475,7 +475,7 @@ def join(name: str, options: dict[str, str] | None = None) -> str:
     return name + ("?" + urlencode(options, safe=":/\\,", quote_via=quote) if options else "")
 
 
-def selection(entries: Sequence[str], dirs: Sequence[Path] = ()) -> list[dict]:
+def selection(entries: Sequence[str], dirs: Sequence[Path] = (), *, skip_stock_pages: bool = False) -> list[dict]:
     """The selected pages with their knob position label and title."""
     library_ = library.widgets(dirs)
     out = []
@@ -487,7 +487,8 @@ def selection(entries: Sequence[str], dirs: Sequence[Path] = ()) -> list[dict]:
         variant_label = active_variant_label(options, info) if info else None
         if info:
             options = _expand_aliases(options, info)
-        out.append({"entry": entry, "name": name, "options": options, "label": library.page_label(i),
-                    "position": library.STOCK_PAGES + 1 + i, "title": title, "known": path is not None,
+        position = library.page_number(i, skip_stock_pages=skip_stock_pages)
+        out.append({"entry": entry, "name": name, "options": options, "label": f"Page {position}",
+                    "position": position, "title": title, "known": path is not None,
                     "variant_label": variant_label})
     return out

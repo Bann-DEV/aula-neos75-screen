@@ -581,7 +581,7 @@ class Engine:
             library.save(self.config, entries, self.settings.dirs)
             self._selection_stamp = self._stamp()
             self._sync_cycle_topics(entries)
-        selection = catalog.selection(entries, self.settings.dirs)
+        selection = self.selection(entries)
         self.bus.publish("selection", {"pages": selection})
         runner = self._runner
         if runner is not None:
@@ -589,8 +589,19 @@ class Engine:
             runner._wake.set()
         return selection
 
-    def selection(self) -> list[dict]:
-        return catalog.selection(self.pages(), self.settings.dirs)
+    @property
+    def skip_stock_pages(self) -> bool:
+        """Use the saved preference for editing offline, but respect a connected older screen."""
+        caps = self.device_info.get("capabilities", {})
+        return self.settings.skip_stock_pages and not (
+            self.device_state == "connected" and caps.get("knob_takeover") is False)
+
+    def page_label(self, index: int) -> str:
+        return library.page_label(index, skip_stock_pages=self.skip_stock_pages)
+
+    def selection(self, entries: list[str] | None = None) -> list[dict]:
+        return catalog.selection(self.pages() if entries is None else entries, self.settings.dirs,
+                                 skip_stock_pages=self.skip_stock_pages)
 
     def routes_changed(self):
         if self.previewer is not None and hasattr(self.previewer, "set_sensitive_topics"):
@@ -1077,7 +1088,7 @@ class Engine:
             self._standby_activity()
         self.host_page = event.page
         self.bus.publish("page", {"index": event.page, "count": event.count,
-                                  "label": library.page_label(event.page)})
+                                  "label": self.page_label(event.page)})
 
     def _on_visibility(self, event) -> None:  # noqa: ANN001
         self.visible = bool(event.visible)
@@ -1273,7 +1284,7 @@ class Engine:
             return
         entries[idx] = new_entry
         self.set_pages(entries)
-        self.log(f"style -> {library.page_label(idx)} {label}")
+        self.log(f"style -> {self.page_label(idx)} {label}")
 
     def _publish_screen_action(self, dispatched: Mapping[str, Any]) -> None:
         self.bus.publish("screen_action", {
@@ -1462,12 +1473,13 @@ class Engine:
         self.bus.publish("frame", {"frame_version": self._frame_version})
 
     def warm_previews(self) -> int:
-        """Render the previews the app shows (the knob pages with their labels, the library cards as Page 7)
+        """Render the previews the app shows (the knob pages with their labels, library cards as the first page)
         in the background, so opening the app finds them cached."""
         if self.previewer is None:
             return 0
         items = [(p["entry"], p["label"]) for p in self.selection()]
-        items += [(w["name"], "Page 7") for w in self.widgets()]
+        first = self.page_label(0)
+        items += [(w["name"], first) for w in self.widgets()]
         return self.previewer.warm(items, self.preview_data())
 
     # --- persistent stock Page 5 media upload --------------------------------------------------------
@@ -1809,7 +1821,7 @@ class Engine:
                 "skip_stock_pages": bool(runner and runner.skip_stock_pages),
                 "page_index": index,
                 "page": pages[index]["entry"] if index is not None and index < len(pages) else None,
-                "label": library.page_label(index) if index is not None else None,
+                "label": self.page_label(index) if index is not None else None,
                 "visible": self.visible,
                 "since": self.run_started,
             },

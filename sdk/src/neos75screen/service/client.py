@@ -91,8 +91,10 @@ class Client:
     def delete(self, path: str, **kw):  # noqa: ANN003, ANN201
         return self.request("DELETE", path, **kw)
 
-    def preview(self, entry: str, label: str = "Page 7", width: int = 480, fresh: bool = False) -> bytes:
-        path = f"/api/preview?entry={quote(entry, safe='')}&label={quote(label)}&width={width}" + ("&fresh=1" if fresh else "")
+    def preview(self, entry: str, label: str | None = None, width: int = 480, fresh: bool = False) -> bytes:
+        path = f"/api/preview?entry={quote(entry, safe='')}&width={width}" + ("&fresh=1" if fresh else "")
+        if label is not None:
+            path += f"&label={quote(label)}"
         return self.request("GET", path, raw=True, timeout=120)
 
     def events(self) -> Iterator[dict]:

@@ -489,6 +489,9 @@ class WidgetRunner:
         """Each widget is a page of the screen knob's cycle (firmware with host pages)."""
         return not self.skip_stock_pages and self.screen is not None and bool(self.screen.capabilities.host_pages)
 
+    def page_label(self, index: int) -> str:
+        return library.page_label(index, skip_stock_pages=self.skip_stock_pages)
+
     def step_page(self, direction: int) -> None:
         """Queue relative steps so several turns during a slow frame wrap together."""
         with self._input_lock:
@@ -913,7 +916,7 @@ class WidgetRunner:
             elif self.paged:
                 self.index = min(self.screen.set_pages(len(self.pages)), len(self.pages) - 1)
                 self.log(f"{len(self.pages)} page(s) in the knob cycle: "
-                         + ", ".join(f"{library.page_label(i)} {p.name}" for i, p in enumerate(self.pages)))
+                         + ", ".join(f"{self.page_label(i)} {p.name}" for i, p in enumerate(self.pages)))
 
     # --- main loop ---------------------------------------------------------------------------------
 
@@ -1050,7 +1053,7 @@ class WidgetRunner:
                     continue
                 data = {"now": time.time() * 1000, **system_data, **media_data,
                         **(spectrum.snapshot() if spectrum is not None else {"spec": [], "lvl_l": 0, "lvl_r": 0}),
-                        **self._keyboard_status(), "page_label": library.page_label(self.index)}
+                        **self._keyboard_status(), "page_label": self.page_label(self.index)}
                 self._notify_media_change(data)
                 if hidden:
                     pacing = None
@@ -1063,7 +1066,7 @@ class WidgetRunner:
                     pacing = None
                     self._leave_page()
                     source = sources[widget]
-                    frame, _, wait_s = source.current(started, library.page_label(self.index))
+                    frame, _, wait_s = source.current(started, data["page_label"])
                     force = self._force.is_set()
                     if force:
                         self._force.clear()
@@ -1348,13 +1351,13 @@ class WidgetRunner:
             return snapshot
         widget = self.pages[i]
         if widget in sources:
-            img, fkey = sources[widget].preview_frame(library.page_label(i))
+            img, fkey = sources[widget].preview_frame(self.page_label(i))
             capture_key = f"media:{fkey[0]}:{fkey[1]}".encode()
         elif widget not in self._native_pip and i == self.index and self._last_capture is not None and self._last_frame is not None:
             capture_key, img = self._last_capture, self._last_frame
         else:
             tab = tabs[widget]
-            self._update_tab(tab, {**data, "page_label": library.page_label(i),
+            self._update_tab(tab, {**data, "page_label": self.page_label(i),
                                    "frame": {"active": False, "dt_ms": 0, "inputs": []}}, widget=widget)
             capture_key, img = _capture(tab)
         prev = self._cache_jpeg.get(i)
@@ -1406,7 +1409,7 @@ class WidgetRunner:
                 self._exit_frames.pop(i, None)
                 self._cache_jpeg.pop(i, None)
                 self._cache_writes.pop(i, None)
-                self.log(f"page cache {library.page_label(i)}: {exc}")
+                self.log(f"page cache {self.page_label(i)}: {exc}")
         self._warm = False
 
     _file_stamp = staticmethod(library.page_stamp)
@@ -1562,7 +1565,7 @@ class WidgetRunner:
                 self._last_capture = None
                 self._last_frame = None
                 self._force.set()
-            self.log(f"page options -> {library.page_label(i)} {new.name}")
+            self.log(f"page options -> {self.page_label(i)} {new.name}")
         self.pages = new_pages
         self._notify_subscriptions_changed()
 

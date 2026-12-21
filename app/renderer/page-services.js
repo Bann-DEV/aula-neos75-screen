@@ -432,7 +432,7 @@ const pageServices = (() => {
       if (used) copy.append(el("span", "dim", used.label));
       copy.append(icon("m9 6 6 6-6 6"));
     }
-    preview.append(thumb(previewUrl(used?.entry || key, used?.label || "Page 7", 240)), copy);
+    preview.append(thumb(previewUrl(used?.entry || key, used?.label, 240)), copy);
     preview.onclick = () => editPage(key);
     return preview;
   }

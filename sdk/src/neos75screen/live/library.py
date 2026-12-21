@@ -33,7 +33,7 @@ CUSTOM_DIR = Path(os.environ.get("NEOS75_CUSTOM") or ROOT / "design" / "custom")
 # Néos pages, the classic set, then your own pages
 LIBRARY_DIRS = [ROOT / "design" / "neos", ROOT / "design" / "widgets", CUSTOM_DIR]
 DEFAULT_PAGES = ["neos_cassette", "neos_hifi_player", "neos_player", "neos_cover", "neos_hifi_meters"]
-STOCK_PAGES = 6                                      # the first host page is "Page 7"
+STOCK_PAGES = 6                                      # before the host pages in the default cycle
 
 
 class _PageMarkup(HTMLParser):
@@ -221,5 +221,10 @@ def save(config: Path, names: Sequence[str], dirs: Sequence[Path] = ()) -> None:
     tmp.replace(config)  # atomic: a running runner never reads a half-written file
 
 
-def page_label(index: int) -> str:
-    return f"Page {STOCK_PAGES + 1 + index}"
+def page_number(index: int, *, skip_stock_pages: bool = False) -> int:
+    """Display position in the current cycle. Device and selection indices stay zero-based."""
+    return index + 1 + (0 if skip_stock_pages else STOCK_PAGES)
+
+
+def page_label(index: int, *, skip_stock_pages: bool = False) -> str:
+    return f"Page {page_number(index, skip_stock_pages=skip_stock_pages)}"

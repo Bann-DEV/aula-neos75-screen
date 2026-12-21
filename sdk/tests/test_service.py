@@ -739,16 +739,29 @@ def test_skip_stock_pages_on_fake_screen(service, monkeypatch) -> None:
     svc, api = service
     engine = svc.engine
     monkeypatch.setattr(engine.knobs, "pc_input", True)
+    labels = []
+    update = runner_module.render.update_widget
+
+    def record_label(tab, data):
+        labels.append(data.get("page_label"))
+        return update(tab, data)
+
+    monkeypatch.setattr(runner_module.render, "update_widget", record_label)
     api.put("/api/pages", {"pages": ["neos_clock", "neos_system", "neos_player"]})
     api.put("/api/settings", {"skip_stock_pages": True})
     api.post("/api/runner/start")
     wait_for(lambda: engine._runner and engine._runner.frames and engine._fake_device.takeover, timeout=60)
     fake = engine._fake_device
     assert fake.pages == 1 and api.get("/api/status")["runner"]["skip_stock_pages"]
+    assert labels[-1] == "Page 1"
     assert api.get("/api/knobs")["status"]["takeover"]
+    events = engine.bus.subscribe()
     fake.knob(-1)
-    wait_for(lambda: engine.host_page == 2)
-    assert api.get("/api/status")["runner"]["label"] == "Page 9"
+    wait_for(lambda: engine.host_page == 2 and labels[-1] == "Page 3")
+    engine.bus.unsubscribe(events)
+    event = next(e for e in events.queue if e["type"] == "page")
+    assert event["index"] == 2 and event["label"] == "Page 3"
+    assert api.get("/api/status")["runner"]["label"] == "Page 3"
     api.post("/api/knob", {"direction": 1})
     wait_for(lambda: engine.host_page == 0)
     api.put("/api/knobs", {"config": {"screen": {"cw": "page_prev"}}})
@@ -762,6 +775,8 @@ def test_skip_stock_pages_on_fake_screen(service, monkeypatch) -> None:
     api.put("/api/settings", {"skip_stock_pages": False})
     wait_for(lambda: engine._runner and engine._runner.frames, timeout=60)
     assert not fake.armed and not fake.takeover
+    status = api.get("/api/status")
+    assert status["runner"]["label"] == status["pages"][0]["label"] == "Page 7"
     assert engine._fake_device.pages == 3 and not engine._fake_device.takeover
     engine._fake_device.knob(-1)
     wait_for(lambda: engine.visible is False)
@@ -2071,6 +2086,32 @@ def test_cli_pages_without_a_service_edit_the_file(home: Path, capsys: pytest.Ca
     code, pages = run_cli(capsys, "pages", "options", "10", "full=")
     assert pages[3]["entry"] == "neos_photo?src=D:/a.jpg"
     assert library.load(home / "pages.json")[3] == "neos_photo?src=D:/a.jpg"
+
+
+def test_cli_pages_use_display_numbers_offline(home: Path, capsys: pytest.CaptureFixture) -> None:
+    Settings(skip_stock_pages=True).save()
+    code, pages = run_cli(capsys, "pages", "set", "neos_clock", "neos_system")
+    assert code == 0 and [p["position"] for p in pages] == [1, 2]
+    code, pages = run_cli(capsys, "pages", "move", "Page 2", "1")
+    assert code == 0 and pages[0]["entry"] == "neos_system"
+    code, status = run_cli(capsys, "status")
+    assert code == 0 and status["pages"][0]["label"] == "Page 1"
+    code, error = run_cli(capsys, "pages", "remove", "7")
+    assert code == ctl.EXIT_USAGE and "Page 1..Page 2" in error["error"]
+
+
+def test_page_numbers_follow_effective_cycle(service, capsys: pytest.CaptureFixture) -> None:
+    svc, api = service
+    api.put("/api/settings", {"skip_stock_pages": True})
+    pages = api.put("/api/pages", {"pages": ["neos_clock"] * 6 + ["neos_system", "neos_player"]})
+    assert [p["label"] for p in pages] == [f"Page {n}" for n in range(1, 9)]
+    code, pages = run_cli(capsys, "pages", "remove", "7")
+    assert code == 0 and pages[0]["entry"] == "neos_clock" and pages[6]["entry"] == "neos_player"
+    svc.engine.device_info = {"capabilities": {"knob_takeover": False}}
+    svc.engine._set_device("connected")
+    code, pages = run_cli(capsys, "pages")
+    assert code == 0 and pages[0]["label"] == "Page 7" and pages[-1]["position"] == 13
+    assert api.get("/api/settings")["skip_stock_pages"] is True
 
 
 def test_cli_errors_are_json_with_exit_codes(home: Path, capsys: pytest.CaptureFixture) -> None:

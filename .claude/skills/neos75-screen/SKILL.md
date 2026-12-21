@@ -45,7 +45,7 @@ If the service is not running (exit `3`), offline commands (`pages`, `widgets`, 
 
 The keyboard screen is a 480x360 Chromium viewport (rendered in headless Chrome/Edge over DevTools CDP). Any
 local `.html` page placed in `custom_dir` (or any folder added to `extra_dirs`) becomes a real page in the
-screen knob cycle (Page 7–14), with live system/media/audio/clock/keyboard telemetry and configurable options
+screen knob cycle, with live system/media/audio/clock/keyboard telemetry and configurable options
 that automatically render a native settings form in the desktop app.
 
 ### 2.1 Locate directories & list custom pages
@@ -122,13 +122,14 @@ neos75ctl custom delete my_page --json              # delete custom_dir/my_page.
 
 ---
 
-## 3. Manage the Screen Knob Pages (Page 7–14)
+## 3. Manage the Screen Knob Pages
 
-Pages are addressed by screen page number (`7`..`14` or `"Page 9"`) or entry/widget name. Stock pages are 1–6;
-up to 8 host pages can be active at once.
+Use the displayed page number or entry/widget name. Check `neos75ctl pages --json` for the current
+`position` and `label` before editing. Up to 8 host pages are numbered 7–14 by default, or 1–8 when
+skipping stock pages. The examples below use default numbering.
 
 ```bash
-neos75ctl pages --json                                           # current Page 7.. list
+neos75ctl pages --json                                           # current list and displayed page numbers
 neos75ctl pages set neos_clock neos_system neos_player --json    # replace whole list (1..8)
 neos75ctl pages add neos_weather --at 8 --json                   # built-ins also include neos_weather, neos_calendar, neos_meeting, neos_lyrics, neos_typing, neos_onair, neos_agent, neos_keymap, neos_network
 neos75ctl pages replace 8 neos_hifi_clock --json                 # swap Page 8 in place

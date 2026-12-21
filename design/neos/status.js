@@ -14,7 +14,7 @@
   const links = bar ? [[mk("kb-dot", 350, 55), l => l >= 1 && l <= 3], [mk("kb-dot", 385, 55), l => l === 5],
                        [mk("kb-dot", 432, 55), l => l === 4]] : [];
   // Page number pill over the baked "Page N" (same size, fill and hairline): the runner sets DATA.page_label
-  // from the widget's place in the knob cycle (stock pages are 1-6, so the first widget is Page 7).
+  // from the widget's place in the knob cycle (Page 1 when skipping stock pages, Page 7 otherwise).
   // <body data-pill="off">: a page without it (e.g. a picture filling the screen).
   const pillAt = document.body.dataset.pill || "21,20";
   const [px, py] = pillAt.split(",").map(Number);
