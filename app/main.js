@@ -140,7 +140,7 @@ function readSavedAppSettingsFile() {
     return parsed && typeof parsed === "object" ? parsed : {};
   } catch { return {}; }
 }
-/** @returns {{ closeToTray: boolean, hideDockWhenClosed: boolean, theme: ThemePref, uiStyle: UIStyle, autoCheckUpdates: boolean, updateChannel: UpdateChannel, updateChannelAuto: boolean, updateSource: UpdateSource, macOnboardingDone: boolean }} */
+/** @returns {{ closeToTray: boolean, hideDockWhenClosed: boolean, theme: ThemePref, autoCheckUpdates: boolean, updateChannel: UpdateChannel, updateChannelAuto: boolean, updateSource: UpdateSource, macOnboardingDone: boolean }} */
 function readAppSettings() {
   const defaults = { closeToTray: true, hideDockWhenClosed: true, theme: /** @type {ThemePref} */ ("hades"), autoCheckUpdates: true };
   const parsed = readSavedAppSettingsFile();
@@ -151,7 +151,6 @@ function readAppSettings() {
     closeToTray: typeof parsed.closeToTray === "boolean" ? parsed.closeToTray : defaults.closeToTray,
     hideDockWhenClosed: typeof parsed.hideDockWhenClosed === "boolean" ? parsed.hideDockWhenClosed : defaults.hideDockWhenClosed,
     theme: typeof parsed.theme === "string" ? /** @type {ThemePref} */ (parsed.theme) : defaults.theme,
-    uiStyle: parsed.uiStyle === "renaissance" ? "renaissance" : "glass",
     autoCheckUpdates: typeof parsed.autoCheckUpdates === "boolean" ? parsed.autoCheckUpdates : defaults.autoCheckUpdates,
     updateChannel,
     updateChannelAuto: !hasExplicitChannel,
@@ -159,14 +158,13 @@ function readAppSettings() {
     macOnboardingDone: parsed.macOnboardingDone === true,
   };
 }
-/** @param {{ closeToTray: boolean, hideDockWhenClosed: boolean, theme: ThemePref, uiStyle: UIStyle, autoCheckUpdates: boolean, updateChannel?: UpdateChannel, updateSource?: UpdateSource, macOnboardingDone?: boolean }} s */
+/** @param {{ closeToTray: boolean, hideDockWhenClosed: boolean, theme: ThemePref, autoCheckUpdates: boolean, updateChannel?: UpdateChannel, updateSource?: UpdateSource, macOnboardingDone?: boolean }} s */
 function writeAppSettings(s) {
   /** @type {Record<string, unknown>} */
   const out = {
     closeToTray: s.closeToTray,
     hideDockWhenClosed: s.hideDockWhenClosed,
     theme: s.theme,
-    uiStyle: s.uiStyle,
     autoCheckUpdates: s.autoCheckUpdates,
   };
   if (s.updateChannel === "stable" || s.updateChannel === "beta") {
@@ -907,7 +905,6 @@ ipcMain.handle("set-app-settings", (_e, changes) => {
     closeToTray: prev.closeToTray,
     hideDockWhenClosed: prev.hideDockWhenClosed,
     theme: prev.theme,
-    uiStyle: prev.uiStyle,
     autoCheckUpdates: prev.autoCheckUpdates,
     updateSource: prev.updateSource,
     macOnboardingDone: prev.macOnboardingDone,
@@ -916,7 +913,6 @@ ipcMain.handle("set-app-settings", (_e, changes) => {
   if (typeof changes.hideDockWhenClosed === "boolean") s.hideDockWhenClosed = changes.hideDockWhenClosed;
   if (typeof changes.autoCheckUpdates === "boolean") s.autoCheckUpdates = changes.autoCheckUpdates;
   if (typeof changes.macOnboardingDone === "boolean") s.macOnboardingDone = changes.macOnboardingDone;
-  if (changes.uiStyle === "glass" || changes.uiStyle === "renaissance") s.uiStyle = changes.uiStyle;
   if (typeof changes.theme === "string" && (changes.theme === "auto" || Object.prototype.hasOwnProperty.call(THEME_CHROME, changes.theme))) {
     s.theme = /** @type {ThemePref} */ (changes.theme);
   }
@@ -929,7 +925,7 @@ ipcMain.handle("set-app-settings", (_e, changes) => {
     s.updateSource = changes.updateSource;
   }
   writeAppSettings(explicitChannel ? { ...s, updateChannel: explicitChannel } : s);
-  if (s.theme !== prev.theme || s.uiStyle !== prev.uiStyle) applyWindowTheme(s.theme);
+  if (s.theme !== prev.theme) applyWindowTheme(s.theme);
   if (typeof changes.hideDockWhenClosed === "boolean" || typeof changes.closeToTray === "boolean") {
     syncDockVisibility();
   }
@@ -1000,28 +996,12 @@ async function takeShots() {
     await fs.promises.writeFile(path.join(dir, name), data, "base64");
     count++;
   };
-  /** @param {UIStyle} style @param {ThemeId} [theme] */
-  const switchStyle = async (style, theme) => {
-    const applied = await run(`document.querySelector("[name=ui-style][value=${style}]").click();
-      document.documentElement.dataset.uiStyle`);
-    if (applied !== style) throw new Error(`界面风格切换失败 · ${style}`);
-    if (theme) await run(`window.__shots.setTheme('${theme}')`);
-  };
   await win.webContents.insertCSS(`
     *, *::before, *::after { transition: none !important; animation: none !important; }
     #knob-flash { visibility: hidden !important; }
   `);
   await run("window.__shots.knob(1)");          // the screen knob turns to Page 8 (fake device)
   await shot("01-screen.png");
-  await switchStyle("renaissance");
-  for (const theme of ["hades", "selene", "venus", "athena"]) {
-    await run(`window.__shots.setTheme('${theme}')`);
-    await shot(`01-renaissance-${theme}.png`);
-  }
-  await run('document.querySelector("#screen-add").click()');
-  await shot("01-renaissance-menu.png");
-  await run('document.querySelector("#screen-add-menu").hidePopover()');
-  await switchStyle("glass", "hades");
   await run('document.querySelector("#screen-add").click()');
   await shot("01-add-menu.png");
   await run('document.querySelector("#btn-browse").click()');
@@ -1050,9 +1030,6 @@ async function takeShots() {
   win.setSize(1120, 720);
   await run('window.__shots.setTheme("athena")');
   await shot("01-screen-compact.png");
-  await switchStyle("renaissance");
-  await shot("01-renaissance-compact.png");
-  await switchStyle("glass");
   await run('document.querySelector("#rules-open").click()');
   await shot("01-rules-compact.png");
   await run(`document.querySelector("#rule-add").click();
@@ -1121,9 +1098,6 @@ async function takeShots() {
   await run("window.__shots.closeAll(); window.__shots.view('knobs')");
   await run("window.__shots.selectKnob('screen', 'cw', 'kb')");
   await shot("06-knobs.png");
-  await switchStyle("renaissance");
-  await shot("06-renaissance-knobs.png");
-  await switchStyle("glass");
   // Compare geometry in Chromium, including fractional shifts from variable fonts.
   if (FAKE) await run(`(() => {
     const find = selector => document.querySelector('.view.active ' + selector);
@@ -1151,9 +1125,6 @@ async function takeShots() {
     await run(`window.__shots.closeAll(); window.__shots.view('${name}')`);
     await shot(file);
   }
-  await switchStyle("renaissance", "venus");
-  await shot("12-renaissance.png");
-  await switchStyle("glass", "hades");
   await run(`window.__shots.selectSettings("updates");
     renderUpdateState({current:"1.11.4", latest:"1.11.5", hasUpdate:true, currentIsPrerelease:false,
       channel:"stable", autoUpdateKind:"modules", canAutoUpdate:true, downloadUrl:"https://github.com/"})`);
@@ -1180,12 +1151,9 @@ async function takeShots() {
   /** @type {ThemeId[]} */
   const finishes = ["selene", "venus", "athena", "hades"];
   for (const [i, theme] of finishes.entries()) {
-    await switchStyle("glass", theme);
+    await run(`window.__shots.setTheme('${theme}')`);
     await shot(`${13 + i}-theme-${theme}.png`);
-    await switchStyle("renaissance");
-    await shot(`13-renaissance-keys-${theme}.png`);
   }
-  await switchStyle("glass");
   // Freeze the fake service at the end of the run. These are presentation
   // fixtures only, never requests to the flasher or to a download server.
   if (FAKE) {
@@ -1334,9 +1302,8 @@ if (!runtime && !app.requestSingleInstanceLock()) {
         execPath: process.execPath,
         getPaths: () => ({ repo: ROOT, resourcesPath: runtime?.helperRoot || process.resourcesPath, packaged: PACKAGED }),
         getTheme: () => {
-          const { theme, uiStyle } = readAppSettings();
-          const id = resolveThemeId(theme);
-          return { id, uiStyle, bg: THEME_CHROME[id].bg };
+          const id = resolveThemeId(readAppSettings().theme);
+          return { id, bg: THEME_CHROME[id].bg };
         },
         systemMediaStatus: async () => {
           const running = await ensureService();

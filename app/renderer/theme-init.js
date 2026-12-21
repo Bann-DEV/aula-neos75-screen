@@ -5,7 +5,6 @@
   let pref = "hades";
   try {
     pref = localStorage.getItem("neos75-theme") || "hades";
-    document.documentElement.dataset.uiStyle = localStorage.getItem("neos75-ui-style") === "renaissance" ? "renaissance" : "glass";
   } catch { /* ignore */ }
   const auto = pref === "auto" || !THEMES[pref];
   const resolved = auto

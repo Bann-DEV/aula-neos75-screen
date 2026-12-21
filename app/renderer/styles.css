@@ -438,8 +438,7 @@ p { margin: 4px 0 0; }
 button.pill { cursor: pointer; }
 .pill:not(.ghost, .seg > *, .filters > *), .effect { box-shadow: var(--glass-rim); }
 /* Glass compresses slightly and catches the light along its lower rim. */
-:root:not([data-ui-style="renaissance"]) :is(.style-picker label,
-    button:not(#knob-press, .kb-key, .neos-lcd, .nav-foot, .card-preview, .ps-page, .credit-link, .d-credit-link, .sort-handle)) {
+button:not(#knob-press, .kb-key, .neos-lcd, .nav-foot, .card-preview, .ps-page, .credit-link, .d-credit-link, .sort-handle) {
   transition: border-color .14s, background-color .14s, color .14s, box-shadow .18s, scale .34s var(--spring);
   &:active:not(:disabled) {
     box-shadow: inset 0 2px 4px #0003, inset 0 -1px 1px #ffffff80, 0 1px #ffffff24;
@@ -465,22 +464,7 @@ button.pill:disabled { cursor: default; }
 .titlebar { height: 56px; display: flex; align-items: center; gap: 18px; padding: 0 156px 0 22px;
   background: var(--titlebar-bg); border-bottom: 1px solid var(--line); -webkit-app-region: drag; }
 .darwin .titlebar { padding-left: 90px; padding-right: 22px; }
-.titlebar button, .appearance { -webkit-app-region: no-drag; }
-.appearance { display: flex; align-items: center; gap: 16px; flex: none; }
-.style-picker {
-  display: grid; grid-template-columns: repeat(2, 88px); padding: 3px; gap: 3px;
-  background: var(--inset); border-radius: var(--radius-capsule); corner-shape: var(--capsule-curve);
-  box-shadow: inset 0 0 0 1px var(--line);
-}
-.style-picker label {
-  position: relative; display: grid; place-items: center; height: 26px; font-size: 12px;
-  white-space: nowrap; cursor: pointer; color: var(--dim); border: 1px solid transparent;
-  border-radius: inherit; corner-shape: inherit;
-}
-.style-picker input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
-.style-picker label:hover { color: var(--text-strong); }
-.style-picker label:has(:checked) { background: var(--chrome-active); color: var(--text-strong); box-shadow: var(--glass-rim); }
-.style-picker label:has(:focus-visible) { outline: 2px solid var(--accent-border); outline-offset: 2px; z-index: 1; }
+.titlebar button, .theme-dots { -webkit-app-region: no-drag; }
 .tb-update, .tb-fw-update { min-width: 0; }
 .tb-update-text, .tb-fw-text { overflow: hidden; text-overflow: ellipsis; }
 .brand, .tb-status { flex: none; }
@@ -489,7 +473,7 @@ button.pill:disabled { cursor: default; }
   color: var(--text-strong); white-space: nowrap; font-variant-numeric: lining-nums; }
 .brand-title span { margin-left: .09em; font-size: 20px; letter-spacing: .02em; }
 .art { background-repeat: no-repeat; flex: none; }
-.theme-dots { display: inline-flex; align-items: center; gap: 10px; }
+.theme-dots { display: inline-flex; align-items: center; gap: 10px; flex: none; }
 .theme-dot { background: var(--swatch); width: 17px; height: 17px; padding: 0; border-radius: 50%; border: 1px solid var(--hair);
   cursor: pointer; transition: box-shadow .15s; }
 .theme-dot:hover { box-shadow: 0 0 0 2px var(--hair); }
@@ -560,7 +544,7 @@ button.pill:disabled { cursor: default; }
 :is(.screen-tabs, .seg, .filters) > button:is(.active, [aria-selected="true"]) {
   background: transparent; color: var(--text-strong);
 }
-:where(:root:not([data-ui-style="renaissance"])) :is(.screen-tabs, .seg, .filters) > button:is(.active, [aria-selected="true"])::before {
+:is(.screen-tabs, .seg, .filters) > button:is(.active, [aria-selected="true"])::before {
   content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
   border-radius: inherit; corner-shape: inherit; border: 1px solid transparent;
   background: var(--chrome-active); box-shadow: var(--glass-rim), 0 1px 3px #0001;
@@ -1352,12 +1336,8 @@ body:has(.fw-global-banner:not(.hidden)) .tb-update .tb-update-dot { background:
   box-shadow: inset 0 2px 5px rgba(0, 0, 0, .38); flex: none; }
 .neos-keys { position: relative; width: 100%; height: 100%; }
 
-/* The physical keys and Renaissance controls use the same cap and travel.
-   Links, content previews and the dial's hit target have no key face. */
-.neos-keys .kb-key,
-:root[data-ui-style="renaissance"] .style-picker label,
-:root[data-ui-style="renaissance"] button:not(#knob-press, .kb-key, .neos-lcd, .nav-foot,
-    .card-preview, .ps-page, .credit-link, .d-credit-link, .sort-handle) {
+/* Physical keycaps and travel. */
+.neos-keys .kb-key {
   border-radius: var(--machined-radius); corner-shape: round;
   border: 1px solid var(--kb-alpha-border);
   background: var(--grain), var(--key-face);
@@ -1366,8 +1346,7 @@ body:has(.fw-global-banner:not(.hidden)) .tb-update .tb-update-dot { background:
   --key-offset: none;
   transition: transform 145ms cubic-bezier(.2, 1.45, .35, 1), box-shadow 130ms ease-out;
   &:hover:not(:disabled) { border-color: color-mix(in srgb, var(--kb-alpha-border) 60%, white); }
-  &:is(.active, .sel, .flash, .action-pulse, [aria-current="page"], [aria-pressed="true"],
-       [aria-selected="true"], [aria-checked="true"], label:has(:checked)) {
+  &.sel {
     --key-offset: translateY(2px); box-shadow: var(--key-latched); border-color: var(--kb-well-bg);
   }
   &:active:not(:disabled) {

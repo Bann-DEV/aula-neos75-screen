@@ -2,7 +2,6 @@
 
 type ThemeId = "hades" | "selene" | "venus" | "athena";
 type ThemePref = ThemeId | "auto";
-type UIStyle = "glass" | "renaissance";
 type UpdateChannel = "stable" | "beta";
 type UpdateSource = "auto" | "mirror" | "github";
 type EffectiveUpdateSource = "github" | "mirror";
@@ -11,7 +10,6 @@ interface AppSettings {
   closeToTray: boolean;
   hideDockWhenClosed?: boolean;
   theme: ThemePref;
-  uiStyle: UIStyle;
   autoCheckUpdates: boolean;
   updateChannel: UpdateChannel;
   updateChannelAuto?: boolean;
@@ -53,7 +51,6 @@ interface SystemMediaStatus {
 interface MacGuideState {
   pane: PrivacyPane;
   theme: ThemeId;
-  uiStyle: UIStyle;
   appName: string;
   bundlePath: string | null;
   canDrag: boolean;

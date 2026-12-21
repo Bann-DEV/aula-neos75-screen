@@ -129,16 +129,6 @@ function widgetCategory(w) {
 
 // --- colorway themes (Hades / Selene / Venus / Athena / System) ------------------------------------------
 const SYSTEM_LIGHT_MQ = window.matchMedia("(prefers-color-scheme: light)");
-/** @param {UIStyle} style */
-function applyUIStyle(style) {
-  document.documentElement.dataset.uiStyle = style;
-  for (const radio of $$('input[name="ui-style"]')) radio.checked = radio.value === style;
-  // app.json is authoritative. The local copy lets theme-init paint the first frame.
-  if (!S.info?.shots) {
-    try { localStorage.setItem("neos75-ui-style", style); } catch { /* storage unavailable */ }
-  }
-}
-
 function resolveTheme(pref) {
   if (THEMES.some(t => t.id === pref)) return pref;
   return SYSTEM_LIGHT_MQ.matches ? "athena" : "hades";
@@ -5237,8 +5227,7 @@ function wireSegmentMotion() {
   const reduce = matchMedia("(prefers-reduced-motion: reduce)");
   const selected = 'button:is(.active, [aria-selected="true"])';
   document.addEventListener("click", event => {
-    if (S.info?.shots || reduce.matches || document.documentElement.dataset.uiStyle === "renaissance" ||
-        !(event.target instanceof Element)) return;
+    if (S.info?.shots || reduce.matches || !(event.target instanceof Element)) return;
     const button = event.target.closest(":is(.screen-tabs, .seg, .filters) > button");
     if (!button || button.matches(selected)) return;
     const group = button.parentElement;
@@ -5270,18 +5259,6 @@ function wireSegmentMotion() {
 // --- wiring ----------------------------------------------------------------------------------------------
 function wire() {
   wireSegmentMotion();
-  $(".style-picker").onchange = async e => {
-    const value = e.target.value;
-    if (value !== "glass" && value !== "renaissance") return;
-    applyUIStyle(value);
-    if (S.info?.shots) return;
-    try {
-      S.appSettings = await window.neos.setAppSettings({ uiStyle: value });
-    } catch {
-      if (document.documentElement.dataset.uiStyle === value) applyUIStyle(S.appSettings?.uiStyle || "glass");
-      toast("界面风格保存失败", true);
-    }
-  };
   standbyPanel.wire();
   wireScreenAdd();
   $("#btn-run").onclick = () => {
@@ -5685,7 +5662,6 @@ window.__shots = {
 (async function main() {
   S.info = await window.neos.info();
   const savedApp = await window.neos.appSettings().catch(() => null);
-  applyUIStyle(S.info.shots ? "glass" : savedApp?.uiStyle || document.documentElement.dataset.uiStyle || "glass");
   if (savedApp) {
     S.appSettings = savedApp;
     applyTheme(savedApp.theme || S.themePref, { persist: false });

@@ -358,19 +358,19 @@ test("macOS ad-hoc build uses GitHub Releases detection without invoking Squirre
   }
 });
 
-test("interface style is persisted independently of the keyboard finish", () => {
+test("legacy interface style is ignored and dropped on save without losing the keyboard finish", () => {
   const { handlers, tempRoot } = loadMain({ version: "1.6.1", isPackaged: true });
   try {
-    const get = handlers.get("app-settings");
-    const set = changes => handlers.get("set-app-settings")(null, changes);
-    assert.equal(get().uiStyle, "glass");
-    assert.equal(set({ uiStyle: "renaissance" }).theme, "hades");
-    assert.equal(set({ theme: "venus" }).uiStyle, "renaissance");
-    assert.equal(set({ uiStyle: "unknown" }).uiStyle, "renaissance");
-    const saved = JSON.parse(fs.readFileSync(path.join(tempRoot, "home", "app.json"), "utf8"));
-    assert.equal(saved.uiStyle, "renaissance");
-    assert.equal(set({ uiStyle: "glass" }).theme, "venus");
-    assert.equal(get().uiStyle, "glass");
+    const file = path.join(tempRoot, "home", "app.json");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ theme: "venus", uiStyle: "renaissance" }));
+    const settings = handlers.get("app-settings")();
+    assert.equal(settings.theme, "venus");
+    assert.ok(!Object.hasOwn(settings, "uiStyle"));
+    handlers.get("set-app-settings")(null, { closeToTray: false });
+    const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+    assert.equal(saved.theme, "venus");
+    assert.ok(!Object.hasOwn(saved, "uiStyle"));
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
