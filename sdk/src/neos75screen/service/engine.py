@@ -760,9 +760,12 @@ class Engine:
             self.bus.publish("device", {"state": state, "error": error, "error_code": error_code,
                                         "info": self.device_info})
 
-    def _open_screen(self):  # noqa: ANN202
+    def _open_screen(self, *, page5: bool = False):  # noqa: ANN202
         from ..screen import Screen
         if not self.fake:
+            if page5:
+                from ..transport import open_transport
+                return Screen.open(open_transport(exclusive_windows=True))
             return Screen.open()
         from ..transport import MockTransport
         if self._fake_module is None:
@@ -1489,8 +1492,9 @@ class Engine:
         if not self._upload_lock.acquire(blocking=False):
             raise PermissionError("已有 Page 5 媒体正在写入，请等待当前任务完成")
 
-        self._uploading = True
-        was_running = self._want_run
+        with self._lifecycle_lock:
+            self._uploading = True
+            was_running = self._want_run
         screen = None
         fake_dev = None
         last_pct = -1
@@ -1514,7 +1518,9 @@ class Engine:
             publish("preparing", percent=0, message="正在解码并准备写入 Page 5…")
             if was_running:
                 self.stop()
-            screen = self._open_screen()
+            if (thread := self._thread) is not None and thread.is_alive():
+                raise PermissionError("实时显示尚未停止，请稍后再试。")
+            screen = self._open_screen(page5=True)
             if self.fake:
                 fake_dev = self._fake_device
             self.log(f"Page 5 写入开始：{media_path.name} (fit={fit}, quality={quality}, speed={speed})")

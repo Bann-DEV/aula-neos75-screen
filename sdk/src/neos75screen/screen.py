@@ -309,8 +309,10 @@ class Screen:
         if p.is_frame_done(report) and not dual.tagged(report):
             self._events.append(p.parse_frame_done(report))
 
-    def _drain(self) -> None:
+    def _drain(self, *, page5: bool = False) -> None:
         while (report := self._t.read_nowait()) is not None:
+            if page5 and (ack := p.parse_ack(report)) is not None and not ack.ok:
+                raise ProtocolError(f"键盘拒绝接收数据（0x{ack.code:02X}）")
             self._route(report)
 
     def _wait(self, match: Callable[[bytes], bool], timeout: float) -> bytes | None:
@@ -766,8 +768,11 @@ class Screen:
             total = len(stream)
             sent_bytes = 0
             for index, packet in enumerate(p.split_ba_packets(stream_type, stream, tag)):
-                if packet.needs_ack and not pending:
-                    self._drain()             # stale replies only while nothing of ours is in flight
+                if persistent and index:
+                    # A stock rejection can arrive before the block's last report.
+                    self._drain(page5=True)
+                elif packet.needs_ack and not pending:
+                    self._drain()
                 if not persistent and self._aborts() > known:
                     return
                 self._send(packet.report)
@@ -775,14 +780,15 @@ class Screen:
                     sent_bytes += packet.report[1]
                 if not packet.needs_ack:
                     continue
+                if persistent:
+                    self._page5_ack(sent_bytes, epochs, ack_timeout)
+                    if on_progress is not None:
+                        on_progress(sent_bytes, total)
+                    continue
                 pending.append(index == 0)
                 while len(pending) >= window:
                     if not self._ack(pending.pop(0), epochs, ack_timeout=ack_timeout):
-                        if persistent:
-                            raise ProtocolError("Page 5 传输中断，未收到数据块确认")
                         return
-                    if on_progress is not None:
-                        on_progress(sent_bytes, total)
             while pending:
                 if not self._ack(pending.pop(0), epochs, ack_timeout=ack_timeout):
                     return
@@ -1196,6 +1202,18 @@ class Screen:
 
     # --- stock helpers ------------------------------------------------------------------------------
 
+    def _page5_ack(self, sent: int, epochs: tuple[int, int], timeout: float | None) -> None:
+        stage = f"第 {sent // c.BA_BLOCK} 个数据块" if sent else "写入请求"
+        try:
+            accepted = self._ack(not sent, epochs, ack_timeout=timeout)
+        except Timeout as exc:
+            if (lost := self._t.lost) is not None:
+                raise DeviceLost(lost) from exc
+            raise Timeout(f"键盘未确认{stage}。请完全退出 Aula Hub，给键盘断电后用 USB 直连电脑，"
+                          "等 20 秒再试。") from exc
+        if not accepted:
+            raise ProtocolError(f"Page 5 传输中断，键盘未确认{stage}。")
+
     def _query(self, kind: int) -> bytes:
         reply = self._request(p.build_query(kind), lambda r: p.query_reply_data(r, kind) is not None,
                               f"A5 41 {kind:02X}")
@@ -1248,13 +1266,28 @@ class Screen:
             return ack is not None and not ack.ok
 
         with self._io:
-            self._send_stream(stream_type, stream, persistent=True, on_progress=on_progress,
-                              ack_timeout=c.PERSISTENT_ACK_TIMEOUT_S)
-            reply = self._wait(rejected, settle_s)
-            if (lost := self._t.lost) is not None:
-                raise DeviceLost(lost)
-            if reply is not None:
-                raise ProtocolError(f"Page 5 写入被拒绝（0x{reply[c.BA_ACK_INDEX]:02X}）")
+            # A new handle may inherit an armed session after an interrupted runner.
+            # While visible, the patch routes even B0/FC to the realtime receiver.
+            if self.realtime:
+                status = self.status()
+                if status.armed or status.visible or status.state:
+                    self.leave()
+            started = time.monotonic()
+            try:
+                self._send_stream(stream_type, stream, persistent=True, on_progress=on_progress,
+                                  ack_timeout=c.PERSISTENT_ACK_TIMEOUT_S)
+                reply = self._wait(rejected, settle_s)
+                if (lost := self._t.lost) is not None:
+                    raise DeviceLost(lost)
+                if reply is not None:
+                    raise ProtocolError(f"Page 5 写入被拒绝（0x{reply[c.BA_ACK_INDEX]:02X}）")
+            except Exception:
+                # The stock timer also runs on partial transfers. Keep ENTER out
+                # until it expires, counting time already spent waiting for ACK.
+                remaining = self._last_activity + settle_s - time.monotonic()
+                if self._last_activity >= started and remaining > 0 and self._t.lost is None:
+                    time.sleep(remaining)
+                raise
 
     def upload_wallpaper(self, image: ImageSource, persistent: bool = False, fit: Fit = "contain",
                          quality: int = 90, subsampling: Subsampling = "4:2:0") -> None:

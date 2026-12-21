@@ -407,7 +407,7 @@ class Service:
                 raise ApiError(409, str(exc)) from exc
             return {"ok": True}
         if (method, path) in (("POST", "/api/screen/page5"), ("POST", "/api/screen/gif")):
-            from ..errors import DeviceNotFound, Neos75Error
+            from ..errors import DeviceLost, DeviceNotFound, Neos75Error
             b = body if isinstance(body, dict) else {}
             media_path = str(_field(b, "path", str)).strip()
             if not media_path:
@@ -428,6 +428,8 @@ class Service:
                 )
             except (FileNotFoundError, ValueError, TypeError) as exc:
                 raise ApiError(400, str(exc)) from exc
+            except DeviceLost as exc:
+                raise ApiError(409, "屏幕连接已断开，请检查 USB 数据线，重新直连电脑后等待 20 秒再试。") from exc
             except (PermissionError, DeviceNotFound) as exc:
                 raise ApiError(409, str(exc)) from exc
             except (Neos75Error, OSError) as exc:

@@ -2438,6 +2438,7 @@ function renderPage5Progress(evt) {
       st.className = "p5-status ok";
     }
   } else if (evt.state === "error") {
+    wrap.classList.add("hidden");
     if (st) {
       st.textContent = `写入失败：${evt.error || evt.message || "未知错误"}`;
       st.className = "p5-status err";
@@ -2509,9 +2510,8 @@ async function submitPage5Upload() {
     renderPage5Progress({ state: "done", percent: 100, result: res });
     toast("Page 5 传输完成");
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = (err instanceof Error ? err.message : String(err)).replace(/^写入键盘 Page 5 失败：/, "");
     renderPage5Progress({ state: "error", error: msg });
-    toast(`写入 Page 5 失败：${msg}`, true);
   } finally {
     setPage5Busy(false);
   }

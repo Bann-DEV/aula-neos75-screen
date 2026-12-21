@@ -154,6 +154,27 @@ def test_windows_fallback(monkeypatch):
     windows.WindowsTransport.assert_called_once_with(entry.path)
 
 
+def test_windows_page5_does_not_fall_back_to_shared_hid(monkeypatch, tmp_path):
+    monkeypatch.setenv("NEOS75_HOME", str(tmp_path))
+    entry = transport.ScreenInterface(b"verified", None, c.USAGE_PAGE, c.USAGE, None)
+    windows = SimpleNamespace(WindowsTransport=Mock(side_effect=DeviceNotFound("busy")))
+    shared = Mock()
+    monkeypatch.setattr(transport, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setitem(sys.modules, "neos75screen._win32", windows)
+    monkeypatch.setattr(transport, "_hidapi", lambda: object())
+    monkeypatch.setattr(transport, "_enumerate_screens", lambda _: [entry])
+    monkeypatch.setattr(transport, "HidapiTransport", shared)
+    engine = Engine(Settings(run_on_start=False), fake=False, log_stdout=False)
+    try:
+        with pytest.raises(DeviceNotFound, match="busy"):
+            engine.upload_page5_media(__file__)
+        windows.WindowsTransport.assert_called_once_with("verified", exclusive=True)
+        shared.assert_not_called()
+        assert not engine._uploading
+    finally:
+        engine.close()
+
+
 @pytest.fixture
 def engine(monkeypatch, tmp_path):
     monkeypatch.setenv("NEOS75_HOME", str(tmp_path))

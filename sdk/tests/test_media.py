@@ -18,7 +18,7 @@ from neos75screen import FlashWriteWarning, MockTransport, ProtocolError, Screen
 from neos75screen import constants as c
 from neos75screen import media
 from neos75screen import protocol as p
-from neos75screen.errors import DeviceLost
+from neos75screen.errors import DeviceLost, Timeout
 from neos75screen.imaging import encode_jpeg
 from neos75screen.live import cdp, library, media_source
 from neos75screen.live.runner import WidgetRunner
@@ -244,6 +244,62 @@ def test_page5_interrupted_ack_stops_upload(connect: Connect, monkeypatch: pytes
     with pytest.warns(FlashWriteWarning), pytest.raises(ProtocolError, match="传输中断"):
         screen.upload_wallpaper(gradient(), persistent=True)
     assert fake.wallpaper is None
+
+
+@pytest.mark.parametrize("visible", [True, False])
+def test_page5_disarms_previous_session(connect: Connect, tmp_path: Path, visible: bool) -> None:
+    screen, fake, wire = connect(profile="v5")
+    fake.realtime, fake.armed = visible, True  # previous handle vanished without LEAVE
+    with pytest.warns(FlashWriteWarning):
+        screen.upload_media(_save_static(tmp_path / "still.png"), persistent=True, settle_s=0)
+    start = next(i for i, report in enumerate(wire.written) if p.looks_like_ba_start(report))
+    assert p.build_realtime(c.RT_LEAVE) in wire.written[:start]
+    assert not fake.realtime and not fake.armed and fake.page5_mode == "static"
+
+
+@pytest.mark.parametrize("fault, error, message", [
+    ("start", Timeout, "未确认写入请求"),
+    ("block", Timeout, "未确认第 1 个数据块"),
+    ("disconnect", DeviceLost, "went away"),
+    ("early_reject", ProtocolError, "0xF7"),
+])
+def test_page5_ack_failure_never_replays_data(connect: Connect, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                             fault: str, error: type[Exception], message: str) -> None:
+    screen, fake, wire = connect(profile="v5")
+    receive = fake._ba
+    sent = 0
+
+    def respond(report: bytes) -> list[bytes]:
+        nonlocal sent
+        replies = receive(report)
+        if p.looks_like_ba_start(report):
+            return [] if fault == "start" else replies
+        sent += report[1]
+        if fault == "early_reject":
+            return [ack(0xF7)]
+        if sent == c.BA_BLOCK:
+            if fault == "disconnect":
+                wire.disconnect()
+            return []
+        return replies
+
+    monkeypatch.setattr(fake, "_ba", respond)
+    monkeypatch.setattr(c, "PERSISTENT_ACK_TIMEOUT_S", 0.02)
+    gif = _save_gif(tmp_path / "loop.gif", count=8)
+    with pytest.warns(FlashWriteWarning), pytest.raises(error, match=message):
+        screen.upload_gif(gif, persistent=True, settle_s=0)
+    assert sent == {"start": 0, "early_reject": c.BA_CHUNK}.get(fault, c.BA_BLOCK)
+    assert sum(p.looks_like_ba_start(r) for r in wire.written) == 1
+    assert fake.page5_mode is None
+
+
+def test_page5_partial_transfer_allows_stock_timer_to_finish(connect: Connect, tmp_path: Path) -> None:
+    screen, fake, _ = connect(profile="v5", nack_block=0)
+    gif = _save_gif(tmp_path / "loop.gif", count=8)
+    with pytest.warns(FlashWriteWarning), pytest.raises(ProtocolError, match="0x01"):
+        screen.upload_gif(gif, persistent=True, settle_s=0.05)
+    assert time.monotonic() - screen._last_activity >= 0.05
+    assert fake.blocks == 1 and fake.page5_mode is None
 
 
 def test_screen_upload_gif_and_static_on_fake_device(tmp_path: Path) -> None:

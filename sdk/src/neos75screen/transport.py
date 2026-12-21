@@ -325,8 +325,8 @@ def _select_screen(screens: Iterable[ScreenInterface], path: bytes | str | None 
     raise DeviceNotFound("no AULA Neos75 screen interface found")
 
 
-def open_transport(path: bytes | str | None = None) -> Transport:
-    """Open a verified interface in shared mode, defaulting to the first enumerated screen."""
+def open_transport(path: bytes | str | None = None, *, exclusive_windows: bool = False) -> Transport:
+    """Open a verified interface. Windows Page 5 uploads must exclude other HID writers."""
     from .service.paths import remaining_reboot_silence
     if remaining_reboot_silence() > 0:
         raise DeviceNotFound("屏幕处于重启静默期，请稍后重试")
@@ -334,6 +334,9 @@ def open_transport(path: bytes | str | None = None) -> Transport:
     if sys.platform != "win32" and hid is None:
         raise DeviceNotFound("the hidapi package is not installed")
     screen = _select_screen(_enumerate_screens(hid), path)
+    if exclusive_windows and sys.platform == "win32":
+        from ._win32 import WindowsTransport
+        return WindowsTransport(os.fsdecode(screen.path), exclusive=True)
     if hid is not None:
         if sys.platform == "win32" and os.fsencode(screen.path).lower().startswith(b"\\\\?\\hid#"):
             from ._win32 import WindowsTransport, path_supports_dual_hid

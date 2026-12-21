@@ -153,7 +153,10 @@ class WindowsTransport(Transport):
         handle = _k32.CreateFileW(path, _GENERIC_RW, 0 if exclusive else _FILE_SHARE_RW, None, _OPEN_EXISTING,
                                   _FILE_FLAG_OVERLAPPED, None)
         if handle in (None, _INVALID_HANDLE):
-            raise DeviceNotFound(f"cannot open the screen interface (error {ctypes.get_last_error()})")
+            error = ctypes.get_last_error()
+            if exclusive and error == 32:  # ERROR_SHARING_VIOLATION
+                raise DeviceNotFound("屏幕正被其他程序占用，请完全退出 Aula Hub 等屏幕工具后再试。")
+            raise DeviceNotFound(f"cannot open the screen interface (error {error})")
         self._handle = handle
         self._read_event = _k32.CreateEventW(None, True, False, None)
         self._write_event = _k32.CreateEventW(None, True, False, None)
