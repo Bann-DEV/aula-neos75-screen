@@ -8,6 +8,7 @@ import time
 import warnings
 import zlib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image, ImageDraw
@@ -293,12 +294,27 @@ def test_page5_ack_failure_never_replays_data(connect: Connect, tmp_path: Path, 
     assert fake.page5_mode is None
 
 
-def test_page5_partial_transfer_allows_stock_timer_to_finish(connect: Connect, tmp_path: Path) -> None:
+def test_page5_partial_transfer_allows_stock_timer_to_finish(connect: Connect, tmp_path: Path,
+                                                           monkeypatch: pytest.MonkeyPatch) -> None:
     screen, fake, _ = connect(profile="v5", nack_block=0)
     gif = _save_gif(tmp_path / "loop.gif", count=8)
+    # Windows monotonic ticks can be coarser than sleep. Check the requested
+    # delay directly, including time already spent waiting for the rejection.
+    waits = []
+    clock = SimpleNamespace(now=100.0, sleep=waits.append)
+    clock.monotonic = lambda: clock.now
+    monkeypatch.setattr("neos75screen.screen.time", clock)
+    read = screen._t.read
+
+    def delayed_reply(timeout: float) -> bytes | None:
+        if fake.blocks and timeout > 0:
+            clock.now += 2.0
+        return read(timeout)
+
+    monkeypatch.setattr(screen._t, "read", delayed_reply)
     with pytest.warns(FlashWriteWarning), pytest.raises(ProtocolError, match="0x01"):
-        screen.upload_gif(gif, persistent=True, settle_s=0.05)
-    assert time.monotonic() - screen._last_activity >= 0.05
+        screen.upload_gif(gif, persistent=True, settle_s=3.5)
+    assert waits == [1.5]
     assert fake.blocks == 1 and fake.page5_mode is None
 
 
