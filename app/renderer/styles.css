@@ -795,6 +795,9 @@ button.pill:disabled { cursor: default; }
 .cycle-section.file-drop-active, .library-section.file-drop-active { outline: 2px dashed var(--accent-border); outline-offset: 6px;
   border-radius: var(--radius-card); corner-shape: var(--corner-curve); }
 .stock-strip { display: flex; align-items: center; gap: 12px; margin-top: 16px; font-size: 12px; color: var(--dim); white-space: nowrap; }
+.stock-toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text); cursor: pointer; }
+.stock-strip.skipped .stock-mini { opacity: .32; }
+.stock-strip.skipped .stock-page5:is(:hover, :focus-visible, .file-drop-active) { opacity: 1; }
 .stock-thumbs { flex: 1; display: flex; gap: 4px; }
 .stock-mini { position: relative; width: min(15%, 48px); aspect-ratio: 4 / 3;
   border-radius: var(--radius-compact); corner-shape: var(--corner-curve); overflow: hidden; border: 1px solid var(--line);

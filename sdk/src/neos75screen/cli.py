@@ -126,7 +126,7 @@ def _widgets(screen: Screen, args: argparse.Namespace) -> None:
         runner = WidgetRunner(screen=screen, interval=args.interval, config=Path(args.config))
     # With host pages the knob turns to each widget like a stock page and a press stays as on stock
     # pages; otherwise the widgets share one slot and a press switches (Calculator kept closed).
-    if screen.capabilities.knob and not runner.paged:
+    if screen.capabilities.knob and runner.switch_on_press:
         try:
             screen.capture_knob_press()
         except OSError:

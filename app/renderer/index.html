@@ -212,6 +212,16 @@
         </section>
         <section class="cycle-section" id="cycle-panel" role="tabpanel" aria-labelledby="cycle-tab">
           <div class="cycle" id="cycle"></div>
+          <div class="stock-strip">
+            <label class="stock-toggle">跳过原厂页
+              <span class="switch"><input id="skip-stock-pages" type="checkbox" role="switch" disabled><i></i></span>
+            </label>
+            <div class="stock-thumbs"></div>
+            <button type="button" class="pill stock-page5-btn" title="将图片、动图或视频持久化写入键盘外闪 Page 5">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM12 7v9m-4-4 4 4 4-4"/></svg>设置离线 Page 5
+            </button>
+          </div>
+          <p class="dim" id="stock-warning" hidden>当前屏幕固件不支持跳过原厂页。</p>
         </section>
         <section id="rules-panel" class="hidden" role="tabpanel" aria-labelledby="rules-open">
           <div class="standby-row">

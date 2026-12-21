@@ -369,6 +369,7 @@ class Engine:
         self.knobs = knobmap.KnobMapper(
             knobmap.load(self.knobs_path),
             set_takeover=self._set_knob_takeover,
+            require_takeover=lambda: getattr(self._runner, "skip_stock_pages", False),
             listen_keyboard=not (self.fake and sys.platform == "darwin"),
             via_keys=self.kb.knob_enhance_status()["via_keys"],
             step_page=self._step_page,
@@ -631,7 +632,7 @@ class Engine:
             changes = {**changes, "capabilities": validated_caps}
         updated = Settings(**self.settings.to_dict()).update(changes)
         restart = any(getattr(updated, k) != getattr(self.settings, k)
-                      for k in ("interval", "quality", "extra_dirs", "transfer_mode"))
+                      for k in ("interval", "quality", "extra_dirs", "transfer_mode", "skip_stock_pages"))
         grants_changed = updated.feed_grants != self.settings.feed_grants
         caps_changed = updated.capabilities != self.settings.capabilities
         updated.save(self.settings_path)
@@ -918,6 +919,7 @@ class Engine:
                     screen.on_button(self._on_button)
                 pages = library.resolve(self.pages(), self.settings.dirs)
                 runner = ServiceRunner(pages, screen=screen, interval=self.settings.interval,
+                                       skip_stock_pages=self.settings.skip_stock_pages, on_local_page=self._on_page,
                                        quality=self.settings.quality, log=self.log, config=self.config,
                                        dirs=self.settings.dirs, on_update=self._on_update,
                                        external_media=self.external_media,
@@ -927,7 +929,12 @@ class Engine:
                                        on_foreground_change=self._on_foreground_change,
                                        pip_provider=self.pip_provider())
                 runner.standby = Standby(self, runner)
-                if not self.fake and screen.capabilities.knob and not runner.paged \
+                if runner.skip_stock_pages:
+                    # Remember takeover before the first ENTER even if the mapper worker is busy.
+                    screen.set_knob_takeover(True)
+                elif self.settings.skip_stock_pages:
+                    self.log("屏幕固件不支持旋钮接管，仍会经过原厂页")
+                if not self.fake and screen.capabilities.knob and runner.switch_on_press \
                         and not self.knobs.machine.capture().screen_press:
                     try:
                         screen.capture_knob_press()   # as `neos75 widgets`: a press switches pages
@@ -1234,6 +1241,10 @@ class Engine:
 
     def _step_page(self, direction: int) -> None:
         """Mapper worker thread: the "screen next/previous page" actions."""
+        runner = self._runner
+        if runner is not None and runner.skip_stock_pages:
+            runner.step_page(direction)
+            return
         if self.fake:
             fake = self._fake_device
             if fake is None:
@@ -1569,7 +1580,7 @@ class Engine:
 
     def turn_knob(self, direction: int) -> None:
         """Turn the screen knob one step (+1 / -1), as a person turning it would; the fake device can also
-        press it (0). On the keyboard this needs firmware whose HELLO has `test_knob` (patch 3, both builds
+        press it (0). Outside the local cycle this needs firmware whose HELLO has `test_knob` (patch 3, both builds
         from 2710bdd4 on); the step goes through the screen's own key queue, so stock pages save the page as
         after a real turn."""
         if direction not in (-1, 0, 1):
@@ -1580,6 +1591,12 @@ class Engine:
                 raise RuntimeError("键盘屏幕未连接：先开始显示")
             if direction == 0:
                 raise PermissionError("从电脑只能转动旋钮，按下只有模拟设备支持")
+            runner = self._runner
+            if runner is not None and runner.skip_stock_pages:
+                # Firmware-injected steps bypass takeover and would leave the shared slot.
+                self._standby_activity()
+                runner.step_page(direction)
+                return
             if not getattr(screen.capabilities, "test_knob", False):
                 raise PermissionError("屏幕固件不支持从电脑转动旋钮，需要刷入新版固件")
             from ..errors import Neos75Error
@@ -1789,6 +1806,7 @@ class Engine:
                 "frames": runner.frames if runner is not None else 0,
                 "regions": runner.regions if runner is not None else 0,
                 "paged": runner.paged if runner is not None else None,
+                "skip_stock_pages": bool(runner and runner.skip_stock_pages),
                 "page_index": index,
                 "page": pages[index]["entry"] if index is not None and index < len(pages) else None,
                 "label": library.page_label(index) if index is not None else None,

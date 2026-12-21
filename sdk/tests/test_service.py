@@ -311,6 +311,12 @@ def test_pages_api_edits_the_selection_file(service, home: Path) -> None:  # noq
 
 def test_settings_api(service, home: Path) -> None:  # noqa: ANN001
     _, api = service
+    assert api.get("/api/settings")["skip_stock_pages"] is False
+    with pytest.raises(ApiFailure) as err:
+        api.put("/api/settings", {"skip_stock_pages": "false"})
+    assert err.value.status == 400
+    api.put("/api/settings", {"skip_stock_pages": True})
+    assert Settings.load().skip_stock_pages is True
     assert api.put("/api/settings", {"quality": 80})["quality"] == 80
     assert json.loads((home / "settings.json").read_text(encoding="utf-8"))["quality"] == 80
     with pytest.raises(ApiFailure) as err:
@@ -726,6 +732,39 @@ def test_runner_on_the_fake_screen(service) -> None:  # noqa: ANN001
     api.post("/api/runner/stop")
     status = api.get("/api/status")
     assert status["runner"]["state"] == "stopped" and status["device"]["state"] == "idle"
+
+
+@browser
+def test_skip_stock_pages_on_fake_screen(service, monkeypatch) -> None:
+    svc, api = service
+    engine = svc.engine
+    monkeypatch.setattr(engine.knobs, "pc_input", True)
+    api.put("/api/pages", {"pages": ["neos_clock", "neos_system", "neos_player"]})
+    api.put("/api/settings", {"skip_stock_pages": True})
+    api.post("/api/runner/start")
+    wait_for(lambda: engine._runner and engine._runner.frames and engine._fake_device.takeover, timeout=60)
+    fake = engine._fake_device
+    assert fake.pages == 1 and api.get("/api/status")["runner"]["skip_stock_pages"]
+    assert api.get("/api/knobs")["status"]["takeover"]
+    fake.knob(-1)
+    wait_for(lambda: engine.host_page == 2)
+    assert api.get("/api/status")["runner"]["label"] == "Page 9"
+    api.post("/api/knob", {"direction": 1})
+    wait_for(lambda: engine.host_page == 0)
+    api.put("/api/knobs", {"config": {"screen": {"cw": "page_prev"}}})
+    fake.knob(1)
+    wait_for(lambda: engine.host_page == 2)
+    api.put("/api/knobs", {"config": {"enabled": False}})
+    assert fake.takeover
+    fake.knob(1)
+    wait_for(lambda: engine.host_page == 0)
+    assert fake.realtime and not fake.page_events
+    api.put("/api/settings", {"skip_stock_pages": False})
+    wait_for(lambda: engine._runner and engine._runner.frames, timeout=60)
+    assert not fake.armed and not fake.takeover
+    assert engine._fake_device.pages == 3 and not engine._fake_device.takeover
+    engine._fake_device.knob(-1)
+    wait_for(lambda: engine.visible is False)
 
 
 @browser
@@ -2130,7 +2169,12 @@ def test_knob_from_the_pc_on_the_keyboard(home: Path) -> None:
         with pytest.raises(PermissionError):
             engine.turn_knob(1)                       # older firmware
         assert steps == [1, -1]
+        local_steps = []
+        engine._runner = SimpleNamespace(skip_stock_pages=True, step_page=local_steps.append)
+        engine.turn_knob(-1)                          # bypass firmware injection in the shared slot
+        assert local_steps == [-1] and steps == [1, -1]
     finally:
+        engine._runner = None
         engine._screen = None
         engine.close()
 

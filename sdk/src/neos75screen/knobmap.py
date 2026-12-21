@@ -449,6 +449,7 @@ class KnobMapper:
     screen-knob turns the firmware reported under takeover to `screen_turn`."""
 
     def __init__(self, config: dict | None = None, *, set_takeover: Callable[[bool], None] | None = None,
+                 require_takeover: Callable[[], bool] | None = None,
                  step_page: Callable[[int], None] | None = None,
                  cycle_style: Callable[[], None] | None = None,
                  page_input: Callable[[str, str], bool] | None = None,
@@ -467,6 +468,7 @@ class KnobMapper:
         self._listen_keyboard = listen_keyboard
         self.machine = GestureMachine(copy.deepcopy(self._config))
         self._set_takeover = set_takeover or (lambda on: None)
+        self._require_takeover = require_takeover or (lambda: False)
         self._step_page = step_page or (lambda direction: None)
         self._cycle_style = cycle_style or (lambda: None)
         self._page_input = page_input
@@ -720,7 +722,7 @@ class KnobMapper:
             hook.stop()
 
     def _sync_takeover(self) -> None:
-        want = self.machine.takeover()
+        want = self._require_takeover() or self.machine.takeover()
         if want == self._takeover:
             return
         try:

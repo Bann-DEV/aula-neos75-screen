@@ -480,8 +480,8 @@ function renderStatus() {
   run.disabled = fwBusy;
   run.title = fwBusy ? "请等待屏幕固件任务完成后再操作显示" : "";
   $("#btn-restart").disabled = !active || fwBusy;
-  // the knob from the PC: always on the fake device, on the keyboard when its firmware can (test_knob)
-  const pcKnob = !sim && r.state === "running" && !!(d.capabilities && d.capabilities.test_knob);
+  renderStockCycle();
+  const pcKnob = !sim && r.state === "running" && (r.skip_stock_pages || d.capabilities?.test_knob);
   $("#knob-sim").classList.toggle("hidden", !(sim || pcKnob));
   $("#knob-press").classList.toggle("hidden", !sim);
 
@@ -872,11 +872,25 @@ async function reloadStatus() {
 }
 
 // --- knob cycle ------------------------------------------------------------------------------------------
+let savingStockCycle = false;
+function renderStockCycle() {
+  const toggle = $("#skip-stock-pages");
+  if (!toggle || !S.status) return;
+  const { settings, device } = S.status;
+  const unsupported = device.state === "connected" && device.capabilities?.knob_takeover === false;
+  if (!savingStockCycle) toggle.checked = !!settings.skip_stock_pages;
+  toggle.disabled = savingStockCycle || !!S.fwJob?.active || typeof settings.skip_stock_pages !== "boolean"
+    || (unsupported && !toggle.checked);
+  toggle.closest("label").title = unsupported ? "当前屏幕固件不支持跳过原厂页"
+    : "实时显示时只在所选页面间循环，停止显示后恢复原厂页";
+  $(".stock-strip").classList.toggle("skipped", toggle.checked && !unsupported);
+  $("#stock-warning").hidden = !unsupported;
+}
+
 function renderCycle() {
-  // the six stock pages: a compact strip (the knob passes them before yours)
   const previousScroll = $(".user-grid")?.scrollTop || 0;
-  const strip = el("div", "stock-strip");
-  const thumbs = el("div", "stock-thumbs");
+  const thumbs = $(".stock-thumbs");
+  thumbs.replaceChildren();
   for (let n = 1; n <= STOCK; n++) {
     const isPage5 = n === 5;
     const mini = el(isPage5 ? "button" : "div", isPage5 ? "stock-mini stock-page5" : "stock-mini");
@@ -908,12 +922,6 @@ function renderCycle() {
     if (isPage5) mini.append(el("b", null, "离线"));
     thumbs.append(mini);
   }
-  const p5Btn = el("button", "pill stock-page5-btn", "设置离线 Page 5");
-  p5Btn.prepend(icon("M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM12 7v9m-4-4 4 4 4-4"));
-  p5Btn.type = "button";
-  p5Btn.title = "将图片、动图或视频持久化写入键盘外闪 Page 5";
-  p5Btn.onclick = () => openPage5Dialog();
-  strip.append(el("div", "stock-caption", "原厂 1–6"), thumbs, p5Btn);
 
   const grid = el("div", "user-grid");
   const previews = new Map($$("#cycle .thumb img:not(.failed)").map(img => [img.src, img.parentElement]));
@@ -963,7 +971,7 @@ function renderCycle() {
     dropTarget(slot, i);
     grid.append(slot);
   });
-  $("#cycle").replaceChildren(grid, strip);
+  $("#cycle").replaceChildren(grid);
   grid.scrollTop = previousScroll;
   $("#cycle-count").textContent = `${S.pages.length} / ${MAX_PAGES}`;
   highlightCurrent();
@@ -5327,6 +5335,17 @@ function wire() {
   }
   $("#btn-agent-prompt").onclick = () => act(() => window.neos.copyAgentPrompt(), "已复制提示词，粘贴给智能体即可");
   for (const b of $$("[data-knob]")) b.onclick = () => act(() => api("POST", "/api/knob", { direction: Number(b.dataset.knob) }));
+  $(".stock-page5-btn").onclick = () => openPage5Dialog();
+  $("#skip-stock-pages").onchange = async e => {
+    savingStockCycle = true;
+    e.target.disabled = true;
+    try {
+      await saveSetting({ skip_stock_pages: e.target.checked });
+    } finally {
+      savingStockCycle = false;
+      renderStockCycle();
+    }
+  };
   $("#library-search").oninput = renderLibrary;
   $("#filters").onclick = e => {
     const b = e.target.closest("[data-filter]");

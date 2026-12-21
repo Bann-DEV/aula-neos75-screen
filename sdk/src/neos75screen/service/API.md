@@ -58,7 +58,7 @@ The screen is opened only while the runner runs; `stop` releases it for other to
 | `POST /api/screen/page5` (alias `/api/screen/gif`) | `{path, fit?, quality?, max_frames?, speed?, max_fps?, start_s?, max_duration_s?}` | persistently save an image, animated image (GIF/WebP/APNG/TIFF), SVG or short video (MP4/WebM/MOV/...) onto stock Page 5 in external flash (`B0` static or `FC` 2–256 frame `UB` animation). Stops and resumes the live runner automatically; returns `{ok, mode, kind, frames, width, height, duration_ms, quality, bytes, space, clipped, extractor}` |
 | `POST /api/system/power` | `{"event":"suspend"}` 或 `{"event":"resume"}`，使用 `X-Neos75-Token` | `{ok, event, action}`，action 为 `stopped`、`started` 或 `ignored` |
 | `POST /api/runner/start` · `/stop` · `/restart` | | `{ok, runner}` |
-| `GET /api/settings` · `PUT /api/settings` | changes | `{run_on_start, interval, quality, transfer_mode, extra_dirs, feed_grants, capabilities, automation}`。传输偏好 `transfer_mode` 可选 `auto`（默认）、`concurrent`、`serial`、`standard`（常规 HID）。变更时重启正在运行的画面传输，实际通道见 `device.dual_hid`。 |
+| `GET /api/settings` · `PUT /api/settings` | changes | `{run_on_start, interval, quality, transfer_mode, skip_stock_pages, extra_dirs, feed_grants, capabilities, automation}`。传输偏好 `transfer_mode` 可选 `auto`（默认）、`concurrent`、`serial`、`standard`（常规 HID）。变更时重启正在运行的画面传输，实际通道见 `device.dual_hid`。 |
 | `GET /api/log` | | `[{time, message}]` (last 300) |
 | `GET /api/events` | | server-sent events, see below |
 | `GET /api/keyboard/via` | | the keyboard itself over VIA (not the screen): `connection` (wired / 2.4g), `protocol`, `layers`, `rows`, `cols`, `keymap[layer][row][col]`, `encoders[layer][encoder]` = `{cw, ccw, press}` (encoder 0 volume knob, 1 screen knob), `lighting`, `system` (item → value), `battery` `{percent, charging}`, `names` (code → label/name), `layout` (key rectangles with matrix positions, from the official definition; null without it), `macros` (16 action lists, see PUT below), `macro_space` `{count, size, used}`, `tap_dances` (`[{index, tap, hold, double_tap, tap_hold, term}]`), `labels` `{macros, tap_dances}` (index → name), `backup`, `backup_time`, `simulated` (the `--fake` keyboard). `macros`/`tap_dances` are null when the keyboard does not answer them. 409 when no keyboard is connected. The first read saves `keyboard_backup.json` |
@@ -82,9 +82,13 @@ The screen is opened only while the runner runs; `stop` releases it for other to
 | `GET /api/knobs` | | what the two knobs do: `config` (`enabled`, optional `suppress_media`, `screen`/`volume` → gesture → `{action, keys?, target?}`), `catalog` (knobs, gestures, actions, what `default` does), `status` (`hook`, `hook_error`, `hook_error_code`, `capabilities`, `via_enhanced`, `via_enhanced_keys`, `suppress_media`, `takeover`, `firmware_takeover`, `connected`, `held`) |
 | `PUT /api/knobs` | `{config}` | change it (validated, 400 for an unknown action or key; saved in `knobs.json`; applies at once) |
 | `POST /api/permissions/refresh` | `{pane?}` | 权限变更后热恢复失败的本机旋钮监听 / 快捷键发送（`accessibility` / `input_monitoring`）或因 `permission_denied` 停止的系统音频频谱采集（`audio_capture`）；返回 `{ok, retried, knobs, providers}` |
-| `POST /api/knob` | `{direction: -1/0/1}` | turn the screen knob one step, as a person would (the keyboard needs `device.capabilities.test_knob`); press (0) only on the fake device |
+| `POST /api/knob` | `{direction: -1/0/1}` | 屏幕旋钮翻一页。真机通常需要 `device.capabilities.test_knob`，跳过原厂页时由服务直接翻页。仅模拟设备支持按下（0）。 |
 | `POST /api/fake/keyboard` | `{battery, charging, link}` | fake device only |
 | `POST /api/shutdown` | | stops the runner (releases the device) and the service |
+
+`settings.skip_stock_pages` 默认为 `false`。可用 `neos75ctl settings skip_stock_pages=true --json` 开启，修改时会重启正在运行的实时显示。
+固件支持 `device.capabilities.knob_takeover` 时，`runner.skip_stock_pages` 为真表示服务正在接管翻页，所有已选页面共用一个实时槽位（`runner.paged=false`），不使用固件的分页面预览缓存。
+页码仍从 Page 7 开始，默认翻页和映射的上一页、下一页均在已选列表内循环。其他旋钮动作保持原设置。固件不支持接管时保留偏好，沿用原厂循环。
 
 `GET /api/knobs` 的 `status.capabilities` 返回平台标识 `platform` 和布尔值。
 `screen_turn` 表示可使用固件接管，当前设备是否支持见 `firmware_takeover`。

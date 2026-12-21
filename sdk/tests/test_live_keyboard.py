@@ -59,6 +59,30 @@ def test_unpaged_runner_switches_on_press(connect: Connect) -> None:
     assert runner._next_index() is None
 
 
+def test_skip_stock_pages_queues_turns_and_ignores_presses(connect: Connect) -> None:
+    from neos75screen.protocol import KnobEvent
+    screen, fake, _ = connect(profile="v2-knob", host_pages=True, knob_takeover=True)
+    screen.set_pages(5)
+    runner = WidgetRunner(["a.html", "b.html", "c.html"], screen=screen, skip_stock_pages=True)
+    runner._register()
+    assert runner.skip_stock_pages and not runner.paged and fake.pages == 1
+    runner._on_knob(KnobEvent(0))
+    assert runner._next_index() is None
+    for step in (-1, -1, -1, -1, -1):
+        runner.step_page(step)
+    assert runner._next_index() == 1
+    runner.pages = runner.pages[:1]
+    runner.step_page(1)
+    assert runner._next_index() is None
+
+
+def test_skip_stock_pages_falls_back_without_takeover(connect: Connect) -> None:
+    screen, fake, _ = connect(profile="v2-knob", host_pages=True)
+    runner = WidgetRunner(["a.html", "b.html"], screen=screen, skip_stock_pages=True)
+    runner._register()
+    assert not runner.skip_stock_pages and runner.paged and fake.pages == 2
+
+
 def test_library_selection_roundtrip(tmp_path) -> None:  # noqa: ANN001
     import pytest
     from neos75screen.live import library

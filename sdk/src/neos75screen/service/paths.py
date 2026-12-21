@@ -123,6 +123,7 @@ class Settings:
     capabilities: dict[str, dict[str, Any]] = field(default_factory=dict)  # per-capability provider configs
     automation: dict[str, Any] = field(default_factory=lambda: automation.validate({}))
     transfer_mode: str = "auto"
+    skip_stock_pages: bool = False     # cycle only the selected widgets while the service owns the screen
 
     @classmethod
     def load(cls, path: Path | None = None) -> Settings:

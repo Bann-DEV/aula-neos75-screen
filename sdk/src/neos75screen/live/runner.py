@@ -6,7 +6,8 @@ the changes. All widgets stay loaded in their own browser tabs, so a switch is i
 
 With firmware that has host pages (`capabilities.host_pages`) every widget is its own page in the screen
 knob's cycle, turned to like a stock page (the first is "Page 7"); otherwise the widgets share the slot and a
-press switches. With `config` (see `library`) the selection is re-read while running: pages can be added,
+press switches. In `skip_stock_pages` mode the service takes over turns and calls `step_page` to cycle
+the widgets in one slot. With `config` (see `library`) the selection is re-read while running: pages can be added,
 removed or reordered at any time, and the runner re-registers the page count with the firmware; no flashing.
 While the knob has moved the screen to a stock page (slot hidden) nothing is sent; when the slot is shown
 again the current frame is sent. When the screen goes away (unplugged, the keyboard reconnected) `run` raises
@@ -47,6 +48,7 @@ from PIL import Image, ImageChops
 from .. import constants as c
 from ..errors import DeviceLost, FrameRejected, Neos75Error
 from ..imaging import encode_jpeg
+from ..protocol import PageEvent
 from . import cdp, contracts, feeds as feeds_mod, library, media_source, render
 from ._provider_util import finite_float
 from .apple_music import is_apple_music
@@ -354,6 +356,7 @@ class WidgetRunner:
                  on_subscriptions_changed: Callable[[set[str]], None] | None = None,
                  on_media_change: Callable[[dict | None], None] | None = None,
                  on_foreground_change: Callable[[library.Widget | None, bool], None] | None = None,
+                 skip_stock_pages: bool = False, on_local_page: Callable[[PageEvent], None] | None = None,
                  pip_provider=None) -> None:  # noqa: ANN001
         if (screen is None) == (out_dir is None):
             raise ValueError("give either a screen or an out_dir")
@@ -366,6 +369,10 @@ class WidgetRunner:
         self.on_subscriptions_changed = on_subscriptions_changed
         self.on_media_change = on_media_change
         self.on_foreground_change = on_foreground_change
+        # A taken turn doesn't move the device. Share a single realtime slot so wrapping
+        # never touches stock pages, and never tag a frame with a virtual page number.
+        self.skip_stock_pages = bool(skip_stock_pages and screen is not None and screen.capabilities.knob_takeover)
+        self.on_local_page = on_local_page
         self.pip_provider = pip_provider
         self._last_reported_subs: set[str] | None = None
         self.subscription_context = (None, frozenset())
@@ -406,7 +413,7 @@ class WidgetRunner:
         self._last_capture: bytes | None = None        # PNG or RGB equality skips the pixel diff
         self._changed_at = 0.0
         self._change_count = 0                       # visible changes in the current run of motion
-        self._step = 0                          # press mode: widgets to advance
+        self._step = 0                          # steps queued for the shared realtime slot
         self._target: int | None = None         # page mode: the page the knob moved to
         self.frames = 0
         self.keyboard_interval = KEYBOARD_INTERVAL
@@ -480,13 +487,22 @@ class WidgetRunner:
     @property
     def paged(self) -> bool:
         """Each widget is a page of the screen knob's cycle (firmware with host pages)."""
-        return self.screen is not None and bool(self.screen.capabilities.host_pages)
+        return not self.skip_stock_pages and self.screen is not None and bool(self.screen.capabilities.host_pages)
 
-    # press mode: a press of the screen knob moves to the next widget
+    def step_page(self, direction: int) -> None:
+        """Queue relative steps so several turns during a slow frame wrap together."""
+        with self._input_lock:
+            self._step += direction
+        self._wake.set()
+
+    @property
+    def switch_on_press(self) -> bool:
+        """Legacy firmware shares one slot and has no host page navigation."""
+        return not self.paged and not self.skip_stock_pages
+
     def _on_knob(self, event) -> None:  # noqa: ANN001
-        if event.direction == 0 and event.knob == "screen" and not self.paged:
-            self._step += 1
-            self._wake.set()
+        if event.direction == 0 and event.knob == "screen" and self.switch_on_press:
+            self.step_page(1)
 
     def _on_page(self, event) -> None:  # noqa: ANN001
         if event.page != self.index:
@@ -819,7 +835,8 @@ class WidgetRunner:
     def _next_index(self) -> int | None:
         """The widget to show after a knob event, or None if it stays."""
         target, self._target = self._target, None
-        step, self._step = self._step, 0
+        with self._input_lock:
+            step, self._step = self._step, 0
         if target is not None and target < len(self.pages):
             # A quick A -> B -> A can collapse to one event here. The device has
             # still restored A's cached JPEG, so the last live canvas is no longer valid.
@@ -828,7 +845,15 @@ class WidgetRunner:
             return target if target != self.index else None
         if self._hidden:
             self._save_departure()
-        return (self.index + step) % len(self.pages) if step else None
+        if step:
+            index = (self.index + step) % len(self.pages)
+            if not self.skip_stock_pages:
+                return index
+            if index == self.index:
+                return None
+            self._leave_page()
+            return index
+        return None
 
     # --- selection ---------------------------------------------------------------------------------
 
@@ -883,7 +908,9 @@ class WidgetRunner:
     def _register(self) -> None:
         """Tell the firmware how many pages there are; it answers with the page it shows."""
         with self._reset_cache():
-            if self.paged:
+            if self.skip_stock_pages and self.screen.capabilities.host_pages:
+                self.screen.set_pages(1)
+            elif self.paged:
                 self.index = min(self.screen.set_pages(len(self.pages)), len(self.pages) - 1)
                 self.log(f"{len(self.pages)} page(s) in the knob cycle: "
                          + ", ".join(f"{library.page_label(i)} {p.name}" for i, p in enumerate(self.pages)))
@@ -989,6 +1016,8 @@ class WidgetRunner:
                 index = self._next_index()
                 if index is not None:
                     self.index = index
+                    if self.skip_stock_pages and self.on_local_page:
+                        self.on_local_page(PageEvent(index, len(self.pages)))
                     self._last_capture = None
                     self._last_frame = None
                     self._force.set()
