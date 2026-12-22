@@ -106,10 +106,14 @@ def build(source, output):
     return approvals
 
 
+def is_source_tree(root):
+    return (root / "design/plugins.json").is_file() and (root / "sdk/src").resolve() == Path(__file__).resolve().parents[2]
+
+
 @lru_cache(maxsize=4)
 def _index(root):
     # Installed apps only read the immutable application index. Source runs build the same artifacts.
-    if (root / "design/plugins.json").is_file() and (root / "sdk/src").resolve() == Path(__file__).resolve().parents[2]:
+    if is_source_tree(root):
         return build(root, root)
     try:
         data = json.loads((root / "plugin-index.json").read_bytes())

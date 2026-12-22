@@ -1693,6 +1693,104 @@ def test_rotating_artwork_keeps_static_background_off_the_wire() -> None:
 
 
 @browser
+def test_live_page_state_is_scoped_and_restored(tmp_path, monkeypatch):
+    monkeypatch.setenv("NEOS75_HOME", str(tmp_path))
+    config = tmp_path / "pages.json"
+    entries = ["neos_pet?namespace=other", "neos_arcade?game=breakout"]
+    pet, game = library.resolve(entries)
+    live = {"active": True, "dt_ms": 0}
+    with contextlib.closing(cdp.launch(["--allow-file-access-from-files"])) as chrome:
+        tab = chrome.new_page()
+        for restart in (False, True):
+            with contextlib.closing(Engine(Settings(run_on_start=False), fake=True, config=config,
+                                           log_stdout=False)) as engine:
+                engine.set_pages(entries)
+                runner = runner_module.WidgetRunner([pet, game], out_dir=tmp_path, feeds=engine.feeds,
+                                                     feed_policy=engine.feed_policy,
+                                                     on_state_patch=engine._on_state_patch)
+                for page in (pet, game):
+                    runner._resolve_widget_feeds(page, "")
+                    assert runner._feed_subs[page]["state"] == ("state:" + page.stem, True)
+                tab.goto(pet.url)
+                runner._update_tab(tab, {"frame": live}, widget=pet)
+                if restart:
+                    assert tab.evaluate('() => widgetFeed("state").data.xp') == 58
+                    runner._update_tab(tab, {"frame": {**live, "inputs": [{"gesture": "press"}]}}, widget=pet)
+                    assert engine.widget_state_get(pet.stem)["data"]["xp"] == 76
+                    assert engine.widget_state_get(game.stem)["data"]["breakout"] == 10
+                    break
+                assert not engine.widget_state_list()
+                runner._update_tab(tab, {"frame": {**live, "actions": [{"action": "feed"}]}}, widget=pet)
+                assert engine.widget_state_get(pet.stem)["data"]["xp"] == 58
+                assert engine.widget_state_list() == [pet.stem]
+                tab.goto(game.url)
+                runner._update_tab(tab, {"frame": {**live, "actions": [{"action": "primary"}]}}, widget=game)
+                for _ in range(12):
+                    runner._update_tab(tab, {"frame": {**live, "dt_ms": 64}}, widget=game)
+                assert engine.widget_state_get(game.stem)["data"]["breakout"] == 10
+                # Neither a preview nor an untrusted page can return an arbitrary patch.
+                tab.evaluate("() => { window.screenUpdate = () => ({statePatch: {breakout: 999}}); }")
+                runner._update_tab(tab, {"frame": {"active": False}}, widget=game)
+                custom = library.Widget(tmp_path / "neos_arcade.html", "namespace=neos_arcade")
+                custom.path.write_text('<body data-optional="page.state@1" data-feeds="state:{namespace}">')
+                runner._resolve_widget_feeds(custom, "state:{namespace}")
+                runner._update_tab(tab, {"frame": live}, widget=custom)
+                assert engine.widget_state_get(game.stem)["data"]["breakout"] == 10
+
+
+@browser
+def test_community_page_timing_and_live_options():
+    with contextlib.closing(cdp.launch(["--allow-file-access-from-files"])) as chrome:
+        tab = chrome.new_page()
+        tab.goto(library.resolve(["neos_metronome"])[0].url)
+        assert tab.evaluate("""async () => {
+            const text = [], dots = [];
+            const ctx = document.querySelector("canvas").getContext("2d");
+            ctx.fillText = s => text.push(s);
+            ctx.arc = (x, y, r) => { if (y === 184 && r > 7) dots.push(x); };
+            await neos75SetOptions({bpm: "120", beats: "3"});
+            await neos75Update({frame:{active:true, dt_ms:0, actions:[{action:"toggle"}]}});
+            for (let i = 0; i < 10; i++) await neos75Update({frame:{active:true, dt_ms:100}});
+            return [text[1], text[2], dots[0], dots.at(-1)];
+        }""") == ["3 / 4", "120", 198, 282]
+        tab.goto(library.resolve(["neos_prompter"])[0].url)
+        assert tab.evaluate("""async () => {
+            await neos75SetOptions({speed:"55"});
+            await neos75Update({frame:{active:true, dt_ms:0, actions:[{action:"toggle"}]}});
+            await neos75Update({frame:{active:true, dt_ms:1000}});
+            return ["spd","elapsed"].map(id => document.getElementById(id).textContent);
+        }""") == ["55 px/s", "00:01"]
+        tab.goto(library.resolve(["neos_qrcode"])[0].url)
+        assert tab.evaluate("""async () => {
+            const c = document.querySelector("canvas"), msgs = [];
+            c.getContext("2d").fillText = s => msgs.push(s);
+            const prefix = "https://example.org/" + "a".repeat(130);
+            await neos75SetOptions({card1_url:prefix+"1"});
+            await neos75Update({frame:{actions:[{action:"next"}]}});
+            const first = c.toDataURL();
+            await neos75SetOptions({card1_url:prefix+"2"});
+            const different = first !== c.toDataURL();
+            await neos75SetOptions({card1_url:"中".repeat(91)});
+            return [different, msgs.length];
+        }""") == [True, 2]
+
+
+@browser
+def test_community_plugin_reset_and_sixth_device():
+    with contextlib.closing(cdp.launch(["--allow-file-access-from-files"])) as chrome:
+        tab = chrome.new_page()
+        for name in ("ci_status/ci_status_lamp", "home_assistant/ha_panel", "market_ticker/market_ticker"):
+            tab.goto((library.ROOT / "examples" / (name + ".html")).as_uri())
+            if name.startswith("home_assistant/"):
+                devices = [{"domain": "light", "name": str(i)} for i in range(6)]
+                cdp.update_widget(tab, {"feeds": {"home.devices": {"value": {
+                    "devices": devices, "selected": 5, "connected": True}}}})
+                assert tab.evaluate("() => document.querySelector('.sel .t-name').textContent") == "5"
+            cdp.update_widget(tab, {"feeds_reset": True, "feeds": {}})
+            assert tab.evaluate("() => document.body.innerText.includes('等待连接')")
+
+
+@browser
 def test_builtin_geometry_and_media_states_offline() -> None:
     from contextlib import closing
     from neos75screen.service.check import SAMPLE
@@ -1712,6 +1810,11 @@ def test_builtin_geometry_and_media_states_offline() -> None:
         "neos_vu": ".meter,.pivot,#analyzer",
         "neos_worldclock": "#cities,.city,.ribbon,time",
         "neos_onair": "#glass,#sign,#caption",
+        "neos_arcade": "canvas",
+        "neos_metronome": "canvas",
+        "neos_pet": "canvas",
+        "neos_prompter": ".viewport,.guide,.top,.foot",
+        "neos_qrcode": ".qr-box,canvas,.info",
         "neos_aquarium": "canvas",
         "neos_rain": "canvas",
         "neos_pip": ".stage,.top,.center,.foot",

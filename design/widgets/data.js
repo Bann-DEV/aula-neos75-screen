@@ -1,15 +1,18 @@
 // Widget data. Defaults are sample values (overridable with URL parameters for previews); the live runner
 // calls window.neos75Update({...}) with real values, which re-renders through window.render().
 const Q = new URLSearchParams(location.search);
-// The same option aliases are used by the catalog, standalone previews and in-place edits.
+// The same defaults and aliases are used by the catalog, standalone previews and in-place edits.
+const optionSchema = (() => {
+  const raw = document.querySelector('meta[name="screen:options"],meta[name="neos75:options"]')?.content;
+  if (!raw) return [];
+  try {
+    const schema = JSON.parse(raw);
+    return Array.isArray(schema) ? schema : [];
+  } catch { return []; }
+})();
 function pageOptions(values) {
   const opts = { ...values };
-  const raw = document.querySelector('meta[name="screen:options"],meta[name="neos75:options"]')?.content;
-  if (!raw?.includes('"aliases"')) return opts;
-  let schema;
-  try { schema = JSON.parse(raw); } catch { return opts; }
-  if (!Array.isArray(schema)) return opts;
-  for (const opt of schema) {
+  for (const opt of optionSchema) {
     if (!opt?.aliases || !Object.hasOwn(values, opt.key)) continue;
     const alias = opt.aliases[values[opt.key]];
     if (!alias || typeof alias !== "object" || Array.isArray(alias)) continue;
@@ -53,6 +56,60 @@ function widgetFrameMs(maxMs = Infinity) {
   const frame = DATA.frame;
   if (!frame?.active || !Number.isFinite(frame.dt_ms) || !(maxMs > 0)) return 0;
   return Math.max(0, Math.min(maxMs, frame.dt_ms));
+}
+function widgetOption(key) {
+  const value = DATA.options?.[key];
+  if (value != null && value !== "") return String(value);
+  return String(optionSchema.find(opt => opt?.key === key)?.default ?? "");
+}
+function widgetActions(gestures = {}) {
+  const actions = [];
+  for (const item of DATA.frame?.actions || []) actions.push(typeof item === "string" ? item : item?.action);
+  for (const item of DATA.frame?.inputs || []) {
+    const action = gestures[item.gesture];
+    if (action) actions.push(action);
+  }
+  return actions;
+}
+// A foreground stopwatch with a variable rate (pixels, beats, etc. per second).
+function widgetTimeline() {
+  return {
+    running: false, elapsedMs: 0, position: 0,
+    reset(start = false) {
+      this.running = start;
+      this.elapsedMs = this.position = 0;
+    },
+    advance(rate = 1) {
+      if (!this.running) return;
+      const ms = widgetFrameMs();
+      this.elapsedMs += ms;
+      this.position += ms * rate / 1000;
+    },
+  };
+}
+
+// Opt-in page.state@1 binding. Only the declared scalar fields can change in a frame.
+let _pageState = null;
+function widgetState(defaults) {
+  const value = { ...defaults }, keys = Object.keys(defaults);
+  _pageState = {
+    restore() {
+      const row = DATA.feeds?.state;
+      if (row?.state !== "ready" && row?.state !== "empty") return;
+      const data = row.value?.data;
+      for (const key of keys) {
+        const v = data?.[key];
+        value[key] = typeof v === typeof defaults[key] ? v : defaults[key];
+      }
+    },
+    snapshot: () => ({ ...value }),
+    changes(before) {
+      const patch = {};
+      for (const key of keys) if (value[key] !== before[key]) patch[key] = value[key];
+      return patch;
+    },
+  };
+  return value;
 }
 // Wrap a pure, synchronous drawing calculation once. Pass all its inputs as arguments.
 // Only the latest result is kept. Replace object inputs instead of mutating them in place.
@@ -170,6 +227,8 @@ window.neos75Update = async d => {
   }
   delete DATA.feeds_reset;
   DATA.frame = d?.frame ?? null;
+  if (_pageState && d?.feeds?.state) _pageState.restore();
+  const before = DATA.frame?.write_state && _pageState?.snapshot();
   if (!DATA.has_media) {
     Object.assign(DATA, {playing: false, artist: "", title: "", album: "", app: "", pos: 0, dur: 0,
                          artwork: "", artwork_id: "", artwork_color: ""});
@@ -178,4 +237,5 @@ window.neos75Update = async d => {
   _pendingImages.length = 0;
   if (window.render) await window.render();
   await _flushPendingImages();
+  if (before) return {statePatch: _pageState.changes(before)};
 };

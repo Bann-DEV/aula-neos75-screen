@@ -166,6 +166,36 @@ def test_feeds_timer_state_subscriptions_policy_and_reserved(tmp_path: Path, mon
 
 # --- StateStoreProvider --------------------------------------------------------------------------
 
+def test_live_patches_are_immediate_in_memory_and_batched_on_disk(tmp_path: Path) -> None:
+    now = [10.]
+    hub = feeds_mod.FeedHub()
+    store = state_provider.StateStoreProvider(hub, cache_root=tmp_path, now=lambda: now[0], cycle_scoped=True)
+    store.sync_cycle_topics({"state:example"})
+    path = tmp_path / state_provider.STORAGE_FILENAME
+
+    def patch(score):
+        store.invoke("patch", {"namespace": "example", "data": {"score": score}}, from_page=True)
+
+    patch(1)
+    now[0] += .8
+    patch(2)
+    assert hub.get("state:example")["value"]["data"] == {"score": 2}
+    assert store.next_wake_at() == 11 and not path.exists()
+    now[0] = 11.
+    store.on_wake()
+    assert store.next_wake_at() is None
+    assert json.loads(path.read_text())["namespaces"]["example"]["data"] == {"score": 2}
+    patch(3)
+    store.sync_cycle_topics(set())
+    assert json.loads(path.read_text())["namespaces"]["example"]["data"] == {"score": 3}
+    with pytest.raises(state_provider.StateOfflineError):
+        patch(4)
+    store.sync_cycle_topics({"state:example"})
+    patch(5)
+    store.close()
+    assert json.loads(path.read_text())["namespaces"]["example"]["data"] == {"score": 5}
+
+
 def test_state_store_actions_persistence_daily_reset_countdown_and_limits(tmp_path: Path) -> None:
     mono = [100.0]
     # 2026-06-15 23:59:50 local time

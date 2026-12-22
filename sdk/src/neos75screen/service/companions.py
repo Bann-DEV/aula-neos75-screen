@@ -54,6 +54,7 @@ class Companions:
         self.readers: set[str] = set()
         self.watchers: set[str] = set()
         self.page_services: set[str] = set()
+        self.cycle_options = {}
         self._retiring: set[str] = set()
         self.demand_changed = threading.Event()
         self.options: dict[str, str] = {}
@@ -163,8 +164,9 @@ class Companions:
                 self.watchers = set(readers)
                 self._notify_demand()
 
-    def set_page_services(self, services):
+    def set_page_services(self, services, cycle_options=None):
         with self.lock:
+            self.cycle_options = cycle_options or {}
             if self.page_services != services:
                 self.page_services = set(services)
                 self._notify_demand()
@@ -241,6 +243,8 @@ class Companions:
                 self.on_change()
             link.seen = self.now()
             visible = self.visible == key
+            background = link.managed and key in self.watchers and not visible
             return {"v": 1, "epoch": link.epoch, "visible": visible or key in self.readers or key in self.watchers,
+                    **({"cycle_options": self.cycle_options.get(key)} if background else {}),
                     "page": self.page if visible else None,
                     "options": self.options if visible else {}, "actions": list(link.events)}

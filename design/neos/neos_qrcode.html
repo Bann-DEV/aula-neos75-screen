@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>二维码卡包</title>
+<meta name="neos75:title" content="二维码卡包">
+<meta name="neos75:description" content="离线生成访客 Wi-Fi 和公开名片二维码，内容会明文保存在本机。">
+<meta name="neos75:category" content="focus">
+<meta name="neos75:options" content='[
+  {"key":"wifi_ssid","type":"text","label":"访客 Wi-Fi 名称","default":"Guest-WiFi"},
+  {"key":"wifi_pass","type":"text","label":"访客 Wi-Fi 密码（明文保存）","default":"Welcome2026"},
+  {"key":"card1_title","type":"text","label":"卡片 2 标题","default":"开源仓库"},
+  {"key":"card1_url","type":"text","label":"卡片 2 内容 / 链接","default":"https://github.com/Tsukumi233/aula-neos75-screen"},
+  {"key":"card2_title","type":"text","label":"卡片 3 标题","default":"个人名片"},
+  {"key":"card2_url","type":"text","label":"卡片 3 内容 / 链接","default":"https://github.com"}
+]'>
+<meta name="neos75:actions" content='[
+  {"id":"prev","label":"上一张卡","triggers":["screen:prev","screen:left"]},
+  {"id":"next","label":"下一张卡","triggers":["screen:next","screen:right","screen:primary"]}
+]'>
+<link rel="stylesheet" href="neos.css">
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  width: 480px; height: 360px; overflow: hidden;
+  background: radial-gradient(ellipse at 20% 0%, #1d2029 0%, #0d0f14 60%, #08090c 100%);
+  color: #eef1f7;
+  font-family: "MiSans", "PingFang SC", -apple-system, sans-serif;
+  display: flex; align-items: center; padding: 24px 28px; gap: 26px;
+}
+.qr-box {
+  width: 224px; height: 224px; flex: none; padding: 12px; border-radius: 18px;
+  background: #ffffff;
+  box-shadow: 0 14px 30px rgba(0,0,0,0.55);
+  display: flex; align-items: center; justify-content: center;
+}
+canvas { width: 200px; height: 200px; image-rendering: pixelated; }
+.info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.badge {
+  align-self: flex-start; font-size: 11.5px; font-weight: 700; letter-spacing: .1em;
+  padding: 4px 10px; border-radius: 999px;
+  background: rgba(255,102,53,0.16); border: 1px solid rgba(255,102,53,0.45); color: #ff7a4d;
+}
+.title { font-size: 24px; font-weight: 700; line-height: 1.25; color: #f7f8fc; word-break: break-all; }
+.title, .sub { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.sub { font-size: 13px; color: #9aa2b1; line-height: 1.5; word-break: break-all; }
+.dots { display: flex; gap: 7px; margin-top: 10px; }
+.dots i { width: 18px; height: 5px; border-radius: 3px; background: #2d323d; display: block; }
+.dots i.on { background: #ff6635; width: 28px; }
+.foot { font-size: 11.5px; color: #727988; margin-top: 6px; }
+</style></head>
+<body data-status="off" data-preview-fields="" data-live-options data-knob-input data-fps="1" data-max-fps="4">
+<div class="qr-box"><canvas id="qr" width="200" height="200"></canvas></div>
+<div class="info">
+  <span id="badge" class="badge">CARD 1 / 3</span>
+  <div id="title" class="title">访客 Wi-Fi</div>
+  <div id="sub" class="sub">扫码直接连接无线网络</div>
+  <div id="dots" class="dots"></div>
+  <div class="foot">旋钮切换卡片 · 纯离线生成</div>
+</div>
+<script src="../widgets/data.js"></script>
+<script src="third_party/qrcode-generator/qrcode.js"></script>
+<script src="../widgets/qr.js"></script>
+<script>
+(() => {
+  const cvs = document.getElementById("qr");
+  const ctx = cvs.getContext("2d");
+  let idx = 0;
+  let lastPayload = "";
+
+  function cards() {
+    const ssid = widgetOption("wifi_ssid");
+    const pass = widgetOption("wifi_pass");
+    const link = (title, payload) => ({ title, payload, sub: payload });
+    const escWifi = s => s.replace(/([\\;,:"])/g, "\\$1");
+    return [
+      { title: `Wi-Fi · ${ssid}`, sub: `扫码连接访客无线网络`, payload: `WIFI:T:WPA;S:${escWifi(ssid)};P:${escWifi(pass)};;` },
+      link(widgetOption("card1_title"), widgetOption("card1_url")),
+      link(widgetOption("card2_title"), widgetOption("card2_url")),
+    ];
+  }
+
+  function handleActions(len) {
+    for (const a of widgetActions({ press: "next", cw: "next", ccw: "prev" })) {
+      if (a === "next") idx = (idx + 1) % len;
+      else if (a === "prev") idx = (idx + len - 1) % len;
+    }
+  }
+
+  function drawQr(text) {
+    if (text === lastPayload) return;
+    lastPayload = text;
+    // Version 10-L fits 271 bytes with a four-module quiet zone at 3 px/module.
+    if (!widgetQRCode(cvs, text)) {
+      ctx.fillStyle = "#0e1015";
+      ctx.font = "16px MiSans, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("内容过长，请缩短", 100, 95);
+      ctx.fillText("最多 271 字节", 100, 120);
+    }
+  }
+
+  window.render = () => {
+    const list = cards();
+    handleActions(list.length);
+    const cur = list[idx % list.length];
+    drawQr(cur.payload);
+    widgetDOM.text(document.getElementById("badge"), `CARD ${(idx % list.length) + 1} / ${list.length}`);
+    widgetDOM.text(document.getElementById("title"), cur.title);
+    widgetDOM.text(document.getElementById("sub"), cur.sub);
+    widgetDOM.markup(document.getElementById("dots"), list.map((_, i) => `<i class="${i === idx % list.length ? "on" : ""}"></i>`).join(""));
+  };
+  window.render();
+})();
+</script></body></html>

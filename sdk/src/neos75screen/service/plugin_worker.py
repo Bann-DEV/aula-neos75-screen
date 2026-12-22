@@ -1,6 +1,7 @@
 """Standalone child entrypoint. Only the standard library is required by this runtime."""
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import http.client
 import json
@@ -15,10 +16,14 @@ from pathlib import Path
 class Context:
     """Callbacks run serially on the worker thread. Timers pause while the page is hidden."""
 
-    def __init__(self):
+    def __init__(self, heartbeat=None):
         self.page = None
         self._visible = False
         self.options = {}
+        self.cycle_options = None
+        self._heartbeat = heartbeat
+        self._executor = None
+        self._next_heartbeat = 0.
         self._actions = {}
         self._timers = []
         self._cleanup = contextlib.ExitStack()
@@ -45,8 +50,29 @@ class Context:
     def on_stop(self, callback):
         self._cleanup.callback(callback)
 
+    def run_io(self, fn, /, *args, **kwargs):
+        """Wait for bounded I/O without losing the lease or replaying pending actions."""
+        if self._heartbeat is None:
+            return fn(*args, **kwargs)
+        if self._executor is None:
+            self._executor = self._cleanup.enter_context(concurrent.futures.ThreadPoolExecutor(max_workers=1))
+        future = self._executor.submit(fn, *args, **kwargs)
+        deadline = time.monotonic() + 45
+        while True:
+            wait = max(0., self._next_heartbeat - time.monotonic())
+            if wait and concurrent.futures.wait([future], timeout=wait).done:
+                break
+            if time.monotonic() >= deadline:
+                raise RuntimeError("plugin I/O timed out")
+            self._heartbeat()
+            self._next_heartbeat = time.monotonic() + 2
+        return future.result()
+
     def _tick(self, state):
+        self._next_heartbeat = time.monotonic() + 2
         changed = self.visible != state["visible"] or (self.page, self.options) != (state["page"], state["options"])
+        changed |= self.cycle_options != state.get("cycle_options")
+        self.cycle_options = state.get("cycle_options")
         self._visible = state["visible"]
         self.page, self.options = state["page"], state["options"]
         for event in state["actions"]:
@@ -104,7 +130,7 @@ def main():
     stop = threading.Event()
     threading.Thread(target=_watch, args=(pipe.fileno(), stop), daemon=True).start()
     sys.path.append(str(Path.cwd()))
-    ctx = Context()
+    ctx = Context(lambda: _exchange(config, {}, stop))
     folder = Path.cwd()
     stage = 10
     try:

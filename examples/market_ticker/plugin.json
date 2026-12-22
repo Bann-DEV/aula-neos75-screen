@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "id": "market-ticker",
+  "name": "行情盯盘",
+  "version": "1.0.0",
+  "pages": [
+    {
+      "file": "market_ticker.html",
+      "service": "market",
+      "requires": ["market.quotes@1"]
+    }
+  ],
+  "services": [
+    {
+      "id": "market",
+      "name": "公开行情拉取",
+      "runtime": "python",
+      "entry": "market.py",
+      "provides": ["market.quotes@1"],
+      "fields": {
+        "market.quotes@1": [
+          "symbol",
+          "name",
+          "price",
+          "change_pct",
+          "sparkline",
+          "items",
+          "alert",
+          "error"
+        ]
+      }
+    }
+  ]
+}

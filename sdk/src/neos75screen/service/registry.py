@@ -130,6 +130,9 @@ class Registry:
             allowed = False
             if builtin and not ambiguous:
                 topic = builtin.source_topic(plan.feeds, opts)
+                if native and cap == "page.state@1" and "state" not in plan.feeds:
+                    # A built-in page's own state cannot be redirected by URL parameters.
+                    topic = "state:" + widget.stem
                 allowed = native or (not builtin.host_only and (
                     builtin.transport == "frame" or chosen == "builtin" or policy.is_authorized(widget, topic)
                 ))

@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "id": "home-assistant",
+  "name": "Home Assistant 面板",
+  "version": "1.0.0",
+  "pages": [
+    {
+      "file": "ha_panel.html",
+      "service": "ha",
+      "requires": ["home.devices@1"]
+    }
+  ],
+  "services": [
+    {
+      "id": "ha",
+      "name": "Home Assistant 局域网桥接",
+      "runtime": "python",
+      "entry": "ha_bridge.py",
+      "provides": ["home.devices@1"],
+      "fields": {
+        "home.devices@1": [
+          "connected",
+          "selected",
+          "devices",
+          "error"
+        ]
+      }
+    }
+  ]
+}

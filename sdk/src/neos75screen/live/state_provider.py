@@ -229,6 +229,7 @@ class StateStoreProvider(FeedProvider):
         self._wall = wall
         self._localtime = localtime
         self._io_lock = threading.Lock()
+        self._save_at: float | None = None
         self._namespaces: dict[str, dict[str, Any]] = {}
 
         loaded = self._load_from_disk()
@@ -312,6 +313,7 @@ class StateStoreProvider(FeedProvider):
             return
         with self._io_lock:
             with self._lock:
+                self._save_at = None
                 snapshot = copy.deepcopy(self._namespaces)
             if not snapshot:
                 remove_file_quiet(path)
@@ -380,8 +382,9 @@ class StateStoreProvider(FeedProvider):
             and self._apply_due_rules_for_locked(ns, entry, now_wall, today_str)
         ]
 
-    def _commit_namespace(self, ns: str, entry: dict[str, Any]) -> dict[str, Any]:
-        self._persist_current()
+    def _commit_namespace(self, ns: str, entry: dict[str, Any], *, defer: bool = False) -> dict[str, Any]:
+        if not defer:
+            self._persist_current()
         with self._lock:
             publish = self._is_enabled_locked() and self._is_ns_in_cycle_locked(ns)
             self._recompute_state_locked()
@@ -406,6 +409,7 @@ class StateStoreProvider(FeedProvider):
                 self._recompute_state_locked()
                 snapshot = {ns: copy.deepcopy(e) for ns, e in self._namespaces.items() if self._is_ns_in_cycle_locked(ns)}
         if not enabled:
+            self._flush_pending()
             self.hub.clear_matching(self.matches, state="disabled")
             self._notify_schedule()
         else:
@@ -445,6 +449,8 @@ class StateStoreProvider(FeedProvider):
 
         if dirty_disk:
             self._persist_current()
+        elif prev_cycle - matched:
+            self._flush_pending()
         for topic in sorted(set(to_clear)):
             self.hub.clear_provider(topic, state=clear_state)
         self._flush_updates(snapshots=to_publish)
@@ -469,7 +475,7 @@ class StateStoreProvider(FeedProvider):
                 return None
             now_mono, now_wall = self._now(), self._wall()
             today_str = self._today_str(now_wall)
-            earliest: float | None = None
+            earliest = self._save_at
             midnight_candidate: float | None = None
             for ns, entry in self._namespaces.items():
                 if not self._is_ns_in_cycle_locked(ns) or not isinstance(rules := entry.get("rules"), Mapping):
@@ -491,10 +497,18 @@ class StateStoreProvider(FeedProvider):
         with self._lock:
             if not self._is_enabled_locked():
                 return
+            save = self._save_at is not None and self._now() >= self._save_at
             changed = self._apply_due_rules_locked(self._wall(), only_in_cycle=True)
             snapshots = {ns: copy.deepcopy(self._namespaces[ns]) for ns in changed}
-        if changed:
+        if changed or save:
             self._flush_updates(persist=True, snapshots=snapshots)
+
+    def _flush_pending(self) -> None:
+        if self._save_at is not None:
+            self._persist_current()
+
+    def close(self) -> None:
+        self._flush_pending()
 
     def clear(self) -> None:
         with self._lock:
@@ -570,7 +584,7 @@ class StateStoreProvider(FeedProvider):
                 target.update(_validate_data(p[k]))
                 return
 
-    def invoke(self, action: str, params: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    def invoke(self, action: str, params: Mapping[str, Any] | None = None, *, from_page: bool = False) -> dict[str, Any]:
         if not isinstance(action, str) or not action.strip():
             raise StateError("action 必须是非空字符串")
         if params is not None and not isinstance(params, Mapping):
@@ -593,6 +607,8 @@ class StateStoreProvider(FeedProvider):
 
         with self._lock:
             in_cycle = self._is_ns_in_cycle_locked(ns)
+            if from_page and (not in_cycle or not self._is_enabled_locked()):
+                raise StateOfflineError("页面状态已停用或已移出旋钮循环")
             if not in_cycle and act == "start_countdown":
                 raise StateOfflineError(f"状态命名空间 state:{ns} 对应的页面未在旋钮循环中，离线状态不能启动后台定时任务")
             existing = self._namespaces.get(ns)
@@ -702,8 +718,12 @@ class StateStoreProvider(FeedProvider):
             _check_entry_size(next_data, next_rules)
             entry = {"data": next_data, "rules": next_rules, "updated_at": round(float(now_wall), 3)}
             self._namespaces[ns] = entry
+            # Publish immediately, but coalesce frequent page updates (e.g. every key
+            # pulse) into one disk write per second using the existing scheduler.
+            if from_page and self.cache_root is not None and self._save_at is None:
+                self._save_at = self._now() + 1.0
 
-        return self._commit_namespace(ns, entry)
+        return self._commit_namespace(ns, entry, defer=from_page)
 
 
 def apply(ctx):

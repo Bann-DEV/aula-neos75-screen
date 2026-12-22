@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>行情盯盘</title>
+<meta name="screen:title" content="行情盯盘">
+<meta name="screen:description" content="只读展示自选公开行情与迷你走势，涨跌幅超阈值时可配合快捷指令闪屏提醒（免费源含延迟）。">
+<meta name="screen:options" content='[
+  {"key":"symbols","type":"text","label":"自选代码（逗号分隔，如 BTC,ETH,NVDA,AAPL）","default":"BTC,ETH,NVDA,AAPL"},
+  {"key":"threshold","type":"number","label":"异动提醒阈值 (%)","default":"5"}
+]'>
+<meta name="screen:actions" content='[
+  {"id":"prev","label":"上一标的","triggers":["screen:prev","screen:left"]},
+  {"id":"next","label":"下一标的","triggers":["screen:next","screen:right"]},
+  {"id":"refresh","label":"立即刷新","triggers":["screen:primary"]}
+]'>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  width: 480px; height: 360px; overflow: hidden; padding: 20px 24px;
+  background: radial-gradient(ellipse at 50% 0%, #171c24 0%, #090b10 65%);
+  color: #eef1f7; font-family: "MiSans", "PingFang SC", -apple-system, sans-serif;
+  display: flex; flex-direction: column; justify-content: space-between;
+  font-variant-numeric: tabular-nums;
+}
+.top { display: flex; justify-content: space-between; align-items: baseline; }
+.sym { font-size: 26px; font-weight: 700; letter-spacing: .02em; }
+.name { font-size: 13px; color: #8c94a3; margin-left: 8px; }
+.chg {
+  font-size: 15px; font-weight: 700; padding: 4px 11px; border-radius: 999px;
+  background: rgba(64,192,87,.16); color: #69db7c;
+}
+.chg.dn { background: rgba(250,82,82,.16); color: #ff8787; }
+.price { font-size: 58px; font-weight: 300; letter-spacing: -.02em; line-height: 1.05; margin-top: 6px; }
+.chart {
+  height: 112px; border-radius: 12px; padding: 10px 12px;
+  background: rgba(255,255,255,.03); border: 1px solid rgba(255,255,255,.08);
+}
+svg { width: 100%; height: 100%; display: block; }
+.strip {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px;
+}
+.mini {
+  padding: 7px 9px; border-radius: 9px; background: rgba(255,255,255,.04);
+  border: 1px solid rgba(255,255,255,.06); font-size: 11.5px;
+}
+.mini.cur { border-color: rgba(255,102,53,.55); background: rgba(255,102,53,.1); }
+.mini b { display: block; color: #eef1f7; font-size: 12.5px; }
+.mini span { color: #69db7c; }
+.mini span.dn { color: #ff8787; }
+</style></head>
+<body data-feeds="companion" data-control="companion" data-fps="1" data-status="off">
+<div>
+  <div class="top">
+    <div><span id="sym" class="sym">BTC</span><span id="name" class="name">Bitcoin · 示例</span></div>
+    <span id="chg" class="chg">+3.42%</span>
+  </div>
+  <div id="price" class="price">$96,420.50</div>
+</div>
+<div class="chart"><svg id="svg" viewBox="0 0 408 92" fill="none"></svg></div>
+<div id="strip" class="strip"></div>
+<script>
+const $ = id => document.getElementById(id);
+const DEMO = {
+  symbol: "BTC", name: "Bitcoin · 示例", price: 96420.5, change_pct: 3.42,
+  sparkline: [93200,93600,93450,94100,94500,94300,94900,95200,95050,95700,96100,96420],
+  items: [
+    { symbol: "BTC", price: 96420.5, change_pct: 3.42 },
+    { symbol: "ETH", price: 3420.1, change_pct: 1.85 },
+    { symbol: "NVDA", price: 142.8, change_pct: -0.64 },
+    { symbol: "AAPL", price: 248.2, change_pct: 0.92 },
+  ],
+};
+const fmtPrice = n => {
+  const v = Number(n) || 0;
+  return "$" + v.toLocaleString("en-US", { minimumFractionDigits: v >= 1000 ? 0 : 2, maximumFractionDigits: 2 });
+};
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+function paint(d) {
+  if (!d || !d.items?.length) {
+    $("sym").textContent = "—";
+    $("name").textContent = d?.error || "等待连接";
+    for (const id of ["price", "chg", "svg", "strip"]) $(id).replaceChildren();
+    return;
+  }
+  const up = Number(d.change_pct || 0) >= 0;
+  const col = up ? "#51cf66" : "#ff6b6b";
+  $("sym").textContent = d.symbol || "—";
+  $("name").textContent = d.error || d.name || "";
+  $("chg").textContent = `${up ? "+" : ""}${Number(d.change_pct || 0).toFixed(2)}%`;
+  $("chg").className = up ? "chg" : "chg dn";
+  $("price").textContent = fmtPrice(d.price);
+
+  const pts = Array.isArray(d.sparkline) && d.sparkline.length >= 2 ? d.sparkline : [1, 1];
+  const lo = Math.min(...pts), hi = Math.max(...pts), span = Math.max(1e-6, hi - lo);
+  const coords = pts.map((v, i) => [
+    (i / (pts.length - 1)) * 408,
+    82 - ((v - lo) / span) * 72,
+  ]);
+  const line = coords.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+  const area = `0,92 ${line} 408,92`;
+  $("svg").innerHTML = `<polygon points="${area}" fill="${col}" fill-opacity="0.14"/><polyline points="${line}" stroke="${col}" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>`;
+
+  const start = d.items.findIndex(it => it.symbol === d.symbol) >= 4 ? 4 : 0;
+  const list = d.items.slice(start, start + 4);
+  $("strip").innerHTML = list.map(it => {
+    const itUp = Number(it.change_pct || 0) >= 0;
+    return `<div class="mini${it.symbol === d.symbol ? " cur" : ""}"><b>${esc(it.symbol)}</b><span class="${itUp ? "" : "dn"}">${itUp ? "+" : ""}${Number(it.change_pct || 0).toFixed(2)}%</span></div>`;
+  }).join("");
+}
+
+window.screenUpdate = frame => {
+  if (!frame.feeds_reset && !Object.hasOwn(frame.feeds || {}, "market.quotes")) return;
+  const d = frame.feeds?.["market.quotes"]?.value;
+  paint(d);
+};
+paint(DEMO);
+</script></body></html>

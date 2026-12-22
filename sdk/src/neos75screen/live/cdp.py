@@ -68,11 +68,13 @@ class CDPError(RuntimeError):
     """A DevTools command failed, the page crashed, or the browser is gone."""
 
 
-def update_widget(page: Page, data: dict) -> None:
+def update_widget(page: Page, data: dict) -> dict | None:
     """Lay out the new text before checking fonts: a title can introduce a new Unicode subset."""
-    page.evaluate("""async d => {
-        if (typeof window.screenUpdate === "function") await window.screenUpdate(d);
-        else if (window.neos75Update) await window.neos75Update(d);
+    return page.evaluate("""async d => {
+        const write = d.frame?.write_state;
+        let result;
+        if (typeof window.screenUpdate === "function") result = await window.screenUpdate(d);
+        else if (window.neos75Update) result = await window.neos75Update(d);
         void document.body.offsetWidth;
         if (document.fonts.status === 'loading') {
             let timer;
@@ -80,6 +82,7 @@ def update_widget(page: Page, data: dict) -> None:
                 await Promise.race([document.fonts.ready, new Promise(r => { timer = setTimeout(r, 3000); })]);
             } finally { clearTimeout(timer); }
         }
+        if (write) return result?.statePatch;
     }""", data)
 
 

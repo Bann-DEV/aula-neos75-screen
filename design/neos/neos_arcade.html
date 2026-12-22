@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>旋钮街机</title>
+<meta name="neos75:title" content="旋钮街机">
+<meta name="neos75:description" content="贪吃蛇与打砖块小游戏合集，用屏幕旋钮或控制键即可游玩，最高分本地保存。">
+<meta name="neos75:category" content="focus">
+<meta name="neos75:options" content='[
+  {"key":"game","type":"select","label":"游戏","quick":true,"default":"snake","choices":[["snake","贪吃蛇"],["breakout","打砖块"]]},
+  {"key":"speed","type":"select","label":"速度","default":"normal","choices":[["slow","休闲"],["normal","标准"],["fast","极速"]]}
+]'>
+<meta name="neos75:actions" content='[
+  {"id":"left","label":"左转 / 左移","triggers":["screen:prev","screen:left"]},
+  {"id":"right","label":"右转 / 右移","triggers":["screen:next","screen:right"]},
+  {"id":"primary","label":"开始 / 暂停","triggers":["screen:primary"]},
+  {"id":"switch","label":"切换游戏","triggers":["screen:secondary"]}
+]'>
+<link rel="stylesheet" href="neos.css">
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { width: 480px; height: 360px; overflow: hidden; background: #090b0f; }
+canvas { display: block; width: 480px; height: 360px; }
+</style></head>
+<body data-status="off" data-optional="page.state@1" data-preview-fields="" data-live-options data-knob-input data-fps="16" data-max-fps="24">
+<canvas id="c" width="480" height="360"></canvas>
+<script src="../widgets/data.js"></script>
+<script>
+(() => {
+  const cvs = document.getElementById("c");
+  const ctx = cvs.getContext("2d", { alpha: false });
+  const W = 480, H = 360, TOP = 44;
+
+  const best = widgetState({ snake: 0, breakout: 0 });
+
+  let gameOverride = null, configuredGame;
+  function currentGame() { const g = gameOverride || widgetOption("game"); return g === "breakout" ? "breakout" : "snake"; }
+  function speedMul() { const s = widgetOption("speed"); return s === "slow" ? 0.78 : s === "fast" ? 1.3 : 1.0; }
+
+  // --- Snake state (28x18 grid, 16px cells aligned to 16x16 dirty tiles!) ---
+  const COLS = 28, ROWS = 18, CELL = 16, OX = 16, OY = 56;
+  const DIRS = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+  let snake = { body: [], dir: 0, nextDir: 0, food: [14, 9], score: 0, state: "ready", acc: 0 };
+  function resetSnake(start) {
+    snake = {
+      body: [[10, 9], [9, 9], [8, 9], [7, 9]],
+      dir: 0, nextDir: 0, food: [19, 9], score: 0,
+      state: start ? "play" : "ready", acc: 0,
+    };
+    spawnFood();
+  }
+  function spawnFood() {
+    for (let tries = 0; tries < 60; tries++) {
+      const fx = Math.floor(Math.random() * COLS), fy = Math.floor(Math.random() * ROWS);
+      if (!snake.body.some(b => b[0] === fx && b[1] === fy)) { snake.food = [fx, fy]; return; }
+    }
+  }
+  function stepSnake(dt) {
+    if (snake.state !== "play") return;
+    snake.acc += dt * speedMul();
+    const stepS = Math.max(0.085, 0.175 - snake.score * 0.0022);
+    if (snake.acc < stepS) return;
+    snake.acc = 0;
+    snake.dir = snake.nextDir;
+    const [dx, dy] = DIRS[snake.dir];
+    const nx = (snake.body[0][0] + dx + COLS) % COLS;
+    const ny = (snake.body[0][1] + dy + ROWS) % ROWS;
+    if (snake.body.some(b => b[0] === nx && b[1] === ny)) {
+      snake.state = "over";
+      return;
+    }
+    snake.body.unshift([nx, ny]);
+    if (nx === snake.food[0] && ny === snake.food[1]) {
+      snake.score += 10;
+      best.snake = Math.max(best.snake, snake.score);
+      spawnFood();
+    } else {
+      snake.body.pop();
+    }
+  }
+
+  // --- Breakout state ---
+  let brk = { px: 204, pw: 72, bx: 240, by: 290, vx: 165, vy: -185, bricks: [], score: 0, state: "ready" };
+  function resetBreakout(start) {
+    const bricks = [];
+    const colors = ["#ff6635", "#ff922b", "#ffd43b", "#40c057", "#3bc9db"];
+    for (let r = 0; r < 5; r++) {
+      for (let c = 0; c < 10; c++) {
+        bricks.push({ x: 20 + c * 44, y: 66 + r * 20, w: 40, h: 14, color: colors[r], alive: true });
+      }
+    }
+    brk = { px: 204, pw: 72, bx: 240, by: 296, vx: 155, vy: -185, bricks, score: 0, state: start ? "play" : "ready" };
+  }
+  function stepBreakout(dt) {
+    if (brk.state !== "play") return;
+    const mul = speedMul();
+    brk.bx += brk.vx * dt * mul;
+    brk.by += brk.vy * dt * mul;
+    if (brk.bx < 16) { brk.bx = 16; brk.vx = Math.abs(brk.vx); }
+    if (brk.bx > W - 16) { brk.bx = W - 16; brk.vx = -Math.abs(brk.vx); }
+    if (brk.by < TOP + 12) { brk.by = TOP + 12; brk.vy = Math.abs(brk.vy); }
+    if (brk.by > 314 && brk.by < 330 && brk.bx >= brk.px - 6 && brk.bx <= brk.px + brk.pw + 6 && brk.vy > 0) {
+      const hit = (brk.bx - (brk.px + brk.pw / 2)) / (brk.pw / 2);
+      brk.vx = Math.max(-240, Math.min(240, hit * 220));
+      brk.vy = -Math.abs(brk.vy);
+      brk.by = 314;
+    }
+    if (brk.by > H - 10) { brk.state = "over"; return; }
+    for (const b of brk.bricks) {
+      if (!b.alive) continue;
+      if (brk.bx + 6 >= b.x && brk.bx - 6 <= b.x + b.w && brk.by + 6 >= b.y && brk.by - 6 <= b.y + b.h) {
+        b.alive = false;
+        brk.vy = -brk.vy;
+        brk.score += 10;
+        best.breakout = Math.max(best.breakout, brk.score);
+        break;
+      }
+    }
+    if (!brk.bricks.some(b => b.alive)) resetBreakout(true);
+  }
+
+  resetSnake(false);
+  resetBreakout(false);
+
+  function handleInput() {
+    for (const a of widgetActions({ press: "primary", ccw: "left", cw: "right" })) {
+      const mode = currentGame();
+      if (a === "switch") {
+        gameOverride = mode === "snake" ? "breakout" : "snake";
+      } else if (a === "primary") {
+        if (mode === "snake") {
+          if (snake.state === "over") resetSnake(true);
+          else snake.state = snake.state === "play" ? "pause" : "play";
+        } else {
+          if (brk.state === "over") resetBreakout(true);
+          else brk.state = brk.state === "play" ? "pause" : "play";
+        }
+      } else if (a === "left") {
+        if (mode === "snake") {
+          if (snake.state === "ready") snake.state = "play";
+          snake.nextDir = (snake.dir + 3) % 4;
+        } else {
+          if (brk.state === "ready") brk.state = "play";
+          brk.px = Math.max(12, brk.px - 34);
+        }
+      } else if (a === "right") {
+        if (mode === "snake") {
+          if (snake.state === "ready") snake.state = "play";
+          snake.nextDir = (snake.dir + 1) % 4;
+        } else {
+          if (brk.state === "ready") brk.state = "play";
+          brk.px = Math.min(W - 12 - brk.pw, brk.px + 34);
+        }
+      }
+    }
+  }
+
+  function drawHeader(title, score, hi, state) {
+    ctx.fillStyle = "#11141c";
+    ctx.fillRect(0, 0, W, TOP);
+    ctx.fillStyle = "rgba(255,255,255,0.08)";
+    ctx.fillRect(0, TOP - 1, W, 1);
+    ctx.font = '700 13px "MiSans", "PingFang SC", sans-serif';
+    ctx.fillStyle = "#ff7a45";
+    ctx.textAlign = "left";
+    ctx.fillText(title, 16, 27);
+
+    ctx.font = '600 13px "MiSans", monospace';
+    ctx.fillStyle = "#eef1f7";
+    ctx.textAlign = "center";
+    ctx.fillText(`SCORE ${String(score).padStart(4, "0")}`, 240, 27);
+
+    ctx.fillStyle = "#8d95a4";
+    ctx.textAlign = "right";
+    ctx.fillText(`BEST ${String(hi).padStart(4, "0")}`, W - 16, 27);
+  }
+
+  function drawOverlay(title, sub) {
+    ctx.save();
+    ctx.fillStyle = "rgba(9, 11, 15, 0.72)";
+    ctx.beginPath(); ctx.roundRect(110, 142, 260, 108, 14); ctx.fill();
+    ctx.strokeStyle = "rgba(255, 122, 69, 0.55)"; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#f7f8fc";
+    ctx.font = '700 22px "MiSans", "PingFang SC", sans-serif';
+    ctx.fillText(title, 240, 186);
+    ctx.fillStyle = "#a3aab8";
+    ctx.font = '500 13px "MiSans", "PingFang SC", sans-serif';
+    ctx.fillText(sub, 240, 218);
+    ctx.restore();
+  }
+
+  function paint() {
+    const dt = widgetFrameMs(64) / 1000;
+    const game = widgetOption("game");
+    if (game !== configuredGame) {
+      configuredGame = game;
+      gameOverride = null;
+    }
+    handleInput();
+
+    const mode = currentGame();
+    ctx.fillStyle = "#090b0f";
+    ctx.fillRect(0, 0, W, H);
+
+    if (mode === "snake") {
+      stepSnake(dt);
+      drawHeader("ARCADE · 贪吃蛇", snake.score, best.snake, snake.state);
+      // Board frame aligned to 16px tiles
+      ctx.strokeStyle = "rgba(255,255,255,0.1)";
+      ctx.strokeRect(OX - 1, OY - 1, COLS * CELL + 2, ROWS * CELL + 2);
+      // Food
+      ctx.fillStyle = "#ff6635";
+      ctx.beginPath();
+      ctx.roundRect(OX + snake.food[0] * CELL + 2, OY + snake.food[1] * CELL + 2, CELL - 4, CELL - 4, 4);
+      ctx.fill();
+      // Snake
+      for (let i = snake.body.length - 1; i >= 0; i--) {
+        const [x, y] = snake.body[i];
+        ctx.fillStyle = i === 0 ? "#5efce4" : "#22b8cf";
+        ctx.beginPath();
+        ctx.roundRect(OX + x * CELL + 1, OY + y * CELL + 1, CELL - 2, CELL - 2, i === 0 ? 4 : 3);
+        ctx.fill();
+      }
+      if (snake.state === "ready") drawOverlay("旋钮贪吃蛇", "左右转方向 · 按下开始 / 暂停");
+      else if (snake.state === "pause") drawOverlay("已暂停", "按下继续 · 屏返回切换游戏");
+      else if (snake.state === "over") drawOverlay("GAME OVER", `得分 ${snake.score} · 按下重新开始`);
+    } else {
+      stepBreakout(dt);
+      drawHeader("ARCADE · 打砖块", brk.score, best.breakout, brk.state);
+      for (const b of brk.bricks) {
+        if (!b.alive) continue;
+        ctx.fillStyle = b.color;
+        ctx.beginPath(); ctx.roundRect(b.x, b.y, b.w, b.h, 3); ctx.fill();
+      }
+      // Paddle
+      ctx.fillStyle = "#eef1f7";
+      ctx.beginPath(); ctx.roundRect(brk.px, 322, brk.pw, 10, 5); ctx.fill();
+      // Ball
+      ctx.fillStyle = "#ff7a45";
+      ctx.beginPath(); ctx.arc(brk.bx, brk.by, 6, 0, Math.PI * 2); ctx.fill();
+
+      if (brk.state === "ready") drawOverlay("旋钮打砖块", "左右移动挡板 · 按下开始");
+      else if (brk.state === "pause") drawOverlay("已暂停", "按下继续 · 屏返回切换游戏");
+      else if (brk.state === "over") drawOverlay("GAME OVER", `得分 ${brk.score} · 按下重新开始`);
+    }
+  }
+
+  window.render = paint;
+  paint();
+})();
+</script></body></html>

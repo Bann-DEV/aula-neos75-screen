@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "id": "ci-status",
+  "name": "构建状态灯",
+  "version": "1.0.0",
+  "pages": [
+    {
+      "file": "ci_status_lamp.html",
+      "service": "ci",
+      "requires": ["ci.status@1"]
+    }
+  ],
+  "services": [
+    {
+      "id": "ci",
+      "name": "GitHub Actions 构建监控",
+      "runtime": "python",
+      "entry": "ci_status.py",
+      "provides": ["ci.status@1"],
+      "fields": {
+        "ci.status@1": [
+          "repo",
+          "branch",
+          "workflow",
+          "status",
+          "conclusion",
+          "failed_job",
+          "updated_at",
+          "finished",
+          "error"
+        ]
+      }
+    }
+  ]
+}

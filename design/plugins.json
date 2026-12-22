@@ -381,5 +381,22 @@
       "neos/neos_rain.html",
       "neos/neos_aquarium.html"
     ]
+  },
+  {
+    "id": "screen-play",
+    "name": "互动娱乐",
+    "pages": [
+      "neos/neos_arcade.html",
+      "neos/neos_pet.html"
+    ]
+  },
+  {
+    "id": "screen-tools",
+    "name": "桌面小工具",
+    "pages": [
+      "neos/neos_qrcode.html",
+      "neos/neos_prompter.html",
+      "neos/neos_metronome.html"
+    ]
   }
 ]

@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>提词器</title>
+<meta name="neos75:title" content="提词器">
+<meta name="neos75:description" content="演讲或录屏时在键盘副屏大字滚稿，旋钮调速或微调进度，按下暂停，同步显示已讲时长。">
+<meta name="neos75:category" content="focus">
+<meta name="neos75:options" content='[
+  {"key":"text","type":"text","label":"提词文稿（用 | 分行）","default":"大家好，欢迎来到今天的分享|今天展示 AULA Neos75 开源副屏|它把 480×360 小屏变成实时扩展区|旋钮可以调节提词速度与进度|按下即可随时暂停或继续|感谢大家观看！"},
+  {"key":"speed","type":"number","label":"初始滚速（像素/秒）","default":"26"},
+  {"key":"size","type":"select","label":"字号","quick":true,"default":"28","choices":[["24","标准 24px"],["28","大字 28px"],["34","特大 34px"]]}
+]'>
+<meta name="neos75:actions" content='[
+  {"id":"toggle","label":"开始 / 暂停","triggers":["screen:primary"]},
+  {"id":"slower","label":"减速 / 回退","triggers":["screen:prev","screen:left"]},
+  {"id":"faster","label":"加速 / 前进","triggers":["screen:next","screen:right"]},
+  {"id":"reset","label":"回到开头","triggers":["screen:secondary"]}
+]'>
+<link rel="stylesheet" href="neos.css">
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  width: 480px; height: 360px; overflow: hidden;
+  background: #08090c; color: #f2f4f8;
+  font-family: "MiSans", "PingFang SC", -apple-system, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.top {
+  position: absolute; top: 0; left: 0; right: 0; height: 42px; padding: 0 18px; z-index: 5;
+  display: flex; align-items: center; justify-content: space-between;
+  background: linear-gradient(180deg, #0c0e13 70%, rgba(12,14,19,0));
+  font-size: 12px; color: #959cab;
+}
+.state {
+  padding: 3px 9px; border-radius: 999px; font-weight: 700; letter-spacing: .06em;
+  background: rgba(255,255,255,.07); color: #cfd5e1;
+}
+.state.run { background: rgba(255,102,53,.18); color: #ff7a4d; }
+.guide {
+  position: absolute; top: 146px; left: 14px; right: 14px; height: 64px; pointer-events: none;
+  border-top: 1px solid rgba(255,102,53,.35); border-bottom: 1px solid rgba(255,102,53,.35);
+  background: rgba(255,102,53,.05); border-radius: 10px;
+}
+.guide::before {
+  content: ""; position: absolute; left: -2px; top: 24px;
+  border-left: 8px solid #ff6635; border-top: 7px solid transparent; border-bottom: 7px solid transparent;
+}
+.viewport { position: absolute; inset: 42px 24px 36px 28px; overflow: hidden; }
+.lines { position: absolute; left: 0; right: 0; top: 0; }
+.line {
+  padding: 12px 0; text-align: left; font-weight: 600; line-height: 1.42; color: #dce1ec;
+}
+.foot {
+  position: absolute; bottom: 0; left: 0; right: 0; height: 34px; padding: 0 18px;
+  display: flex; align-items: center; justify-content: space-between;
+  background: linear-gradient(0deg, #08090c 72%, rgba(8,9,12,0));
+  font-size: 11.5px; color: #7e8594;
+}
+.prog { width: 120px; height: 4px; border-radius: 2px; background: #232732; overflow: hidden; }
+.prog i { display: block; height: 100%; background: #ff6635; width: 0%; }
+</style></head>
+<body data-status="off" data-preview-fields="" data-live-options data-knob-input data-fps="16" data-max-fps="24">
+<div class="top">
+  <span id="state" class="state">已暂停</span>
+  <span id="spd">26 px/s</span>
+  <span id="elapsed">00:00</span>
+</div>
+<div class="guide"></div>
+<div class="viewport"><div id="lines" class="lines"></div></div>
+<div class="foot">
+  <span>按下启停 · 旋转调速</span>
+  <div class="prog"><i id="bar"></i></div>
+</div>
+<script src="../widgets/data.js"></script>
+<script>
+(() => {
+  const linesEl = document.getElementById("lines");
+  const stateEl = document.getElementById("state");
+  const spdEl = document.getElementById("spd");
+  const elapsedEl = document.getElementById("elapsed");
+  const barEl = document.getElementById("bar");
+
+  const clock = widgetTimeline();
+  let speed = 26;
+  let lastText = "";
+  let lastSize = "", lastSpeed;
+  let maxScroll = 300;
+
+  function syncScript() {
+    const raw = widgetOption("text");
+    const size = widgetOption("size");
+    const initSpd = Number(widgetOption("speed"));
+    if (Number.isFinite(initSpd) && initSpd !== lastSpeed) {
+      lastSpeed = initSpd;
+      speed = Math.max(8, Math.min(120, initSpd));
+    }
+    if (raw === lastText && size === lastSize) return;
+    const changed = raw !== lastText;
+    const progress = clock.position / maxScroll;
+    lastText = raw; lastSize = size;
+    const parts = raw.split(/\||\n/).map(s => s.trim()).filter(Boolean);
+    const esc = s => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+    widgetDOM.markup(linesEl, parts.map(p => `<div class="line" style="font-size:${size}px">${esc(p)}</div>`).join(""));
+    maxScroll = Math.max(1, linesEl.scrollHeight - 32);
+    if (changed) clock.reset();
+    else clock.position = progress * maxScroll;
+  }
+
+  function handleActions() {
+    for (const a of widgetActions({ press: "toggle", cw: "faster", ccw: "slower" })) {
+      if (a === "toggle") clock.running = !clock.running;
+      else if (a === "reset") clock.reset();
+      else if (a === "faster") {
+        if (clock.running) speed = Math.min(120, speed + 6);
+        else clock.position = Math.min(maxScroll, clock.position + 36);
+      } else if (a === "slower") {
+        if (clock.running) speed = Math.max(8, speed - 6);
+        else clock.position = Math.max(0, clock.position - 36);
+      }
+    }
+  }
+
+  window.render = () => {
+    syncScript();
+    clock.advance(speed);
+    if (clock.position >= maxScroll) {
+      clock.position = maxScroll;
+      clock.running = false;
+    }
+    handleActions();
+    linesEl.style.transform = `translateY(${(116 - clock.position).toFixed(1)}px)`;
+    widgetDOM.text(stateEl, clock.running ? "滚稿中" : "已暂停");
+    widgetDOM.attr(stateEl, "class", clock.running ? "state run" : "state");
+    widgetDOM.text(spdEl, `${Math.round(speed)} px/s`);
+    const elapsedS = clock.elapsedMs / 1000;
+    const m = Math.floor(elapsedS / 60), s = Math.floor(elapsedS % 60);
+    widgetDOM.text(elapsedEl, `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`);
+    barEl.style.width = `${Math.round((clock.position / Math.max(1, maxScroll)) * 100)}%`;
+  };
+  window.render();
+})();
+</script></body></html>

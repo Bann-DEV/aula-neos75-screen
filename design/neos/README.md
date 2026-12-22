@@ -106,10 +106,15 @@ has the status bar; `<body data-status="off">` for pages without it), or none of
 | 使用桌面标准裁剪器 | `data-media-editor="image"` 用于图片，`"media"` 也支持动图和视频。目录自动提供标准选项，页面可用 `neos75:options` 覆盖。编辑器使用原文件预览和另存 Page 5。 |
 | 直接播放本地位图或动图 | `data-native-media="raster"` 使用固定的 320×320 侧栏或 480×360 全屏模板，支持裁剪、页码与播放速度。已支持的本地素材会绕过 HTML，其他来源回到 HTML。需要自定义叠加层时请省略此项和标准裁剪器。 |
 
-这些 `data-*` 声明写在 HTML 文件的 `<body>` 开始标签上。使用 `../widgets/data.js` 时，还可以调用两个工具函数。
+这些 `data-*` 声明写在 HTML 文件的 `<body>` 开始标签上。[data.js](../widgets/data.js) 提供以下通用工具。
 
 - `widgetFrameMs(64)` 返回本次前台帧经过的毫秒数，可省略上限。预览、进入页面和恢复首帧均返回 0。
+- `widgetOption("speed")` 读取当前选项，缺失或留空时使用默认值。`widgetActions({press: "toggle"})` 合并页面动作和已交给页面的旋钮手势。
+- `const clock = widgetTimeline()` 创建独立的前台计时器。设置 `clock.running`，每帧调用一次 `clock.advance(每秒增量)`，即可读取 `elapsedMs` 和 `position`。提词器按像素推进，节拍器按拍数推进。切页期间暂停，需要跨页继续的专注倒计时仍使用 `focus.timer@1`。
+- 通过校验的内置页可声明 `data-optional="page.state@1"`，在初始化时调用一次 `const stats = widgetState({best: 0})`。前台渲染时修改对象中的数字、字符串或布尔字段，宿主会把变化合并到以页面文件名为名的状态空间中。不同选项共用一份记录，预览不会写入。可用 `neos75ctl state get neos_arcade --json` 查看街机最高分。自定义页使用上面的 `data-control` 方式。
 - `const drawPath = widgetMemo(buildPath)` 只复用同步纯函数上一次成功计算的结果。把所有依赖作为参数传给 `drawPath`。对象按引用比较，内容变化时请替换对象。每帧仍可更新读数和处理输入。
+
+离线二维码按需加载 [qrcode-generator](third_party/qrcode-generator/qrcode.js) 和 [qr.js](../widgets/qr.js)。`widgetQRCode(canvas, text)` 保留白边，默认每个模块至少占 3 像素。画不下时清空画布并返回 `false`，由页面提示用户缩短内容。
 
 ## 动态屏保
 

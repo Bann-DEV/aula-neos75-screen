@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>视觉节拍器</title>
+<meta name="neos75:title" content="视觉节拍器">
+<meta name="neos75:description" content="旋钮精确调节 BPM（40–220），同步强弱拍灯珠与摆针视觉脉冲，练琴或打节拍无需开手机。">
+<meta name="neos75:category" content="music">
+<meta name="neos75:options" content='[
+  {"key":"bpm","type":"number","label":"初始 BPM","default":"100"},
+  {"key":"beats","type":"select","label":"拍号","quick":true,"default":"4","choices":[["2","2 / 4"],["3","3 / 4"],["4","4 / 4"],["6","6 / 8"]]}
+]'>
+<meta name="neos75:actions" content='[
+  {"id":"toggle","label":"开始 / 停止","triggers":["screen:primary"]},
+  {"id":"dec","label":"− 4 BPM","triggers":["screen:prev","screen:left"]},
+  {"id":"inc","label":"+ 4 BPM","triggers":["screen:next","screen:right"]},
+  {"id":"next_sig","label":"切换拍号","triggers":["screen:secondary"]}
+]'>
+<link rel="stylesheet" href="neos.css">
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { width: 480px; height: 360px; overflow: hidden; background: #0b0c10; }
+canvas { display: block; width: 480px; height: 360px; }
+</style></head>
+<body data-status="off" data-preview-fields="" data-live-options data-knob-input data-fps="20" data-max-fps="30">
+<canvas id="c" width="480" height="360"></canvas>
+<script src="../widgets/data.js"></script>
+<script>
+(() => {
+  const cvs = document.getElementById("c");
+  const ctx = cvs.getContext("2d", { alpha: false });
+  const W = 480, H = 360;
+  const SIGS = [2, 3, 4, 6];
+
+  let bpm = 100;
+  let beatsPerBar = 4;
+  const clock = widgetTimeline();
+  let configuredBpm, configuredBeats;
+
+  function initFromOpts() {
+    const b = Math.round(Number(widgetOption("bpm")));
+    if (Number.isFinite(b) && b !== configuredBpm) {
+      configuredBpm = b;
+      bpm = Math.max(40, Math.min(220, b));
+    }
+    const sig = Math.round(Number(widgetOption("beats")));
+    if (SIGS.includes(sig) && sig !== configuredBeats) {
+      configuredBeats = beatsPerBar = sig;
+    }
+  }
+
+  function handleActions() {
+    for (const a of widgetActions({ press: "toggle", cw: "inc", ccw: "dec" })) {
+      if (a === "toggle") {
+        clock.reset(!clock.running);
+      } else if (a === "inc") bpm = Math.min(220, bpm + 4);
+      else if (a === "dec") bpm = Math.max(40, bpm - 4);
+      else if (a === "next_sig") {
+        beatsPerBar = SIGS[(SIGS.indexOf(beatsPerBar) + 1) % SIGS.length];
+        clock.position = 0;
+      }
+    }
+  }
+
+  function paint() {
+    initFromOpts();
+    clock.advance(bpm / 60);
+    handleActions();
+    const { running, position: phase } = clock;
+    const beat = Math.floor(phase + 1e-9);
+    const beatIdx = beat % beatsPerBar;
+    const flash = Math.max(0, 1 - Math.max(0, phase - beat) * (60 / bpm) * 4.5);
+    const isAccent = running && beatIdx === 0 && flash > 0.15;
+    ctx.fillStyle = isAccent ? "#18110f" : "#0b0c10";
+    ctx.fillRect(0, 0, W, H);
+
+    // Top bar
+    ctx.font = '700 12px "MiSans", sans-serif';
+    ctx.fillStyle = running ? "#ff7a45" : "#8b92a1";
+    ctx.textAlign = "left";
+    ctx.fillText(running ? "METRONOME · RUNNING" : "METRONOME · STANDBY", 22, 30);
+    ctx.textAlign = "right";
+    ctx.fillStyle = "#cfd5e1";
+    ctx.fillText(`${beatsPerBar} / ${beatsPerBar === 6 ? 8 : 4}`, W - 22, 30);
+
+    // Big BPM number
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#f7f8fc";
+    ctx.font = '300 76px "MiSans", monospace';
+    ctx.fillText(String(bpm), 240, 120);
+    ctx.fillStyle = "#8a92a1";
+    ctx.font = '600 13px "MiSans", sans-serif';
+    ctx.fillText("BPM", 240, 142);
+
+    // Beat dots
+    const spacing = 42;
+    const startX = 240 - ((beatsPerBar - 1) * spacing) / 2;
+    for (let i = 0; i < beatsPerBar; i++) {
+      const active = running && i === beatIdx;
+      const r = active ? (i === 0 ? 11 + flash * 3 : 9 + flash * 2) : 7;
+      ctx.beginPath();
+      ctx.arc(startX + i * spacing, 184, r, 0, Math.PI * 2);
+      ctx.fillStyle = active ? (i === 0 ? "#ff6635" : "#4cf2c8") : "#262a34";
+      ctx.fill();
+    }
+
+    // Visual pendulum arc
+    const px = 240, py = 324, len = 104;
+    ctx.strokeStyle = "rgba(255,255,255,0.1)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(px, py, len, -Math.PI * 0.78, -Math.PI * 0.22);
+    ctx.stroke();
+
+    const swing = running ? Math.sin(phase * Math.PI) * 0.62 : 0;
+    const ex = px + Math.sin(swing) * len;
+    const ey = py - Math.cos(swing) * len;
+    ctx.strokeStyle = "#eef1f7"; ctx.lineWidth = 3.5; ctx.lineCap = "round";
+    ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(ex, ey); ctx.stroke();
+    ctx.beginPath(); ctx.arc(ex, ey, 8, 0, Math.PI * 2);
+    ctx.fillStyle = beatIdx === 0 && running ? "#ff6635" : "#4cf2c8";
+    ctx.fill();
+    ctx.beginPath(); ctx.arc(px, py, 5, 0, Math.PI * 2);
+    ctx.fillStyle = "#8c93a1"; ctx.fill();
+  }
+
+  window.render = paint;
+  paint();
+})();
+</script></body></html>

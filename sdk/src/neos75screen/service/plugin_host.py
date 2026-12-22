@@ -14,13 +14,27 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..live import contracts, feeds, plugins
+from ..live import contracts, feeds, library, plugins
 from ..live._provider_util import read_json_file, write_json_atomic
 from ..processes import close_job, end_with_parent
 
 WORKER = Path(__file__).with_name("plugin_worker.py")
 STAGES = {10: "加载入口失败", 11: "初始化失败", 12: "页面回调出错", 13: "数据同步失败"}
 TIMEOUT = 12
+
+
+def _worker_environment(uid, data):
+    allowed = {"HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "SYSTEMROOT", "WINDIR",
+               "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL"}
+    # Only the authorized, byte-identical shipped example may inherit its own credentials.
+    credentials = {"ci-status": ("NEOS75_GITHUB_TOKEN",),
+                   "home-assistant": ("NEOS75_HA_TOKEN", "NEOS75_HA_URL")}
+    if uid in credentials:
+        with contextlib.suppress(OSError, ValueError):
+            _, shipped, _ = plugins.bundle(library.ROOT / "examples" / uid.replace("-", "_"))
+            if data == shipped:
+                allowed.update(credentials[uid])
+    return {k: v for k, v in os.environ.items() if k.upper() in allowed}
 
 
 @dataclass
@@ -218,9 +232,7 @@ class PluginHost:
             return
         if not run:
             run = self.runs[uid] = Run()
-        allowed = {"HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "SYSTEMROOT", "WINDIR",
-                   "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL"}
-        env = {k: v for k, v in os.environ.items() if k.upper() in allowed}
+        env = _worker_environment(uid, data)
         for svc in services:
             key = feeds.service_id(installed, svc["id"])
             if key not in wanted:

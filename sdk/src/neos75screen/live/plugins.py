@@ -232,7 +232,13 @@ def installed():
 def _preinstalled(bundled, stamp):
     # The application tree is immutable for the life of the process. Workers are still reviewed
     # from disk before every launch and never execute a cached folder.
-    return {folder.name: pkg for folder in sorted(bundled.glob("[a-z]*")) if (pkg := package(folder))}
+    # Source builds share an output directory across revisions. A renamed package
+    # can leave an old copy that would otherwise shadow the current page.
+    if distribution.is_source_tree(library.ROOT):
+        folders = (bundled / uid for uid in sorted(distribution.index()))
+    else:
+        folders = sorted(bundled.glob("[a-z]*"))
+    return {folder.name: pkg for folder in folders if (pkg := package(folder))}
 
 
 def discover():

@@ -357,7 +357,7 @@ class WidgetRunner:
                  on_media_change: Callable[[dict | None], None] | None = None,
                  on_foreground_change: Callable[[library.Widget | None, bool], None] | None = None,
                  skip_stock_pages: bool = False, on_local_page: Callable[[PageEvent], None] | None = None,
-                 pip_provider=None) -> None:  # noqa: ANN001
+                 pip_provider=None, on_state_patch: Callable[[str, dict], None] | None = None) -> None:  # noqa: ANN001
         if (screen is None) == (out_dir is None):
             raise ValueError("give either a screen or an out_dir")
         self.external_media = external_media
@@ -369,6 +369,7 @@ class WidgetRunner:
         self.on_subscriptions_changed = on_subscriptions_changed
         self.on_media_change = on_media_change
         self.on_foreground_change = on_foreground_change
+        self.on_state_patch = on_state_patch
         # A taken turn doesn't move the device. Share a single realtime slot so wrapping
         # never touches stock pages, and never tag a frame with a virtual page number.
         self.skip_stock_pages = bool(skip_stock_pages and screen is not None and screen.capabilities.knob_takeover)
@@ -403,6 +404,7 @@ class WidgetRunner:
         self._inputs: list[dict[str, str]] = []
         self._actions: list[dict] = []
         self._input_pages: set[library.Widget] = set()
+        self._state_pages: set[library.Widget] = set()
         self._foreground: library.Widget | None = None
         self._tick_at = 0.0
         self._motion_at = 0.0
@@ -697,6 +699,11 @@ class WidgetRunner:
         else:
             opts = dict(parse_qsl(widget.query, keep_blank_values=True))
             subscriptions = self.feed_policy.subscriptions(widget, spec, opts)
+        if (subscriptions.get("state") == ("state:" + widget.stem, True)
+                and contracts.uses(widget.path, "page.state@1")):
+            self._state_pages.add(widget)
+        else:
+            self._state_pages.discard(widget)
         if subscriptions:
             self._feed_subs[widget] = subscriptions
         else:
@@ -1476,7 +1483,17 @@ class WidgetRunner:
                     payload["feeds_reset"] = True
             contracts.project_frame(payload, data, self._frame_contracts.get(widget, {}),
                                     self._feed_subs.get(widget, {}), self.feeds)
-        render.update_widget(page, payload)
+        # Only a verified page declaring page.state@1 can return changes to its own
+        # namespace. No extra renderer round trip, including on unchanged frames.
+        write = self.on_state_patch and widget in self._state_pages and (payload.get("frame") or {}).get("active")
+        if write:
+            payload["frame"] = {**payload["frame"], "write_state": True}
+        patch = render.update_widget(page, payload)
+        if write and isinstance(patch, dict) and patch:
+            try:
+                self.on_state_patch(widget.stem, patch)
+            except (ValueError, OSError, RuntimeError) as exc:
+                self.log(f"state patch {widget.stem}: {exc}")
         self._tab_artwork_id[page] = payload.get("artwork_id", art_id)
 
     @staticmethod
@@ -1524,6 +1541,7 @@ class WidgetRunner:
             if old in self._quality:
                 self._quality[new] = self._quality.pop(old)
             old_spec = self._feed_specs.pop(old, None)
+            self._state_pages.discard(old)
             self._frame_contracts.pop(old, None)
             old_subs = self._feed_subs.pop(old, None)
             if old_spec is not None:
@@ -1625,6 +1643,7 @@ class WidgetRunner:
         self._native_pip.discard(widget)
         self._quality.pop(widget, None)
         self._input_pages.discard(widget)
+        self._state_pages.discard(widget)
         self._live_options.discard(widget)
         self._frame_contracts.pop(widget, None)
         self._feed_specs.pop(widget, None)

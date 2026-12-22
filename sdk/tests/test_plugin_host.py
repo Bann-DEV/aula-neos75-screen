@@ -590,6 +590,47 @@ def test_package_identity_cannot_grant_host_execution(tmp_path, monkeypatch):
         plugins.bundle(folder)
 
 
+def test_managed_rule_options_and_slow_io_keep_lease(app, tmp_path):
+    svc, api = app()
+    folder = tmp_path / "probe"
+    shutil.copytree(EXAMPLE.parent / "ci_status", folder)
+    (folder / "ci_status.py").write_text("""
+import time
+
+def apply(ctx):
+    def poll():
+        if ctx.cycle_options:
+            ctx.run_io(time.sleep, 11)
+        ctx.publish({"foreground": ctx.options, "background": ctx.cycle_options})
+    ctx.every(60, poll)
+""", encoding="utf-8")
+    spec = install(api, folder)
+    engine = svc.engine
+    entry = "ci_status_lamp?repo=owner/project&branch=dev&extra=ignored"
+    page, = library.resolve([entry])
+    key = feeds.companion_id(page.path)
+    engine.set_pages([entry])
+    engine.companions.watch({key})
+    api.post("/api/plugins/ci-status/authorize", receipt(svc, spec))
+    topic = "companion:" + key
+
+    def value():
+        return engine.feeds.get(topic)["value"]
+
+    wait_for(lambda: svc.plugins.status("ci-status")["state"] == "running")
+    # A single request exceeds the ten-second lease. No network or real credentials needed.
+    until = time.monotonic() + 16
+    while not value() and time.monotonic() < until:
+        time.sleep(.1)
+    opts = {"repo": "owner/project", "branch": "dev"}
+    assert value() == {"foreground": {}, "background": opts}
+    engine._on_foreground_change(page, True)
+    wait_for(lambda: value() == {"foreground": opts, "background": None})
+    engine.set_pages([entry, "ci_status_lamp?repo=other/project"])
+    engine._on_foreground_change(None, False)
+    wait_for(lambda: value() == {"foreground": {}, "background": None})
+
+
 def test_rule_is_an_independent_consumer_of_an_authorized_worker(app):
     from neos75screen.service.automation import Rules, validate
     svc, api = app()

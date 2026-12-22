@@ -66,6 +66,7 @@ Rainmeter、KWGT、Facer、Wallpaper Engine 上的皮肤（许可多为禁止商
 
 | 素材 | 出处 | 作者 | 许可证 | 用在哪 | 改动 |
 |---|---|---|---|---|---|
+| [qrcode.js](neos/third_party/qrcode-generator/qrcode.js) | [qrcode-generator 2.0.4](https://www.npmjs.com/package/qrcode-generator/v/2.0.4) | Kazuhiko Arase | MIT | 二维码卡包 | 保留离线脚本，补全许可文本 |
 | Pip-Boy 3000 终端与 [16 帧行走动画](neos/pipboy-walk.png) | 社区用户 coolmanman 提供的 HTML，参考《辐射 4》 | 原稿未注明角色图作者 | 原稿未注明角色图的再分发许可 | [neos_pipboy.html](neos/neos_pipboy.html) | 将内嵌动画原样拆为 PNG，适配屏幕操作、实时选项和插件打包 |
 | Braun BC17 时钟 | [CodePen](https://codepen.io/paulnoble/pen/gbPGMZZ) | Paul Noble | MIT（CodePen 默认） | `design/widgets/hifi_clock.html`、`design/neos/neos_hifi_clock.html` | SCSS 展平、TS 改 JS、去品牌标识、固定尺寸、时间来自数据、加日期栏；Néos 版结合官方原版左侧条重绘 |
 | 拟物音箱：VU 表、推子、指示灯 | [CodePen](https://codepen.io/offeringofpie/pen/ogveLjq) | J Lopes (offeringofpie) | MIT（CodePen 默认） | `design/widgets/hifi_system.html`、`design/neos/neos_hifi_meters.html` | 表头显示 CPU/GPU、推子显示内存/温度/磁盘/网络、只读、480×360；Néos 版在官方原版 Page 6 底图上重绘 |

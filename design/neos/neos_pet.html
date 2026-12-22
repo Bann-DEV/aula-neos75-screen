@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>桌面电子宠</title>
+<meta name="neos75:title" content="桌面电子宠">
+<meta name="neos75:description" content="随打字节奏、专注计时与昼夜变化成长的像素桌面伙伴，支持投喂与抚摸互动。">
+<meta name="neos75:category" content="focus">
+<meta name="neos75:options" content='[
+  {"key":"name","type":"text","label":"宠物名字","default":"NEKO-75"},
+  {"key":"theme","type":"select","label":"配色","quick":true,"default":"amber","choices":[["amber","琥珀复古"],["mint","薄荷像素"],["rose","樱花粉"]]}
+]'>
+<meta name="neos75:actions" content='[
+  {"id":"feed","label":"投喂零食","triggers":["screen:primary"]},
+  {"id":"pet","label":"摸摸头","triggers":["screen:secondary"]},
+  {"id":"next_theme","label":"切换配色","triggers":["screen:next","screen:right"]}
+]'>
+<link rel="stylesheet" href="neos.css">
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { width: 480px; height: 360px; overflow: hidden; background: #0c0e12; }
+canvas { display: block; width: 480px; height: 360px; }
+</style></head>
+<body data-status="off" data-preview-fields="" data-live-options data-knob-input data-feeds="typing,timer" data-optional="page.state@1 typing.stats@1 focus.timer@1 clock.time@1" data-fps="10" data-max-fps="16">
+<canvas id="c" width="480" height="360"></canvas>
+<script src="../widgets/data.js"></script>
+<script>
+(() => {
+  const cvs = document.getElementById("c");
+  const ctx = cvs.getContext("2d", { alpha: false });
+  const W = 480, H = 360;
+
+  const PALETTES = {
+    amber: { bg: "#100e0a", accent: "#ffb84d", soft: "rgba(255,184,77,0.16)", ink: "#f7e9cc", dim: "#9d8a67" },
+    mint:  { bg: "#091110", accent: "#4cf2c8", soft: "rgba(76,242,200,0.15)", ink: "#dcfbf3", dim: "#6fa699" },
+    rose:  { bg: "#120b10", accent: "#ff79b0", soft: "rgba(255,121,176,0.16)", ink: "#fde2ee", dim: "#a6758b" },
+  };
+  const THEMES = ["amber", "mint", "rose"];
+
+  const pet = widgetState({ xp: 40, level: 1, hunger: 82, mood: 85, feeds: 0 });
+
+  let themeOverride = null, configuredTheme;
+  let t = 0;
+  let heartFlash = 0;
+  let lastCount = null;
+  let bubble = "";
+  let bubbleTimer = 0;
+
+  function getTheme() { const th = themeOverride || widgetOption("theme"); return PALETTES[th] ? th : "amber"; }
+
+  function addXp(n) {
+    pet.xp += n;
+    const need = pet.level * 120;
+    if (pet.xp >= need) {
+      pet.xp -= need;
+      pet.level++;
+      say(`升级啦！LV.${pet.level}`);
+    }
+  }
+  function say(msg) { bubble = msg; bubbleTimer = 3.0; }
+
+  function handleActions() {
+    for (const a of widgetActions({ press: "feed", cw: "next_theme" })) {
+      if (a === "feed") {
+        pet.hunger = Math.min(100, pet.hunger + 16);
+        pet.mood = Math.min(100, pet.mood + 8);
+        pet.feeds++;
+        heartFlash = 1.0;
+        addXp(18);
+        say("真好吃！能量 +16");
+      } else if (a === "pet") {
+        pet.mood = Math.min(100, pet.mood + 14);
+        heartFlash = 1.0;
+        addXp(10);
+        say("呼噜呼噜 ~ 心情大好");
+      } else if (a === "next_theme") {
+        const cur = getTheme();
+        themeOverride = THEMES[(THEMES.indexOf(cur) + 1) % THEMES.length];
+      }
+    }
+  }
+
+  function detectState() {
+    const typing = widgetFeed("typing");
+    const timer = widgetFeed("timer");
+    const wpm = typing && Number.isFinite(Number(typing.wpm)) ? Math.round(Number(typing.wpm)) : 0;
+    const cnt = typing && Number.isFinite(Number(typing.count)) ? Number(typing.count) : null;
+    if (DATA.frame?.active && cnt !== null) {
+      if (lastCount !== null && cnt > lastCount) {
+        addXp(Math.min(12, cnt - lastCount));
+        pet.mood = Math.min(100, pet.mood + 0.5);
+      }
+      lastCount = cnt;
+    }
+    const hour = new Date(Number(DATA.now) || Date.now()).getHours();
+    if (timer?.focusing) return { mode: "focus", label: "专注陪伴中", wpm };
+    if (wpm >= 25) return { mode: "typing", label: `火力全开 · ${wpm} WPM`, wpm };
+    if (hour >= 23 || hour < 6) return { mode: "sleep", label: "深夜了，早点休息", wpm };
+    return { mode: "idle", label: "悠闲晒太阳", wpm };
+  }
+
+  function drawPixelCat(cx, cy, mode, pal) {
+    const px = 8;
+    const bob = mode === "typing" ? Math.sin(t * 14) * 4 : mode === "sleep" ? Math.sin(t * 2.2) * 1.5 : Math.sin(t * 4) * 3;
+    ctx.save();
+    ctx.translate(cx, cy + bob);
+
+    // Shadow
+    ctx.fillStyle = "rgba(0,0,0,0.4)";
+    ctx.beginPath(); ctx.ellipse(0, 52 - bob * 0.5, 42, 9, 0, 0, Math.PI * 2); ctx.fill();
+
+    // Pixel sprite grid (11x9)
+    const blink = (Math.floor(t * 2) % 9 === 0) || mode === "sleep";
+    const rows = [
+      "..11...11..",
+      ".1111.1111.",
+      ".111111111.",
+      "11111111111",
+      "11211111211",
+      "11111311111",
+      ".111111111.",
+      "..1111111..",
+      "..11...11..",
+    ];
+    const ox = -Math.floor((rows[0].length * px) / 2);
+    const oy = -Math.floor((rows.length * px) / 2);
+    for (let r = 0; r < rows.length; r++) {
+      for (let c = 0; c < rows[r].length; c++) {
+        const ch = rows[r][c];
+        if (ch === ".") continue;
+        if (ch === "1") ctx.fillStyle = pal.accent;
+        else if (ch === "2") ctx.fillStyle = blink ? pal.accent : "#0d0f12";
+        else if (ch === "3") ctx.fillStyle = "#ff6b6b";
+        ctx.fillRect(ox + c * px, oy + r * px, px - 1, px - 1);
+      }
+    }
+    if (blink) {
+      ctx.fillStyle = "#0d0f12";
+      ctx.fillRect(ox + 2 * px, oy + 4 * px + 3, px, 2);
+      ctx.fillRect(ox + 8 * px, oy + 4 * px + 3, px, 2);
+    }
+    // Animated wagging tail
+    const wag = Math.sin(t * (mode === "typing" ? 16 : 5)) * 6;
+    ctx.strokeStyle = pal.accent; ctx.lineWidth = 6; ctx.lineCap = "round";
+    ctx.beginPath(); ctx.moveTo(42, 16); ctx.quadraticCurveTo(64, 4 + wag, 58, -14 + wag); ctx.stroke();
+
+    // Sleep Zzz or typing sparks or hearts
+    if (mode === "sleep") {
+      ctx.fillStyle = pal.dim; ctx.font = '700 15px monospace';
+      ctx.fillText("Z", 48, -32 - ((t * 14) % 18));
+      ctx.fillText("z", 60, -46 - ((t * 14 + 8) % 18));
+    } else if (heartFlash > 0.05) {
+      ctx.fillStyle = "#ff6b81"; ctx.globalAlpha = heartFlash;
+      ctx.font = '700 20px sans-serif';
+      ctx.fillText("♥", 0, -52 - (1 - heartFlash) * 20);
+      ctx.globalAlpha = 1;
+    }
+    ctx.restore();
+  }
+
+  function paint() {
+    const dt = widgetFrameMs(150) / 1000;
+    t += dt;
+    heartFlash = Math.max(0, heartFlash - dt * 0.9);
+    if (bubbleTimer > 0) bubbleTimer = Math.max(0, bubbleTimer - dt);
+    const theme = widgetOption("theme");
+    if (theme !== configuredTheme) {
+      configuredTheme = theme;
+      themeOverride = null;
+    }
+    handleActions();
+
+    const pal = PALETTES[getTheme()];
+    const st = detectState();
+    const petName = widgetOption("name").slice(0, 14);
+    const needXp = pet.level * 120;
+
+    ctx.fillStyle = pal.bg;
+    ctx.fillRect(0, 0, W, H);
+
+    // Header
+    ctx.font = '700 15px "MiSans", sans-serif';
+    ctx.fillStyle = pal.ink; ctx.textAlign = "left";
+    ctx.fillText(`${petName}  LV.${pet.level}`, 20, 32);
+
+    ctx.fillStyle = pal.soft;
+    ctx.beginPath(); ctx.roundRect(W - 148, 14, 130, 24, 12); ctx.fill();
+    ctx.fillStyle = pal.accent; ctx.font = '600 11.5px "MiSans", sans-serif'; ctx.textAlign = "center";
+    ctx.fillText(st.label.slice(0, 14), W - 83, 30);
+
+    // Speech bubble
+    if (bubbleTimer > 0 && bubble) {
+      ctx.fillStyle = pal.soft;
+      ctx.beginPath(); ctx.roundRect(140, 56, 200, 28, 10); ctx.fill();
+      ctx.fillStyle = pal.ink; ctx.font = '600 12.5px "MiSans", sans-serif'; ctx.textAlign = "center";
+      ctx.fillText(bubble, 240, 74);
+    }
+
+    // Center pet stage
+    drawPixelCat(240, 178, st.mode, pal);
+
+    // Bottom 3 stat bars (Hunger, Mood, XP)
+    const bars = [
+      { label: "饱食", val: pet.hunger / 100, text: `${Math.round(pet.hunger)}%` },
+      { label: "心情", val: pet.mood / 100, text: `${Math.round(pet.mood)}%` },
+      { label: "成长", val: Math.min(1, pet.xp / needXp), text: `${pet.xp}/${needXp}` },
+    ];
+    bars.forEach((b, i) => {
+      const x = 22 + i * 150, y = 296, bw = 136;
+      ctx.fillStyle = pal.dim; ctx.font = '600 11.5px "MiSans", sans-serif'; ctx.textAlign = "left";
+      ctx.fillText(b.label, x, y);
+      ctx.textAlign = "right"; ctx.fillStyle = pal.ink;
+      ctx.fillText(b.text, x + bw, y);
+      ctx.fillStyle = "rgba(255,255,255,0.09)";
+      ctx.beginPath(); ctx.roundRect(x, y + 8, bw, 7, 3.5); ctx.fill();
+      ctx.fillStyle = pal.accent;
+      ctx.beginPath(); ctx.roundRect(x, y + 8, Math.max(6, Math.round(bw * b.val)), 7, 3.5); ctx.fill();
+    });
+  }
+
+  window.render = paint;
+  paint();
+})();
+</script></body></html>

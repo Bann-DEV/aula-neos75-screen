@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>构建状态灯</title>
+<meta name="screen:title" content="构建状态灯">
+<meta name="screen:description" content="实时监控 GitHub Actions 构建状态，通过变绿、运行中显示进度、失败高亮 job 名称。">
+<meta name="screen:options" content='[
+  {"key":"repo","type":"text","label":"GitHub 仓库 (owner/repo)","default":"Tsukumi233/aula-neos75-screen"},
+  {"key":"branch","type":"text","label":"分支过滤（留空全部）","default":""}
+]'>
+<meta name="screen:actions" content='[{"id":"refresh","label":"立即刷新","triggers":["screen:primary"]}]'>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  width: 480px; height: 360px; overflow: hidden; padding: 24px 28px;
+  font-family: "MiSans", "PingFang SC", -apple-system, sans-serif;
+  display: flex; flex-direction: column; justify-content: space-between;
+  background: radial-gradient(ellipse at 50% 0%, #14281c 0%, #090d0b 65%);
+  color: #f0f4f2;
+}
+body[data-tone="run"] { background: radial-gradient(ellipse at 50% 0%, #2d210e 0%, #0e0b07 65%); }
+body[data-tone="fail"] { background: radial-gradient(ellipse at 50% 0%, #331316 0%, #100809 65%); }
+body[data-tone="idle"] { background: radial-gradient(ellipse at 50% 0%, #1b1e26 0%, #0a0b0f 65%); }
+
+.top { display: flex; justify-content: space-between; align-items: center; font-size: 12.5px; color: #9ea6b3; }
+.pill {
+  padding: 4px 11px; border-radius: 999px; font-weight: 700; font-size: 12px; letter-spacing: .08em;
+  background: rgba(64,192,87,.16); border: 1px solid rgba(64,192,87,.5); color: #69db7c;
+}
+body[data-tone="run"] .pill { background: rgba(255,169,77,.16); border-color: rgba(255,169,77,.5); color: #ffc078; }
+body[data-tone="fail"] .pill { background: rgba(255,107,107,.16); border-color: rgba(255,107,107,.55); color: #ff8787; }
+body[data-tone="idle"] .pill { background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.15); color: #c7cdd8; }
+
+.center { display: flex; flex-direction: column; gap: 10px; }
+.big { font-size: 52px; font-weight: 700; letter-spacing: -.02em; line-height: 1.05; color: #69db7c; }
+body[data-tone="run"] .big { color: #ffc078; }
+body[data-tone="fail"] .big { color: #ff8787; }
+body[data-tone="idle"] .big { color: #dde2ec; }
+
+.wf { font-size: 20px; font-weight: 600; color: #f3f6fa; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.job { font-size: 14px; color: #a7b0be; min-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body[data-tone="fail"] .job { color: #ffa8a8; font-weight: 600; }
+
+.bar { height: 6px; border-radius: 3px; background: rgba(255,255,255,.08); overflow: hidden; }
+.bar i { display: block; height: 100%; width: 100%; background: #40c057; }
+body[data-tone="run"] .bar i { width: 62%; background: #ffa94d; }
+body[data-tone="fail"] .bar i { width: 100%; background: #fa5252; }
+body[data-tone="idle"] .bar i { width: 0%; }
+
+.foot {
+  display: flex; justify-content: space-between; font-size: 12.5px; color: #8c94a3;
+  border-top: 1px solid rgba(255,255,255,.08); padding-top: 12px;
+}
+.foot strong { color: #dfe4ee; }
+</style></head>
+<body data-tone="pass" data-feeds="companion" data-control="companion" data-fps="1" data-status="off">
+<div class="top">
+  <span id="repo">示例 · Tsukumi233/aula-neos75-screen</span>
+  <span id="pill" class="pill">PASS</span>
+</div>
+<div class="center">
+  <div id="big" class="big">构建通过</div>
+  <div id="wf" class="wf">CI · Build &amp; Test</div>
+  <div id="job" class="job">所有检查项已通过 · 按确认立即刷新</div>
+  <div class="bar"><i></i></div>
+</div>
+<div class="foot">
+  <span>分支 <strong id="branch">main</strong></span>
+  <span id="time">示例数据</span>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+window.screenUpdate = frame => {
+  if (!frame.feeds_reset && !Object.hasOwn(frame.feeds || {}, "ci.status")) return;
+  const d = frame.feeds?.["ci.status"]?.value;
+  if (!d) {
+    document.body.dataset.tone = "idle";
+    $("repo").textContent = "GitHub Actions";
+    $("pill").textContent = "IDLE";
+    $("big").textContent = "等待连接";
+    for (const id of ["wf", "job", "branch", "time"]) $(id).textContent = "";
+    return;
+  }
+  let tone = "idle", big = "待机", pill = "IDLE", job = d.error || "等待构建记录";
+  if (d.error) { tone = "fail"; big = "拉取异常"; pill = "ERROR"; job = d.error; }
+  else if (d.status === "in_progress" || d.status === "queued") {
+    tone = "run"; big = "构建运行中"; pill = "RUNNING"; job = "正在执行 CI 任务…";
+  } else if (d.status === "completed") {
+    if (d.conclusion === "success") { tone = "pass"; big = "构建通过"; pill = "PASS"; job = "全部任务成功完成"; }
+    else { tone = "fail"; big = "构建失败"; pill = "FAILED"; job = d.failed_job ? `失败 Job：${d.failed_job}` : `结果：${d.conclusion || "failed"}`; }
+  }
+  document.body.dataset.tone = tone;
+  $("repo").textContent = d.repo || "GitHub Actions";
+  $("pill").textContent = pill;
+  $("big").textContent = big;
+  $("wf").textContent = d.workflow || "CI";
+  $("job").textContent = job;
+  $("branch").textContent = d.branch || "main";
+  $("time").textContent = d.updated_at || "刚刚更新";
+};
+</script></body></html>
