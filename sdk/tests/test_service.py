@@ -1053,6 +1053,40 @@ def test_apple_music_ttml_follows_playback_and_seek() -> None:
 
 
 @browser
+def test_hifi_lyrics_timing_and_layout_offline() -> None:
+    track = {"title": "风吹过夏天的最后一列火车", "artist": "Wave"}
+    lines = [
+        {"t": 0, "text": "前奏"},
+        {"t": 5, "text": "沿着海岸线走过整片沙滩直到远处那盏灯照亮回家的路", "trans": "A light along the coast"},
+        {"t": 10, "text": "尾声"},
+    ]
+    feeds = {"lyrics": {"state": "ready", "value": {**track, "lines": lines}}}
+    with contextlib.closing(cdp.launch(["--allow-file-access-from-files"])) as chrome:
+        with contextlib.closing(offline_tab(chrome, "neos_hifi_lyrics?trim=0.2&cover=0")) as tab:
+            def update(**data):
+                cdp.update_widget(tab, {"frame": page_frame(dt=50), **data})
+                return tab.evaluate("() => [lrcPrev, lrcNow, lrcTrans, lrcNext].map(el => el.textContent)")
+
+            assert update(**track, pos=0, feeds=feeds) == ["", "···", "", "前奏"]
+            assert update(pos=0.2)[1] == "前奏"
+            assert update(pos=5.1)[1] == "前奏"
+            # Live option edits reuse the cached artwork and lyrics, even while paused.
+            tab.evaluate("() => window.neos75SetOptions({trim:'-0.2'})")
+            assert update(pos=4.9, playing=False) == ["前奏", lines[1]["text"], lines[1]["trans"], "尾声"]
+            tab.evaluate("async () => { await document.fonts.ready }")
+            assert tab.evaluate("() => title.scrollWidth <= title.clientWidth")
+            assert tab.evaluate("() => lrcNow.scrollHeight <= lrcNow.clientHeight")
+            assert tab.evaluate("""() => {
+                const [line, sub, next] = [lrcNow, lrcTrans, lrcNext].map(el => el.getBoundingClientRect());
+                return line.bottom <= sub.top && sub.bottom <= next.top && next.bottom <= 360;
+            }""")
+            assert update(pos=1)[1] == "前奏"
+            assert update(title="New track") == ["", "无歌词，请欣赏", "", ""]
+            assert update(feeds={"lyrics": {"state": "disabled"}})[1] == "歌词已关闭"
+            assert update(has_media=False) == ["", "", "", ""]
+
+
+@browser
 def test_lyrics_scroll_only_during_continuous_playback_offline() -> None:
     with contextlib.closing(cdp.launch(["--allow-file-access-from-files"])) as chrome:
         with contextlib.closing(offline_tab(chrome, "neos_lyrics")) as tab:
@@ -1805,6 +1839,7 @@ def test_builtin_geometry_and_media_states_offline() -> None:
         "neos_hifi_clock": "svg,#ticks,#nums",
         "neos_hifi_meters": ".vu,.fader,.fader .track",
         "neos_hifi_player": "#title,#artist,#state,.spec,.track,.scale,.tr",
+        "neos_hifi_lyrics": "#title,#artist,.spec,.vmeter,.lrc-prev,.lrc-now",
         "neos_cover": "#art-frame,#title,#artist,#state,#track,#mini-spec",
         "neos_pomodoro": "#dial,#digits,#round,#phase,#marks",
         "neos_vu": ".meter,.pivot,#analyzer",
@@ -1854,7 +1889,7 @@ def test_builtin_geometry_and_media_states_offline() -> None:
                 baselines = {}
                 empty = {"artwork": "", "artwork_id": "", "artwork_color": ""}
                 samples = [(False, name, {**empty, **row}) for name, row in cases.items()]
-                if entry in ("neos_player", "neos_hifi_player", "neos_cassette", "neos_cover", "neos_lyrics"):
+                if entry in ("neos_player", "neos_hifi_player", "neos_hifi_lyrics", "neos_cassette", "neos_cover", "neos_lyrics"):
                     art = tab.evaluate("keys => Object.fromEntries(keys.map(key => [key, DATA[key]]))", list(empty))
                     assert art["artwork"]
                     samples.extend((True, name, {**art, **row}) for name, row in cases.items()
@@ -1932,6 +1967,7 @@ def test_music_cover_variants_and_fallback_offline() -> None:
 
     with closing(cdp.launch(["--allow-file-access-from-files"])) as chrome:
         for entry, option, off in (("neos_player", "", "off"), ("neos_hifi_player", "", "0"),
+                                   ("neos_hifi_lyrics", "", "0"),
                                    ("neos_cassette", "stamp", "off"), ("neos_cover", "platter", None)):
             with closing(offline_tab(chrome, entry)) as tab:
                 key = "style" if entry == "neos_cover" else "cover"

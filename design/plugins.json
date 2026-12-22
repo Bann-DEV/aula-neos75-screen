@@ -29,6 +29,7 @@
     "pages": [
       "neos/neos_player.html",
       "neos/neos_hifi_player.html",
+      "neos/neos_hifi_lyrics.html",
       "neos/neos_cassette.html",
       "widgets/hifi_player.html",
       "widgets/retro_player.html",

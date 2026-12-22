@@ -503,7 +503,7 @@ def test_builtin_groups_keep_independent_controls_and_old_ids(app):
     assert "neos_pet" in bundled["screen-clock"]["consumers"]
     assert not api.post("/api/plugins/screen-lyrics/stop")["enabled"]
     assert api.get("/api/plugins/screen-lyrics/logs")["host"]["state"] == "stopped"
-    assert "neos_lyrics" in api.get("/api/plugins/screen-lyrics/dependencies")["consumers"]
+    assert {"neos_lyrics", "neos_hifi_lyrics"} <= set(api.get("/api/plugins/screen-lyrics/dependencies")["consumers"])
     for uid in ("screen-media", "screen-keyboard"):
         with pytest.raises(ApiFailure, match="分别设置"):
             api.post(f"/api/plugins/{uid}/start")
@@ -524,7 +524,12 @@ def test_distribution_includes_independent_library_and_sdk_state(app, tmp_path, 
     svc, api = app()
     standalone = list(distribution.library_pages(resources))
     assert len(standalone) == 9
-    assert len(library.widgets()) == 38
+    assert len(library.widgets()) == 39
+    player, = library.resolve(["neos_hifi_lyrics"])
+    assert svc.engine.registry.owner(player.path) == "screen-media"
+    plan = svc.engine.registry.resolve(player)
+    assert plan.feeds["lyrics"] == ("lyrics", True)
+    assert "spectrum" in plan.frame_topics
     assert all(plugins.page_package(p) is None and feeds.is_builtin_page(p) for p in standalone)
     pet, = library.resolve(["neos_pet?namespace=someone_else"])
     assert svc.engine.registry.resolve(pet).feeds["state"] == ("state:neos_pet", True)

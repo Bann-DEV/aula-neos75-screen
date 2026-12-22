@@ -6,6 +6,7 @@
 
 ## 0. 致谢与灵感来源
 
+- **社区用户「-」** 提供了 [Hi-Fi 播放器（歌词版）](neos/neos_hifi_lyrics.html)，将双语歌词、实时频谱和左右声道电平放在同一屏。
 - **设计师 MSH（官方原版屏幕视觉）**：致谢 AULA Neos75 原版屏幕 UI 视觉设计。`design/neos/` 下使用官方原版素材底图的页面（`neos_clock`、`neos_system`、`neos_player`、`neos_hifi_clock`、`neos_hifi_meters`、`neos_hifi_player`、`neos_nixie`、`neos_media`、`neos_photo`）均在原版视觉语言上延展；原版图集仅在本地按需从官方 UI 包解包，不随 Git 仓库分发。
 - **社区用户 coolmanman（扩展页面灵感）**：致谢社区用户 **coolmanman** 为 14 个扩展功能页（`neos_pomodoro`、`neos_vu`、`neos_worldclock`、`neos_onair`、`neos_network`、`neos_agent`、`neos_weather`、`neos_calendar`、`neos_meeting`、`neos_keymap`、`neos_lyrics`、`neos_typing`、`neos_aquarium`、`neos_rain`）及「沉浸封面」（`neos_cover`）封面流样式提供的创意灵感。
 

@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="neos75:title" content="Hi-Fi 播放器（歌词版）">
+<meta name="neos75:description" content="跟随音乐显示双语歌词、24 段频谱与左右声道电平">
+<meta name="neos75:category" content="music">
+<meta name="neos75:credits" content='[{"label":"页面提供","text":"社区用户「-」"}]'>
+<meta name="neos75:options" content='[
+  {"key":"cover","type":"bool","label":"显示封面","quick":true,"on":"","off":"0","default":true},
+  {"key":"trim","type":"select","label":"歌词微调","quick":true,"default":"0","choices":[["-0.3","提前0.3秒"],["-0.2","提前0.2秒"],["-0.1","提前0.1秒"],["0","不偏移"],["0.1","延后0.1秒"],["0.2","延后0.2秒"],["0.3","延后0.3秒"]]}
+]'>
+<meta name="neos75:variants" content='[{"label":"显示封面","options":{"cover":""}},{"label":"不显示封面","options":{"cover":"0"}}]'>
+<link rel="stylesheet" href="neos.css">
+<style>
+.music .sleeve { position: absolute; left: 24px; top: 16px; width: 88px; height: 88px; display: none; }
+.music.has-art .sleeve { display: block; }
+.title { position: absolute; left: 126px; top: 28px; width: 298px; height: 36px; font-size: 30px; font-weight: 500;
+  line-height: 36px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.artist { position: absolute; left: 126px; top: 68px; width: 298px; height: 22px; font-size: 17px; font-weight: 300;
+  line-height: 22px; color: #a6a6a6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body:not(.has-art) .title, body:not(.has-art) .artist { left: 24px; width: 400px; }
+
+.spec { position: absolute; left: 24px; top: 114px; width: 400px; height: 100px; display: flex; gap: 4px;
+  border-bottom: 1px solid rgba(255,255,255,.18); }
+.spec .band { flex: 1; position: relative; }
+.spec .bar { position: absolute; left: 0; right: 0; bottom: 0; background: #ececec; }
+.spec .peak { position: absolute; left: 0; right: 0; height: 2px; background: #ff2a2a; }
+.has-art .spec .peak { background: var(--tone); }
+.has-art .spec .bar { background: var(--pale); }
+
+/* Both meters grow down from zero. */
+.vmeter { position: absolute; top: 26px; width: 4px; height: 196px; overflow: hidden; }
+#vmL { left: 438px; }
+#vmR { left: 450px; }
+.vmeter-fill { width: 100%; height: 0%; overflow: hidden; }
+.vmeter-fill i { display: block; width: 100%; height: 196px; border-radius: 2px;
+  background: linear-gradient(180deg, var(--tone, #7f858b) 0%, var(--pale, #ececec) 100%); }
+.vmeter-lbl { position: absolute; top: 9px; width: 10px; font-size: 10px; font-weight: 400; line-height: 1;
+  text-align: center; color: #a2a2a6; }
+#vLbl { left: 435px; }
+#vRbl { left: 447px; }
+
+.lrc-prev { position: absolute; left: 24px; top: 232px; width: 432px; height: 18px; font-size: 14px; line-height: 18px;
+  color: #6b7480; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lrc-now { position: absolute; left: 24px; top: 252px; width: 432px; height: 40px; font-size: 32px; line-height: 40px;
+  font-weight: 500; color: #f4f4f4; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lrc-trans { position: absolute; left: 24px; top: 296px; width: 432px; height: 22px; font-size: 16px; line-height: 22px;
+  color: #b7bdc9; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lrc-next { position: absolute; left: 24px; top: 322px; width: 432px; height: 19px; font-size: 14px; line-height: 19px;
+  color: #6b7480; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lrc-now.wrapped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  height: 52px; font-size: 21px; line-height: 24px; white-space: normal; overflow-wrap: anywhere; text-wrap: balance; }
+.lrc-now.wrapped + .lrc-trans { top: 304px; }
+.lrc-now.wrapped ~ .lrc-next { top: 328px; }
+.lrc-trans:empty + .lrc-next { top: 306px; }
+</style></head>
+<body data-requires="media.now-playing@1 media.lyrics@1" data-optional="media.artwork@1 audio.spectrum@1"
+  class="music" data-status="off" data-pill="off" data-fps="20" data-quality="75" data-audio data-live-options
+  data-feeds="lyrics" data-order="25" data-watch="../widgets/coastlines.jpg">
+<div class="sleeve"><img id="artImg" alt=""></div>
+<div class="title" id="title"></div>
+<div class="artist" id="artist"></div>
+<div class="spec" id="spec"></div>
+<div class="track" id="track" style="left:24px;width:400px;top:222px"><i id="bar"></i><b id="dot"></b></div>
+<div class="vmeter-lbl" id="vLbl">L</div>
+<div class="vmeter-lbl" id="vRbl">R</div>
+<div class="vmeter" id="vmL"><div class="vmeter-fill" id="vL"><i></i></div></div>
+<div class="vmeter" id="vmR"><div class="vmeter-fill" id="vR"><i></i></div></div>
+<div class="lrc-prev" id="lrcPrev"></div>
+<div class="lrc-now" id="lrcNow"></div>
+<div class="lrc-trans" id="lrcTrans"></div>
+<div class="lrc-next" id="lrcNext"></div>
+<script src="../widgets/data.js"></script>
+<script src="music.js"></script>
+<script>
+const BANDS = 24, H = 100;
+const bands = [], peaks = new Array(BANDS).fill(0);
+for (let b = 0; b < BANDS; b++) {
+  const band = document.createElement("div"); band.className = "band";
+  const bar = document.createElement("div"), peak = document.createElement("div");
+  bar.className = "bar"; peak.className = "peak"; band.append(bar, peak);
+  spec.appendChild(band); bands.push([bar, peak]);
+}
+const sampleLyrics = { title: "Aerial Cartography", artist: "Low Tide Orchestra", lines: [
+  { t: 0, text: "Morning light across the shore", trans: "晨光洒落海岸" },
+  { t: 96, text: "We trace the coastline in the sand", trans: "我们在沙上描摹海岸线" },
+  { t: 134, text: "Every road becomes a map", trans: "每条路都化作一张地图" },
+  { t: 180, text: "Low tide carries us home", trans: "退潮带我们回家" },
+] };
+const meterPct = value => Math.round(Math.sqrt(Math.max(0, Math.min(1, Number(value) || 0))) * 1000) / 10;
+// Preserve the large single line for short lyrics. Longer ones can use two balanced lines.
+function fitLyric() {
+  lrcNow.classList.remove("wrapped");
+  music.fit(lrcNow, 22);
+  if (lrcNow.scrollWidth > lrcNow.clientWidth) {
+    lrcNow.classList.add("wrapped");
+    lrcNow.style.removeProperty("font-size");
+  }
+}
+document.fonts.addEventListener("loadingdone", fitLyric);
+
+window.render = () => {
+  music.cover(artImg, DATA.options.cover !== "0");
+  const values = DATA.spec || [];
+  const audioLive = DATA.lvl_l > 0.01 || DATA.lvl_r > 0.01 || values.some(v => v > 0.08);
+  music.line(title, DATA.has_media ? DATA.title || "未知曲目" : audioLive ? "系统音频" : "暂无播放", 22);
+  music.line(artist, DATA.has_media ? [DATA.artist, DATA.album].filter(Boolean).join("  ·  ") : "", 14);
+  const drop = widgetFrameMs() * 30 / 1000;
+  bands.forEach(([bar, peak], b) => {
+    const h = Math.round(Math.max(0, Math.min(1, values[b] || 0)) * (H - 4));
+    const level = drop ? Math.max(h, peaks[b] - drop) : h;
+    if (DATA.frame?.active) peaks[b] = level;
+    widgetDOM.style(bar, "height", `${h}px`);
+    widgetDOM.style(peak, "bottom", `${Math.round(level) + 2}px`);
+    widgetDOM.style(peak, "display", level > 2 ? "" : "none");
+  });
+  widgetDOM.style(vL, "height", `${meterPct(DATA.lvl_l)}%`);
+  widgetDOM.style(vR, "height", `${meterPct(DATA.lvl_r)}%`);
+  const position = Number.isFinite(DATA.pos) ? Math.max(0, DATA.pos) : 0;
+  const fraction = DATA.dur ? Math.min(1, position / DATA.dur) : 0;
+  widgetDOM.style(track, "display", DATA.has_media && DATA.dur ? "" : "none");
+  widgetDOM.style(bar, "width", `${fraction * 100}%`);
+  widgetDOM.style(dot, "left", `${fraction * 100}%`);
+
+  const live = DATA.feeds || DATA.frame;
+  const feed = widgetFeed("lyrics") || (!live && Q.get("sample") !== "0" ? sampleLyrics : null);
+  const lines = DATA.has_media && feed && feed.title === DATA.title && feed.artist === DATA.artist
+    && Array.isArray(feed.lines) ? feed.lines : [];
+  // Keep negative positions during a delay so even a line at t=0 waits for its cue.
+  const pos = position - (Number(DATA.options.trim) || 0);
+  const n = lines.findLastIndex(line => Number.isFinite(line?.t) && line.t <= pos);
+  const current = lines[n];
+  const state = DATA.feeds?.lyrics?.state;
+  const unavailable = state === "disabled" ? "歌词已关闭" : state === "unauthorized" ? "歌词未授权" : "无歌词，请欣赏";
+  const text = current?.text ?? (!DATA.has_media ? "" : lines.length ? "···" : unavailable);
+  widgetDOM.text(lrcPrev, lines[n - 1]?.text);
+  widgetDOM.text(lrcNext, lines[n + 1]?.text);
+  music.line(lrcTrans, current?.trans || "", 13);
+  if (lrcNow.textContent !== text) {
+    widgetDOM.text(lrcNow, text);
+    fitLyric();
+  }
+};
+render();
+</script>
+<script src="status.js"></script></body></html>

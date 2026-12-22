@@ -68,6 +68,7 @@ has the status bar; `<body data-status="off">` for pages without it), or none of
 | `neos_hifi_clock` | left strip (stock page 5) | chrome-bezel dial, red second hand, date window |
 | `neos_hifi_meters` | stock page 6 | CPU/GPU VU meters, memory/temp/disk/net faders |
 | `neos_hifi_player` | left strip | 84×84 封面替换左侧圆环（`cover=0` 关闭），右侧保留完整的曲目信息区、24 段实时频谱、进度与播放控制 |
+| `neos_hifi_lyrics` | whole screen, no pill | Hi-Fi 播放器（歌词版），显示双语歌词、24 段频谱和左右声道电平。`cover=0` 隐藏封面，`trim` 可微调歌词时间（−0.3 至 +0.3 秒，负值提前，正值延后） |
 | `neos_nixie` | stock page 2 | millennium segment clock in the glass capsule, silver-blue glow |
 | `neos_cassette` | whole screen, no pill | 显示封面与封面取色默认都开启。`cover=0` 隐藏贴纸，`tint=0` 保留原色，两项可以组合 |
 | `neos_cover` | whole screen, page pill | 默认封面流，可切换大封套或黑胶唱盘（`style=coverflow\|stage\|platter`）。订阅 `media_history` 展示最近播放历史封面；大封套播放时显示 16 段迷你频谱 |

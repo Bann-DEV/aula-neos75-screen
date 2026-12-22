@@ -5,6 +5,8 @@ const music = {
     const artwork = DATA.has_media && (entry?.src ?? DATA.artwork);
     const color = entry?.color ?? DATA.artwork_color;
     const src = enabled && artwork ? artwork : "";
+    // A late cover or a live toggle can change the available width without changing the text.
+    if (document.body.classList.contains("has-art") !== !!src) music.lines.clear();
     document.body.classList.toggle("has-art", !!src);
     widgetDOM.image(img, src);
     const accent = tint && artwork && /^#[0-9a-f]{6}$/i.test(color) ? color : "";
