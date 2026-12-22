@@ -37,7 +37,8 @@ RESERVED_TOPICS = frozenset({
 })
 PUBLIC_TOPICS = frozenset({"traffic", "weather", "status", "timer", "radio"})
 PUBLIC_PREFIXES = ("weather", "custom", "status", "state")
-EXTERNAL_PREFIXES = ("agent", "custom", "status")
+EXTERNAL_PREFIXES = tuple(sorted(c.topic for c in contracts.BUILTINS.values() if c.transport == "push"))
+DEFAULT_CHANNELS = frozenset(EXTERNAL_PREFIXES) - {"custom"}
 AGENT_STATES = frozenset({"running", "waiting", "done", "error", "idle"})
 STATUS_MODES = frozenset({"onair", "meeting", "focus", "away"})
 
@@ -153,7 +154,7 @@ def normalize_external_channel(raw: str) -> str:
     base = name.split(":", 1)[0]
     if name in RESERVED_TOPICS or base in RESERVED_TOPICS:
         raise FeedForbidden(f"保留的系统主题 {name!r} 不能通过外部接口写入")
-    if name in ("agent", "status"):
+    if name in DEFAULT_CHANNELS:
         return name
     if name == "custom":
         raise FeedBadRequest("custom 频道必须指定名称（例如 custom:my_feed）")
@@ -195,7 +196,7 @@ def resolve_subscription_spec(spec: str, query_opts: Mapping[str, str] | None = 
     low = token.lower()
     if low == "state":
         return None
-    if low in BUILTIN_TOPICS or low in ("agent", "status"):
+    if low in BUILTIN_TOPICS or low in DEFAULT_CHANNELS:
         return low, low
     if ":" not in token:
         return None
@@ -213,8 +214,8 @@ def resolve_subscription_spec(spec: str, query_opts: Mapping[str, str] | None = 
         cleaned = re.sub(r"\s+", " ", rhs)[:64].lower()
         return ("weather", f"weather:{cleaned}") if cleaned else ("weather", None)
 
-    if prefix in ("agent", "status", "custom", "state"):
-        allow_bare = prefix in ("agent", "status")
+    if prefix in EXTERNAL_PREFIXES or prefix == "state":
+        allow_bare = prefix in DEFAULT_CHANNELS
         if opt_key is not None:
             return prefix, _resolve_prefixed_slug_opt(prefix, opts.get(opt_key), allow_bare=allow_bare)
         slug = rhs.lower()
@@ -296,8 +297,8 @@ class FeedPolicy:
         if is_builtin_page(widget.path):
             if source_key == "state":
                 return False
-            return source_key in BUILTIN_TOPICS or source_key in ("agent", "status") or self._has_prefix(
-                source_key, ("weather", "agent", "status", "custom", "state")
+            return source_key in BUILTIN_TOPICS or source_key in DEFAULT_CHANNELS or self._has_prefix(
+                source_key, ("weather", "state", *EXTERNAL_PREFIXES)
             )
         with self._lock:
             grants = dict(self._grants)
@@ -456,6 +457,15 @@ def validate_status_payload(body: object) -> dict[str, Any]:
     return {"mode": mode, "sub": sub, "ttl": _clean_ttl(ttl_raw, "ttl") if ttl_raw is not None else DEFAULT_STATUS_TTL_S}
 
 
+def _status_push(body):
+    value = validate_status_payload(body)
+    ttl = value.pop("ttl")
+    return {"state": "ready", "value": value, "ttl": ttl}
+
+
+_PUSH_VALIDATORS = {"agent": validate_agent_payload, "custom": validate_custom_payload, "status": _status_push}
+
+
 def _make_envelope(
     rev: int,
     state: str,
@@ -511,9 +521,10 @@ class _ValueChannel:
         self.deadline = None
         self.expires_at = None
 
-    def apply_push(self, state: str, value: Any, ttl: float | None, now_mono: float, now_wall: float) -> None:
-        self.state = state
-        self.value = copy.deepcopy(value)
+    def apply_push(self, parsed: Mapping[str, Any], now_mono: float, now_wall: float) -> None:
+        self.state = parsed["state"]
+        self.value = copy.deepcopy(parsed["value"])
+        ttl = parsed["ttl"]
         self.active_flag = True
         self.deadline = (now_mono + ttl) if ttl is not None else None
         self.expires_at = (now_wall + ttl) if ttl is not None else None
@@ -762,8 +773,7 @@ class FeedHub:
     def push_external(self, raw_channel: str, body: object) -> dict[str, Any]:
         channel = normalize_external_channel(raw_channel)
         family = channel.split(":", 1)[0]
-        validators = {"agent": validate_agent_payload, "custom": validate_custom_payload, "status": validate_status_payload}
-        parsed = validators[family](body)
+        parsed = _PUSH_VALIDATORS[family](body)
 
         now_mono, now_wall = self._now(), self._wall()
         with self._lock:
@@ -773,18 +783,8 @@ class FeedHub:
             if (existing is None or not existing.active) and sum(1 for ch in self._external.values() if ch.active) >= MAX_EXTERNAL_CHANNELS:
                 raise FeedLimitReached(f"外部推送频道数量已达上限（{MAX_EXTERNAL_CHANNELS} 个）")
 
-            if family == "agent":
-                slot: _AgentChannel | _ValueChannel = (
-                    existing if isinstance(existing, _AgentChannel) else _AgentChannel(rev=self._revs.get(channel, 0))
-                )
-                slot.apply_push(parsed, now_mono, now_wall)
-            else:
-                slot = (
-                    existing if isinstance(existing, _ValueChannel) else _ValueChannel(family=family, rev=self._revs.get(channel, 0))
-                )
-                val = parsed["value"] if family == "custom" else {"mode": parsed["mode"], "sub": parsed["sub"]}
-                slot.apply_push(parsed.get("state", "ready"), val, parsed["ttl"], now_mono, now_wall)
-
+            slot = existing or (_AgentChannel() if family == "agent" else _ValueChannel(family))
+            slot.apply_push(parsed, now_mono, now_wall)
             slot.rev = self._next_rev(channel)
             slot.updated_at = now_wall
             self._external[channel] = slot

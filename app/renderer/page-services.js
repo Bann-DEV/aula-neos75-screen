@@ -262,7 +262,7 @@ const pageServices = (() => {
     if (w?.native_control === "pip") panels.set("pip", pip);
     if (w?.native_control === "radio") panels.set("radio", box => radio(box, id === "screen-service"));
     if (w?.companion && !w.service?.runtime) panels.set("companions", box => companion(box, w));
-    if (w?.service?.runtime || (w?.plugin && w.dependencies?.length)) panels.set("plugins", box => managedPage(box, w, id === "drawer-service"));
+    if (w?.service?.runtime || w?.dependencies?.length) panels.set("plugins", box => managedPage(box, w, id === "drawer-service"));
 
     const key = JSON.stringify([w?.name, w?.companion, w?.service, ...panels.keys()]);
     if (host.dataset.panels === key) return;
@@ -328,7 +328,8 @@ const pageServices = (() => {
     let last = "";
     return data => {
       const p = data.plugins.find(item => item.id === (w.plugin || w.service?.plugin));
-      const deps = p?.dependencies.filter(d => d.page === w.name) || [];
+      const deps = (p?.dependencies ?? data.contracts.flatMap(c => c.consumers))
+        .filter(d => d.page === w.name && (p || !d.plugin));
       const routes = deps.map(dep => data.contracts?.find(c => c.id === dep.id));
       const key = JSON.stringify([p?.host, deps, routes.map(c => c?.providers),
         deps.map(dep => data.plugins.find(pkg => pkg.id === dep.provider)?.host)]);
@@ -336,12 +337,11 @@ const pageServices = (() => {
       last = key;
       const wasOpen = box.querySelector(".page-sources")?.open;
       box.replaceChildren();
-      if (!p) { box.hidden = true; return; }
-      if (w.service?.runtime) {
+      if (p && w.service?.runtime) {
         box.append(row(el("strong", "ps-fill", w.service.name), ...runtimeControls(p)));
         if (p.host.error) box.append(el("small", "dim", p.host.error));
       }
-      const displayed = new Set(w.service?.runtime ? [p.id] : []);
+      const displayed = new Set(p && w.service?.runtime ? [p.id] : []);
       const advanced = el("details", "ps-more page-sources");
       advanced.append(el("summary", "", "高级设置"));
       advanced.open = !!wasOpen;
@@ -350,6 +350,10 @@ const pageServices = (() => {
         const needsAccess = ["unbound", "restricted"].includes(dep.state);
         if (drawer && c && !c.host_only && c.providers.length) {
           const label = el("span", "ps-fill", c.title);
+          const sdk = c.providers.find(s => s.id === "builtin" && !s.plugin);
+          if (sdk && c.configurable) {
+            advanced.append(row(el("span", "ps-fill", c.title + "（全局）"), capabilityButton(c, sdk)));
+          }
           if (c.providers.length > 1) {
             advanced.append(row(label, sourcePicker(c, dep)));
           } else if (needsAccess || dep.selected) {
@@ -462,8 +466,7 @@ const pageServices = (() => {
     const others = p.consumers.filter(key => !pages.includes(key));
     const subtitle = pages.length === 1 ? (p.bundled ? "内置插件" : "自行安装") : pages.length ? pages.length + " 张屏幕页面" :
       others.length ? "供 " + others.length + " 张页面使用" : "暂无页面使用";
-    const heading = detailHeader(p.name, subtitle, exports[0]?.topic ||
-      (p.services.length ? pages.length ? "plugin" : "service" : "pages"));
+    const heading = detailHeader(p.name, subtitle, primaryTopic(p, exports));
     item.append(heading);
 
     const settings = el("div", "plugin-options");
@@ -477,14 +480,7 @@ const pageServices = (() => {
           settings.append($("#plugin-media"));
         }
         if (c.configurable && !form?.querySelector("[data-plugin-toggle]")) {
-          heading.append(button(source.enabled ? "停用" : "启用", async () => {
-            const affected = c.consumers.filter(d => d.provider === p.id).map(d => pageTitle(d.page));
-            if (source.enabled && affected.length &&
-                !window.confirm("停用「" + c.title + "」会影响 " + affected.join("、") + "，继续吗？")) return;
-            await api("PUT", "/api/capabilities/" + c.topic, { enabled: !source.enabled });
-            requests.delete("plugins");
-            await refresh("plugins");
-          }, source.enabled ? "" : "primary"));
+          heading.append(capabilityButton(c, source, exports.length > 1 ? c.title : ""));
         }
       }
       if (c.replaceable && c.providers.length > 1) {
@@ -536,6 +532,17 @@ const pageServices = (() => {
     group.append(actions);
     item.append(group);
     return item;
+  }
+
+  function capabilityButton(c, source, title = "") {
+    return button((source.enabled ? "停用" : "启用") + title, async () => {
+      const affected = c.consumers.filter(d => d.source === "builtin").map(d => pageTitle(d.page));
+      if (source.enabled && affected.length &&
+          !window.confirm("停用「" + c.title + "」会影响 " + affected.join("、") + "，继续吗？")) return;
+      await api("PUT", "/api/capabilities/" + c.topic, { enabled: !source.enabled });
+      requests.delete("plugins");
+      await refresh("plugins");
+    }, source.enabled ? "" : "primary");
   }
 
   async function changeSource(c, page, source) {

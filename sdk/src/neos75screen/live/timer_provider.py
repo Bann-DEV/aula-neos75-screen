@@ -11,7 +11,6 @@ import copy
 import threading
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +25,7 @@ from ._provider_util import (
 )
 from .capabilities import CapabilityOfflineError, FeedProvider
 from .feeds import FeedHub
+from .intervals import Stage, advance
 
 STORAGE_VERSION = 1
 STORAGE_FILENAME = "timer_state.json"
@@ -44,18 +44,11 @@ MINUTE_MS = 60_000
 VALID_STATES = frozenset({"ready", "running", "paused", "finished"})
 
 
-@dataclass(frozen=True)
-class _Stage:
-    phase: str
-    label: str
-    ms: int
-
-
-def _build_stages(work: int, short_break: int, long_break: int, rounds: int) -> list[_Stage]:
-    stages: list[_Stage] = []
+def _build_stages(work: int, short_break: int, long_break: int, rounds: int) -> list[Stage]:
+    stages: list[Stage] = []
     for i in range(rounds):
-        stages.append(_Stage("work", "专注", work * MINUTE_MS))
-        stages.append(_Stage("long", "长休", long_break * MINUTE_MS) if i + 1 == rounds else _Stage("break", "短休", short_break * MINUTE_MS))
+        stages.append(Stage("work", "专注", work * MINUTE_MS))
+        stages.append(Stage("long", "长休", long_break * MINUTE_MS) if i + 1 == rounds else Stage("break", "短休", short_break * MINUTE_MS))
     return stages
 
 
@@ -149,7 +142,7 @@ class TimerProvider(FeedProvider):
     def _is_online_locked(self) -> bool:
         return self._is_enabled_locked() and self._in_cycle_locked()
 
-    def _stages_locked(self) -> list[_Stage]:
+    def _stages_locked(self) -> list[Stage]:
         return _build_stages(
             int(self._config.get("work", DEFAULT_WORK)),
             int(self._config.get("break", DEFAULT_BREAK)),
@@ -166,7 +159,7 @@ class TimerProvider(FeedProvider):
             with self._io_lock:
                 remove_file_quiet(path)
 
-    def _set_stage_ready_locked(self, index: int, stages: list[_Stage]) -> None:
+    def _set_stage_ready_locked(self, index: int, stages: list[Stage]) -> None:
         self._stage_index = index
         self._total_ms = self._remaining_ms = stages[index].ms
         self._end_wall_ms = None
@@ -243,29 +236,14 @@ class TimerProvider(FeedProvider):
             return False
 
         stages = self._stages_locked()
-        if stages[self._stage_index].phase == "work":
-            self._completed_rounds += 1
-        if not bool(self._config.get("auto_advance", False)):
+        idx, deadline, completed = advance(stages, self._stage_index, self._end_wall_ms, now_wall_ms,
+                                           repeat=self._config["auto_advance"])
+        self._completed_rounds += completed["work"]
+        if deadline is None:
             self._timer_state, self._remaining_ms, self._end_wall_ms = "finished", 0, None
             return True
-
-        # Auto-advance through elapsed stages in O(rounds).
-        rounds, cycle_ms = int(self._config["rounds"]), sum(s.ms for s in stages)
-        cur_end = float(self._end_wall_ms)
-        idx = (self._stage_index + 1) % len(stages)
-        if cycle_ms > 0 and now_wall_ms - cur_end >= cycle_ms:
-            full_cycles = int((now_wall_ms - cur_end) // cycle_ms)
-            cur_end += full_cycles * cycle_ms
-            self._completed_rounds += full_cycles * rounds
-        while cur_end + stages[idx].ms <= now_wall_ms:
-            if stages[idx].phase == "work":
-                self._completed_rounds += 1
-            cur_end += stages[idx].ms
-            idx = (idx + 1) % len(stages)
-
-        stage = stages[idx]
-        self._stage_index, self._total_ms = idx, stage.ms
-        self._end_wall_ms = cur_end + stage.ms
+        self._stage_index, self._total_ms = idx, stages[idx].ms
+        self._end_wall_ms = deadline
         self._remaining_ms = max(1, int(round(self._end_wall_ms - now_wall_ms)))
         self._timer_state = "running"
         return True
@@ -507,7 +485,7 @@ class TimerProvider(FeedProvider):
 
     # --- Actions ---------------------------------------------------------------------------------
 
-    def _start_locked(self, now_wall_ms: float, stages: list[_Stage]) -> None:
+    def _start_locked(self, now_wall_ms: float, stages: list[Stage]) -> None:
         if self._timer_state == "finished":
             self._set_stage_ready_locked((self._stage_index + 1) % len(stages), stages)
         if self._timer_state in ("ready", "paused"):

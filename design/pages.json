@@ -1,0 +1,19 @@
+{
+  "gallery": [
+    "neos/neos_photo.html",
+    "neos/neos_media.html"
+  ],
+  "savers": [
+    "neos/neos_rain.html",
+    "neos/neos_aquarium.html"
+  ],
+  "play": [
+    "neos/neos_arcade.html",
+    "neos/neos_pet.html"
+  ],
+  "tools": [
+    "neos/neos_qrcode.html",
+    "neos/neos_prompter.html",
+    "neos/neos_metronome.html"
+  ]
+}

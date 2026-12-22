@@ -724,7 +724,3 @@ class StateStoreProvider(FeedProvider):
                 self._save_at = self._now() + 1.0
 
         return self._commit_namespace(ns, entry, defer=from_page)
-
-
-def apply(ctx):
-    return ctx.create(StateStoreProvider, persistent=True, cycle_scoped=True)

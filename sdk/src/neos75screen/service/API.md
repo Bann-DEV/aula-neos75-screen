@@ -285,10 +285,12 @@ A `: ping` comment every 15 s keeps idle connections open.
 | `GET /api/plugins/<id>/logs` | 本次会话的生命周期事件和脱敏异常位置 |
 | `PUT /api/plugins/sources` | 经用户确认后发送 `{"consumer":"dial_main","capability":"clock.local@1","source":"clocksource/clock"}`，来源空串恢复默认。系统页面默认继承 `consumer=builtin` 的来源，也可按页面单独指定 |
 | `POST /api/plugins/<id>/review` | 复查安装内容和摘要，不执行代码 |
-| `POST /api/plugins/<id>/start`、`restart`、`stop`、`revoke` | 控制已授权子进程，桌面端独立确认执行授权。按需服务支持启用、重启和停用，宿主通道不创建进程。普通 API 令牌不能授予新权限 |
+| `POST /api/plugins/<id>/start`、`restart`、`stop`、`revoke` | 控制已授权子进程，桌面端独立确认执行授权。单服务内置插件支持按需启停，多服务内置插件请用 `PUT /api/capabilities/<topic>` 单独设置 `enabled`。宿主通道不创建进程。普通 API 令牌不能授予新权限 |
 | `POST /api/plugins/inspect` | 发送 `{"folder":"绝对路径"}`，检查文件，返回清单和 `digest` |
 | `POST /api/plugins/install` | 发送同一 `folder` 和经确认的 `digest`，复制清单声明的文件 |
 | `DELETE /api/plugins/<id>` | 撤销授权并移除自行安装的副本，循环中的页面需先移出 |
+
+内置插件的 `host.capabilities` 逐项列出启用状态。原单服务 ID 的启停请求只影响对应能力，例如 `screen-lyrics/stop` 只停用歌词。页面库独立页面的依赖仍列在 `contracts[].consumers`，其 `plugin` 为 `null`。SDK 的 `page.state@1` 来源 ID 是 `builtin`，没有所属插件。
 | `GET /api/companions` | 返回 `links`，每项包含 `id, name, online, visible` |
 | `POST /api/companions/pair` | 发送 `{"page":"页面名"}`，返回 `id, code, expires_in` |
 | `DELETE /api/companions/<id>` | 撤销授权及待用配对码，清除关联数据和操作 |

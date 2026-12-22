@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import parse_qsl
 
-from ..live import contracts, feeds, library, plugins
+from ..live import contracts, distribution, feeds, library, plugins
 from ..live._provider_util import read_json_file, write_json_atomic
 from .companions import export_topic
 
@@ -41,7 +41,9 @@ class Registry:
 
     def refresh(self, active):
         # Replaced atomically. Never take the supervisor lock from the render thread.
-        pages, sources = {}, {}
+        pages = {path.resolve(): (None, contracts.declarations(path))
+                 for path in distribution.library_pages(library.ROOT)}
+        sources = {}
         for package in plugins.discover():
             uid = package["id"]
             folder = Path(package["folder"]).resolve()
@@ -104,7 +106,7 @@ class Registry:
         owner, page = pages.get(path, (None, {}))
         if page.get("service"):
             plan.services.add(feeds.service_id(path.parent, page["service"]))
-        if native and owner is None:
+        if native and path not in pages:
             page = contracts.declarations(path)
         attrs = library.page_attributes(path)
         opts = dict(parse_qsl(widget.query, keep_blank_values=True))
@@ -113,7 +115,7 @@ class Registry:
         for cap in page.get("requires", []) + page.get("optional", []):
             system_owner = self.engine.providers.owners.get(cap)
             contract = contracts.BUILTINS.get(cap)
-            builtin = contract if system_owner else None
+            builtin = contract if cap in self.engine.providers.owners else None
             name = cap.partition("@")[0]
             alias = contract.topic if native and contract else name
             default = self.choices.get("builtin:" + cap, "") if native else ""
@@ -189,7 +191,7 @@ class Registry:
             topic = contract.topic if contract else None
             control = self.engine.capabilities.get(topic) if contract else None
             system_owner = self.engine.providers.owners.get(key)
-            if system_owner:
+            if key in self.engine.providers.owners:
                 providers.append({"id": "builtin", "name": contract.title, "plugin": system_owner,
                                   "enabled": control.enabled if control else True, "fields": contract.fields.split(), "signals": contract.signals.split()})
             providers.extend({"id": s.id, "name": s.title, "plugin": s.plugin, "enabled": s.running,

@@ -49,8 +49,8 @@ class _FakeCtx:
 
 class TestCommunityPagesAndPlugins(unittest.TestCase):
     def test_tier1_pages_registered_and_actions_valid(self) -> None:
-        plugins = json.loads((REPO / "design" / "plugins.json").read_text(encoding="utf-8"))
-        listed = {p for item in plugins for p in item.get("pages", [])}
+        collections = json.loads((REPO / "design" / "pages.json").read_text(encoding="utf-8"))
+        listed = {p for group in collections.values() for p in group}
         expected = [
             "neos/neos_arcade.html",
             "neos/neos_pet.html",

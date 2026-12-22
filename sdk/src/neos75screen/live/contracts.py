@@ -21,10 +21,19 @@ class Contract:
     parameter: str | None = None
     desktop_control: bool = False
     signals: str = ""
+    entry: str | None = None
 
     @property
     def configurable(self):
         return self.transport in ("feed", "native")
+
+    def service(self):
+        """Expand a built-in reference into a portable schema-1 service."""
+        spec = {"id": self.topic, "name": self.title, "provides": [self.id],
+                "runtime": "provider" if self.configurable else "host"}
+        if self.configurable:
+            spec["entry"] = self.entry or self.topic + "_provider.py"
+        return spec
 
     @property
     def host_only(self):
@@ -54,7 +63,7 @@ BUILTINS = {c.id: c for c in (
     Contract("media.artwork@1", "歌曲封面", "artwork", "artwork artwork_id artwork_color", "frame", "fallback", True),
     Contract("audio.spectrum@1", "音频频谱", "spectrum", "spec lvl_l lvl_r", "frame"),
     Contract("keyboard.layout@1", "按键布局", "keymap", "layers macros volumeTurn screenTurn", "system"),
-    Contract("audio.endpoint@1", "音频设备", "audio", "output muted volume", signals="muted volume"),
+    Contract("audio.endpoint@1", "音频设备", "audio", "output muted volume", signals="muted volume", entry="audio_endpoint.py"),
     Contract("media.lyrics@1", "同步歌词", "lyrics", "lines title artist", strategy="fallback", replaceable=True),
     Contract("media.history@1", "播放历史", "media_history", "items"),
     Contract("typing.stats@1", "打字统计", "typing", "wpm peak count streak_s"),
@@ -69,6 +78,7 @@ BUILTINS = {c.id: c for c in (
     Contract("custom.data@1", "自定义数据", "custom", "", "push", "instance", parameter="channel"),
 )}
 TOPICS = {c.topic: c for c in BUILTINS.values()}
+SDK_CAPS = frozenset({"page.state@1"})
 DESKTOP_CONTROLS = {c.topic: c for c in BUILTINS.values() if c.desktop_control}
 
 

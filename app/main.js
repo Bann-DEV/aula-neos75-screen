@@ -1142,9 +1142,13 @@ async function takeShots() {
   await run('document.querySelector(\'[data-entry="screen-calendar"]\')?.click()');
   await shot("32-single.png");
   for (const [id, file] of [["weather", "33-weather.png"], ["radio", "33-radio.png"],
-                            ["lyrics", "33-lyrics.png"], ["media-history", "33-history.png"], ["typing", "33-typing.png"]]) {
+                            ["media", "33-media.png"], ["keyboard", "33-keyboard.png"]]) {
     await run(`document.querySelector('[data-entry="screen-${id}"]').click()`);
     await shot(file);
+    if (id === "media") {
+      await run('document.querySelector(\'[data-cap="lyrics"]\').scrollIntoView({block:"center"})');
+      await shot("33-media-settings.png");
+    }
   }
   win.setSize(originalWidth, originalHeight);
   await run("window.__shots.view('keys')");

@@ -62,16 +62,47 @@ def _json(value):
     return (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode()
 
 
+@lru_cache(maxsize=4)
+def collections(root):
+    """Pages shipped directly with the SDK, independent of plugin installation."""
+    design = root / "design"
+    manifest = design / "pages.json"
+    if not manifest.is_file():
+        return {}
+    return {key: tuple(design / name for name in names)
+            for key, names in json.loads(manifest.read_bytes()).items()}
+
+
+def library_pages(root, *, strict=False):
+    for paths in collections(root).values():
+        for path in paths:
+            if path.parent not in (root / "design/neos", root / "design/widgets") or path.suffix != ".html":
+                raise ValueError(f"无效的内置页面 {path}")
+            if path.is_file() and not path.is_symlink():
+                yield path
+            elif strict:
+                raise ValueError(f"缺少内置页面或文件是链接 {path}")
+
+
 def build(source, output):
     """Compile the source tree once. Never derive executable approval from destination files."""
     from . import contracts, plugins
     design = source / "design"
     assets = _assets(design)
     approvals = {}
-    pages, exports = set(), set()
+    pages, exports = set(), set(contracts.SDK_CAPS)
+    for path in library_pages(source, strict=True):
+        if path.name in pages:
+            raise ValueError(f"页面重复 {path}")
+        pages.add(path.name)
+        if source != output:
+            _write(output / path.relative_to(source), path.read_bytes())
+    if source != output:
+        _write(output / "design/pages.json", (design / "pages.json").read_bytes())
     for recipe in json.loads((design / "plugins.json").read_bytes()):
         files = {}
         spec = {"schema": 1, "version": "1.0.0", **recipe}
+        spec["services"] = [contracts.BUILTINS[cap].service() for cap in recipe["services"]]
         spec["pages"] = []
         for page in recipe.get("pages", []):
             path = design / page
@@ -99,7 +130,7 @@ def build(source, output):
             _write(folder / name, files[name])
     expected = {p.name for group in ("neos", "widgets") for p in (design / group).glob("*.html")}
     if pages != expected:
-        raise ValueError(f"页面没有归入插件 {pages ^ expected}")
+        raise ValueError(f"页面清单不完整 {pages ^ expected}")
     if exports != contracts.BUILTINS.keys():
         raise ValueError(f"系统能力清单不完整 {exports ^ contracts.BUILTINS.keys()}")
     _write(output / "plugin-index.json", _json(approvals))

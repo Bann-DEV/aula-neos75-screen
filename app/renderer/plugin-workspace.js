@@ -1,4 +1,10 @@
-// A searchable directory and a single detail view. Installation origin only affects grouping.
+// The first declared service represents a package, regardless of contract sort order.
+function primaryTopic(p, sources) {
+  const main = p.services[0]?.provides?.[0];
+  return sources.find(c => c.id === main)?.topic || sources[0]?.topic ||
+    (p.services.length ? p.pages.length ? "plugin" : "service" : "pages");
+}
+
 function pluginArtwork(topic) {
   const paths = {
     clock: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l3 2",
@@ -40,7 +46,7 @@ function createPluginWorkspace({ showPlugin, showLinks, installExample, parkSett
       return {
         id: p.id, name: p.name, bundled: p.bundled, pages: names,
         keywords: [...titles(names), ...p.services.map(s => s.name), ...sources.map(c => c.title)],
-        topic: sources[0]?.topic || (p.services.length ? names.length ? "plugin" : "service" : "pages"),
+        topic: primaryTopic(p, sources),
         state: p.host.error ? "error" : p.host.state === "running" ? "running" : "",
         render: () => showPlugin(p, data),
       };

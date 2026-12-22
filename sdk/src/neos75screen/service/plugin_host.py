@@ -14,13 +14,23 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..live import contracts, feeds, library, plugins
+from ..live import contracts, distribution, feeds, library, plugins
 from ..live._provider_util import read_json_file, write_json_atomic
 from ..processes import close_job, end_with_parent
 
 WORKER = Path(__file__).with_name("plugin_worker.py")
 STAGES = {10: "加载入口失败", 11: "初始化失败", 12: "页面回调出错", 13: "数据同步失败"}
 TIMEOUT = 12
+
+# Pre-consolidation API IDs targeted a single capability. Never expand a
+# legacy start/stop request to other services in the same distribution.
+LEGACY_TOPICS = {
+    "screen-player": "media", "screen-artwork": "artwork", "screen-spectrum": "spectrum",
+    "screen-lyrics": "lyrics", "screen-media-history": "media_history", "screen-timer": "timer",
+    "screen-keymap": "keymap", "screen-typing": "typing", "screen-traffic": "traffic",
+    "screen-agent": "agent", "screen-status": "status", "screen-custom-data": "custom",
+    "screen-state": "state",
+}
 
 
 def _worker_environment(uid, data):
@@ -119,16 +129,45 @@ class PluginHost:
                 or abs(time.time() - grant["at"]) > 120):
             raise ValueError("插件内容已变更或授权已过期，请重新确认")
 
+    def legacy_contract(self, uid):
+        topic = LEGACY_TOPICS.get(uid)
+        if topic and not any(p["id"] == uid for p in plugins.discover()):
+            contract = contracts.TOPICS[topic]
+            if contract.id in self.engine.providers.owners:
+                return contract
+        return None
+
     def _system_contracts(self, uid):
+        if legacy := self.legacy_contract(uid):
+            return [legacy]
         return [contracts.BUILTINS[cap] for cap, owner in self.engine.providers.owners.items() if owner == uid]
+
+    def lookup(self, uid):
+        """Keep read-only logs and dependency queries working for former package IDs."""
+        catalog = self.list()
+        for pkg in catalog["plugins"]:
+            if pkg["id"] == uid:
+                return pkg
+        if legacy := self.legacy_contract(uid):
+            owner = self.engine.providers.owners[legacy.id]
+            deps = next((p["dependencies"] for p in catalog["plugins"] if p["id"] == owner), [])
+            consumers = next(c["consumers"] for c in catalog["contracts"] if c["id"] == legacy.id)
+            return {"id": uid, "host": self.status(uid), "dependencies": deps,
+                    "consumers": sorted({d["page"] for d in consumers if d["source"] == "builtin"})}
+        if uid.startswith("screen-") and (paths := distribution.collections(library.ROOT).get(uid[7:])):
+            names = {path.stem for path in paths}
+            deps = [d for c in catalog["contracts"] for d in c["consumers"] if not d["plugin"] and d["page"] in names]
+            return {"id": uid, "host": self.status(uid), "dependencies": deps, "consumers": []}
+        return None
 
     def status(self, uid):
         with plugins.LOCK:
             system = self._system_contracts(uid)
             if system:
-                enabled = any(not c.configurable or self.engine.capabilities.get(c.topic).enabled for c in system)
+                states = {c.topic: not c.configurable or self.engine.capabilities.get(c.topic).enabled for c in system}
+                enabled = any(states.values())
                 return {"state": "enabled" if enabled else "stopped", "enabled": enabled,
-                        "authorized": True, "error": None}
+                        "authorized": True, "error": None, "capabilities": states}
             run = self.runs.get(uid)
             error = self.errors.get(uid)
             state = "error" if error else ("running" if run.ready else "starting") if run else "stopped"
@@ -172,13 +211,14 @@ class PluginHost:
             plugins.identifier(uid)
             system = self._system_contracts(uid)
             if system:
-                controls = [c for c in system if c.configurable]
-                if not controls or action not in ("start", "stop", "restart"):
+                if len(system) > 1:
+                    raise ValueError("此插件包含多项能力，请分别设置需要的能力")
+                c = system[0]
+                if not c.configurable or action not in ("start", "stop", "restart"):
                     raise ValueError("此服务由宿主按需管理")
-                for c in controls:
-                    if action == "restart":
-                        self.engine.update_capability(c.topic, {"enabled": False})
-                    self.engine.update_capability(c.topic, {"enabled": action != "stop"})
+                if action == "restart":
+                    self.engine.update_capability(c.topic, {"enabled": False})
+                self.engine.update_capability(c.topic, {"enabled": action != "stop"})
                 self._record(uid, action)
                 return self.status(uid)
             if action in ("stop", "revoke"):

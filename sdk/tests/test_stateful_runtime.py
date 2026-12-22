@@ -314,6 +314,17 @@ def test_state_store_actions_persistence_daily_reset_countdown_and_limits(tmp_pa
 
 # --- TimerProvider -------------------------------------------------------------------------------
 
+def test_sdk_intervals_skip_sleep_and_stop_at_deadline():
+    from neos75screen.live.intervals import Stage, advance
+
+    stages = [Stage("move", "运动", 2000), Stage("rest", "恢复", 1000)]
+    assert advance(stages, 0, 2000, 1999, repeat=False) == (0, 2000, {})
+    assert advance(stages, 0, 2000, 2000, repeat=False) == (0, None, {"move": 1})
+    assert advance(stages, 0, 2000, 3000000, repeat=True) == (0, 3002000, {"move": 1000, "rest": 1000})
+    with pytest.raises(ValueError):
+        advance([Stage("bad", "", 0)], 0, 0, 1, repeat=True)
+
+
 def test_timer_provider_lifecycle_persistence_wake_and_status_link(tmp_path: Path) -> None:
     mono = [500.0]
     wall = [1800000000.0]
@@ -835,8 +846,8 @@ def test_cycle_removal_kills_stateful_backends_and_prevents_orphan_execution(
         cal_prov = engine.capabilities.get("calendar")
         assert isinstance(timer_prov, caps_mod.FeedProvider) and timer_prov.name == "timer"
         assert isinstance(state_prov, caps_mod.FeedProvider) and state_prov.name == "state"
-        assert engine.providers.owners["focus.timer@1"] == "screen-timer"
-        assert engine.providers.owners["page.state@1"] == "screen-state"
+        assert engine.providers.owners["focus.timer@1"] == "screen-clock"
+        assert engine.providers.owners["page.state@1"] is None
         assert hist_prov is not None and cal_prov is not None
 
         # Start pomodoro with link_status -> running, timer_state.json written, status sign linked, scheduler armed.

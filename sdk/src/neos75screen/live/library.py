@@ -176,6 +176,8 @@ def widgets(dirs: Sequence[Path] = ()) -> dict[str, Path]:
         if folder.is_dir():
             for path in sorted(folder.glob("*.html")):
                 found[path.stem] = path.resolve()
+    for path in distribution.library_pages(ROOT):
+        found.setdefault(path.stem, path.resolve())
     for path in plugins.pages():
         found.setdefault(path.stem, path.resolve())
     _WIDGETS_CACHE[key] = (stamps, found)

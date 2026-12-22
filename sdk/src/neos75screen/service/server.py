@@ -334,7 +334,7 @@ class Service:
                     return {"ok": True}
                 if len(parts) == 5 and method == "GET":
                     uid = plugins.identifier(parts[3])
-                    pkg = next((item for item in self.plugins.list()["plugins"] if item["id"] == uid), None)
+                    pkg = self.plugins.lookup(uid)
                     if not pkg:
                         raise ApiError(404, "插件未安装")
                     if parts[4] == "dependencies":

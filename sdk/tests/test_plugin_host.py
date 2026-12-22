@@ -492,6 +492,49 @@ def test_transient_sync_replays_ack_not_callbacks(monkeypatch):
     assert not delays
 
 
+def test_builtin_groups_keep_independent_controls_and_old_ids(app):
+    svc, api = app()
+    catalog = api.get("/api/plugins")
+    bundled = {p["id"]: p for p in catalog["plugins"] if p["bundled"]}
+    assert len(bundled) == 10
+    assert len(catalog["contracts"]) == 21
+    assert all(p["verified"] and p["services"] for p in bundled.values())
+    assert len(bundled["screen-media"]["services"]) == 5
+    assert "neos_pet" in bundled["screen-clock"]["consumers"]
+    assert not api.post("/api/plugins/screen-lyrics/stop")["enabled"]
+    assert api.get("/api/plugins/screen-lyrics/logs")["host"]["state"] == "stopped"
+    assert "neos_lyrics" in api.get("/api/plugins/screen-lyrics/dependencies")["consumers"]
+    for uid in ("screen-media", "screen-keyboard"):
+        with pytest.raises(ApiFailure, match="分别设置"):
+            api.post(f"/api/plugins/{uid}/start")
+    states = api.get("/api/plugins/screen-media/logs")["host"]["capabilities"]
+    assert not states["lyrics"] and states["media_history"] and states["media"]
+    assert not svc.engine.capabilities.get("typing").enabled
+    api.put("/api/capabilities/lyrics", {"enabled": True})
+    assert api.get("/api/plugins/screen-lyrics/logs")["host"]["enabled"]
+
+
+def test_distribution_includes_independent_library_and_sdk_state(app, tmp_path, monkeypatch):
+    resources = tmp_path / "application"
+    distribution.build(library.ROOT, resources)
+    (resources / "sdk/tests").mkdir(parents=True)
+    shutil.copyfile(Path(__file__).with_name("fake_device.py"), resources / "sdk/tests/fake_device.py")
+    monkeypatch.setattr(library, "ROOT", resources)
+    monkeypatch.setattr(library, "LIBRARY_DIRS", [])
+    svc, api = app()
+    standalone = list(distribution.library_pages(resources))
+    assert len(standalone) == 9
+    assert len(library.widgets()) == 38
+    assert all(plugins.page_package(p) is None and feeds.is_builtin_page(p) for p in standalone)
+    pet, = library.resolve(["neos_pet?namespace=someone_else"])
+    assert svc.engine.registry.resolve(pet).feeds["state"] == ("state:neos_pet", True)
+    deps = api.get("/api/plugins/screen-play/dependencies")["dependencies"]
+    assert {d["page"] for d in deps} == {"neos_pet", "neos_arcade"}
+    assert all(d["provider"] is None and d["source"] == "builtin" for d in deps if d["id"] == "page.state@1")
+    assert not api.post("/api/plugins/screen-state/stop")["enabled"]
+    assert api.post("/api/plugins/screen-state/start")["enabled"]
+
+
 def test_all_distributions_reinstall_without_preloaded_packages(app, tmp_path, monkeypatch):
     from test_weather_calendar import _sample_forecast
     from neos75screen.live.runner import WidgetRunner
@@ -507,7 +550,11 @@ def test_all_distributions_reinstall_without_preloaded_packages(app, tmp_path, m
     monkeypatch.setattr(library, "LIBRARY_DIRS", [])
     svc, api = app()
     engine = svc.engine
-    assert not engine.providers.owners and not engine.capabilities.names()
+    assert engine.providers.owners == {"page.state@1": None}
+    assert set(engine.capabilities.names()) == {"state"}
+    engine.capabilities.sync_cycle_topics({"state:demo"})
+    engine.widget_state_set("demo", {"score": 2})
+    assert engine.widget_state_get("demo")["data"] == {"score": 2}
     assert not library.widgets()
     expected = set()
     for uid, checksum in catalog.items():

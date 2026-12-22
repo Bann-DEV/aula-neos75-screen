@@ -7,7 +7,7 @@ Node.js:
                            the widget dependencies (psutil, media info; audio spectrum uses stdlib WASAPI + FFT)
   resources/bundled-plugins/  portable plugin packages with their pages, services and assets
   resources/plugin-index.json  approved package digests for privileged host extensions
-  resources/design/        shared scripts, design/custom, the official artwork
+  resources/design/        standalone pages, shared scripts, design/custom, the official artwork
                            (design/official/jpg) and offline theme fonts (design/vendor)
   resources/sdk/tests/     fake_device.py (the demo mode's simulated screen)
   resources/skill/         the agent skill (.claude/skills/neos75-screen + API.md), for the app's "复制提示词"
@@ -1040,9 +1040,11 @@ def smoke(resources: Path = RES, arch: str | None = None, *, verify_arch: bool =
     if not can_execute_target_arch(target_arch):
         if not MAC and has_flasher:
             assert (resources / "flasher/tools/screen_driver.py").is_file()
-        pages = list((resources / "bundled-plugins").glob("*/*.html"))
-        if len(pages) < 10:
-            raise RuntimeError(f"expected >= 10 pages in {resources / 'bundled-plugins'}, found {len(pages)}")
+        from neos75screen.live import distribution
+        pages = [*(resources / "bundled-plugins").glob("*/*.html"), *distribution.library_pages(resources, strict=True)]
+        expected = {p.name for sub in ("neos", "widgets") for p in (ROOT / "design" / sub).glob("*.html")}
+        if len(pages) != len(expected) or {p.name for p in pages} != expected:
+            raise RuntimeError("installed screen pages do not match the source library")
         print(f"   ok: cross-arch static smoke verified ({target_arch} on {host_arch()} host; {len(pages)} pages)", flush=True)
         return
     if MAC:
