@@ -7,6 +7,8 @@ const capabilities = { bgra: true, png: true, cdp: true, events: true };
 // This is the offscreen compositor's clock. The SDK still paces actual screen updates.
 const LIVE_PAINT_HZ = 240;
 const LIVE_GAP_MS = 180;
+const PAINT_WAIT_TIMEOUT_MS = 2000;
+const SCREENSHOT_TIMEOUT_MS = 8000;
 
 // Only the authenticated service can subscribe. No key or mouse data leaves the OS.
 function sessionEvents(res, idle, monitor) {
@@ -198,10 +200,50 @@ async function startRenderBridge({ BrowserWindow, nativeImage, createServer = ht
         if (!win.isDestroyed()) wc.setFrameRate(normalHz);
       }, LIVE_GAP_MS);
     }
-    const page = { win, streams, width, height, liveCapture };
+    /** @type {Set<(error: Error) => void>} */
+    const aborts = new Set();
+    /** @param {Error} error */
+    function failPending(error) {
+      for (const abort of aborts) abort(error);
+      aborts.clear();
+    }
+    /**
+     * @template T
+     * @param {Promise<T>} work
+     * @param {number} [timeoutMs]
+     * @param {string} [timeoutMessage]
+     * @returns {Promise<T>}
+     */
+    async function guard(work, timeoutMs, timeoutMessage) {
+      if (page.crashed || win.isDestroyed()) throw new HttpError(500, "渲染页面已失效");
+      /** @type {((error: Error) => void) | undefined} */
+      let onAbort;
+      /** @type {ReturnType<typeof setTimeout> | undefined} */
+      let timer;
+      try {
+        const racers = [
+          work,
+          new Promise((_resolve, reject) => {
+            onAbort = reject;
+            aborts.add(reject);
+          }),
+        ];
+        if (timeoutMs && timeoutMs > 0) {
+          racers.push(new Promise((_resolve, reject) => {
+            timer = setTimeout(() => reject(new HttpError(504, timeoutMessage || "渲染操作超时")), timeoutMs);
+          }));
+        }
+        return await Promise.race(racers);
+      } finally {
+        if (onAbort) aborts.delete(onAbort);
+        clearTimeout(timer);
+      }
+    }
+    const page = { win, streams, width, height, liveCapture, crashed: false, guard };
     pages.set(id, page);
     win.once("closed", () => {
       clearTimeout(restore);
+      failPending(new HttpError(404, "渲染页面已关闭"));
       for (const stream of streams) stream.end();
       streams.clear();
       pages.delete(id);
@@ -219,7 +261,13 @@ async function startRenderBridge({ BrowserWindow, nativeImage, createServer = ht
       wc.setWindowOpenHandler(() => ({ action: "deny" }));
       wc.on("will-navigate", event => { if (!allowedNavigation(event.url)) event.preventDefault(); });
       wc.on("will-redirect", event => { if (event.isMainFrame && !allowedNavigation(event.url)) event.preventDefault(); });
-      wc.on("render-process-gone", (_event, details) => emit("Inspector.targetCrashed", details));
+      wc.on("render-process-gone", (_event, details) => {
+        page.crashed = true;
+        emit("Inspector.targetCrashed", details);
+        pages.delete(id);
+        failPending(new HttpError(500, `渲染进程已崩溃 (${details?.reason || "unknown"})`));
+        if (!win.isDestroyed()) win.destroy();
+      });
       const debug = wc.debugger;
       debug.on("message", (_event, method, params) => emit(method, params));
       debug.attach("1.3");
@@ -277,10 +325,15 @@ async function startRenderBridge({ BrowserWindow, nativeImage, createServer = ht
         return { ok: true };
       case "POST evaluate": {
         const arg = body.arg == null ? "" : JSON.stringify(body.arg);
-        const result = await wc.debugger.sendCommand("Runtime.evaluate", {
-          expression: "(" + body.function + ")(" + arg + ")", returnByValue: true, awaitPromise: true,
-          timeout: (body.timeout ?? 30) * 1000,
-        });
+        const timeoutMs = (body.timeout ?? 30) * 1000;
+        const result = await page.guard(
+          wc.debugger.sendCommand("Runtime.evaluate", {
+            expression: "(" + body.function + ")(" + arg + ")", returnByValue: true, awaitPromise: true,
+            timeout: timeoutMs,
+          }),
+          timeoutMs + 1000,
+          "页面脚本执行超时",
+        );
         if (result.exceptionDetails) {
           throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
         }
@@ -303,21 +356,30 @@ async function startRenderBridge({ BrowserWindow, nativeImage, createServer = ht
         // with a bounded wait if a widget stops receiving animation callbacks.
         if (format === "bgra") {
           page.liveCapture();
-          await wc.debugger.sendCommand("Runtime.evaluate", {
-            expression: `new Promise(resolve => {
-              const timer = setTimeout(resolve, 20);
-              requestAnimationFrame(() => requestAnimationFrame(() => {
-                clearTimeout(timer);
-                resolve();
-              }));
-            })`,
-            awaitPromise: true,
-          });
+          await page.guard(
+            wc.debugger.sendCommand("Runtime.evaluate", {
+              expression: `new Promise(resolve => {
+                const timer = setTimeout(resolve, 20);
+                requestAnimationFrame(() => requestAnimationFrame(() => {
+                  clearTimeout(timer);
+                  resolve();
+                }));
+              })`,
+              awaitPromise: true,
+              timeout: PAINT_WAIT_TIMEOUT_MS,
+            }),
+            PAINT_WAIT_TIMEOUT_MS,
+            "等待页面绘制超时",
+          );
         }
         // On fractional desktop scaling the hidden window can have a few extra
         // pixels on its right/bottom edges. Capture only the emulated viewport.
         const viewport = { x: 0, y: 0, width: page.width, height: page.height };
-        const image = await wc.capturePage(viewport, { stayHidden: true });
+        const image = await page.guard(
+          wc.capturePage(viewport, { stayHidden: true }),
+          SCREENSHOT_TIMEOUT_MS,
+          "页面截图超时",
+        );
         const bytes = captureBytes(image, page.width, page.height, format, nativeImage);
         res.writeHead(200, { "Content-Type": format === "png" ? "image/png" : "application/octet-stream",
           "Content-Length": bytes.length });
