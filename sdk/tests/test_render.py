@@ -195,6 +195,15 @@ def live_page(monkeypatch):
         yield render.ElectronBridgePage(browser, "42", 1, 1), sockets, clock
 
 
+def test_live_update_has_bounded_script_and_socket_wait(live_page):
+    page, sockets, _ = live_page
+    render.update_widget(page, {"frame": {"active": True}})
+    sock, = sockets
+    assert json.loads(sock.sendall.call_args.args[0])["timeout"] == 5
+    page.evaluate("() => true")
+    sock.settimeout.assert_called_with(7)
+
+
 def test_live_socket_reuse_refreshes_timeout_and_expires(live_page):
     page, sockets, clock = live_page
     assert page.evaluate("() => true", timeout=4) is True

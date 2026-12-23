@@ -202,9 +202,13 @@ class ElectronBridgePage:
         self.browser.request("POST", self._path + "/goto",
                              {"url": url, "timeout": timeout, "allow_pending": allow_pending}, timeout + 1)
 
-    def evaluate(self, function: str, arg: object = None, timeout: float = 30) -> object:
+    def evaluate(self, function: str, arg: object = None, timeout: float | None = None) -> object:
+        # Live updates wait up to 3 s for fonts. Leave time for the bridge's
+        # watchdog (+1 s) to report a stalled script before the socket expires.
+        script_timeout = 5 if timeout is None else timeout
         return self.browser.request("POST", self._path + "/evaluate",
-                                    {"function": function, "arg": arg, "timeout": timeout}, timeout)
+                                    {"function": function, "arg": arg, "timeout": script_timeout},
+                                    7 if timeout is None else timeout)
 
     def wait_for_function(self, expression: str, timeout: float = 5, poll: float = 0.05) -> None:
         deadline = time.monotonic() + timeout

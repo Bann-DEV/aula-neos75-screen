@@ -164,6 +164,7 @@ class _Sender(threading.Thread):
         self._wake_on_pop = False
         self.shown: Image.Image | None = None
         self.failures = 0
+        self.fatal: BaseException | None = None
 
     def has_pending(self) -> bool:
         with self.cv:
@@ -345,6 +346,11 @@ class _Sender(threading.Thread):
                 self.shown = None
                 r.log(f"send failed ({self.failures}): {_frame_error(exc)}")
                 time.sleep(min(2.0, 0.1 * self.failures))
+            except Exception as exc:  # noqa: BLE001 - unexpected crash must wake and surface to runner
+                self.fatal = exc
+                r.log(f"sender crashed: {exc!r}")
+                r._wake.set()
+                return
 
 
 class WidgetRunner:
@@ -855,6 +861,12 @@ class WidgetRunner:
             return target if target != self.index else None
         if self._hidden:
             self._save_departure()
+            if step and self.skip_stock_pages:
+                # Both mapped turns and desktop steps use this slot. Enter once
+                # per batch, even when a full rotation lands on the same page.
+                self.screen.enter()
+                self._hidden = not self.screen.visible
+                self._force.set()
         if step:
             index = (self.index + step) % len(self.pages)
             if not self.skip_stock_pages:
@@ -964,6 +976,11 @@ class WidgetRunner:
                 self._wake.clear()
                 if self.screen is not None and (lost := self.screen.lost) is not None:
                     raise DeviceLost(lost)   # unplugged or the keyboard reconnected: the caller opens it again
+                if self._sender is not None and not self._sender.is_alive():
+                    if self.screen is not None and (lost := self.screen.lost) is not None:
+                        raise DeviceLost(lost)
+                    fatal = self._sender.fatal
+                    raise RuntimeError(f"screen sender stopped: {fatal!r}" if fatal else "screen sender stopped") from fatal
                 if (current_generation := render.generation()) != generation:
                     generation = current_generation
                     if browser is not None:
