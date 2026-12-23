@@ -95,6 +95,7 @@ def test_unmarked_page_after_idle(clock, monkeypatch, pattern):
     monkeypatch.setattr(runner._wake, "wait", clock.wait)
     monkeypatch.setattr(live, "wait_for_frame", lambda wake, delay: clock.wait(delay))
     monkeypatch.setattr(live._Sender, "start", lambda self: None)
+    monkeypatch.setattr(live._Sender, "is_alive", lambda self: True)
     monkeypatch.setattr(live._Sender, "stop", lambda self: None)
     monkeypatch.setattr(live._Sender, "post", post)
     runner.run(seconds=live.IDLE_AFTER_S + 3.2)

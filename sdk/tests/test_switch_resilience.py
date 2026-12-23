@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import shutil
 import subprocess
-import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -53,33 +52,29 @@ def test_sender_unexpected_crash_wakes_runner_and_surfaces(monkeypatch, tmp_path
     assert any("sender crashed" in line for line in logs)
 
 
-def test_skip_stock_pages_turn_knob_wakes_hidden_slot(tmp_path: Path) -> None:
+@pytest.mark.parametrize("turn", [Engine.turn_knob, Engine._step_page], ids=["desktop", "mapper"])
+@pytest.mark.parametrize("count", [1, 2])
+def test_skip_stock_pages_wakes_hidden_slot(turn, count):
     engine = Engine.__new__(Engine)
     engine.fake = False
-    entered: list[bool] = []
-    repainted: list[bool] = []
-    steps: list[int] = []
-    standby_hits: list[bool] = []
-
-    engine._screen = SimpleNamespace(enter=lambda: entered.append(True))
-    engine._runner = SimpleNamespace(
-        skip_stock_pages=True,
-        _hidden=True,
-        request_repaint=lambda: repainted.append(True),
-        step_page=steps.append,
+    engine._standby_activity = Mock()
+    screen = engine._screen = SimpleNamespace(
+        capabilities=SimpleNamespace(knob_takeover=True), enter=Mock(), visible=True,
     )
-    engine._standby_activity = lambda: standby_hits.append(True)
+    live = engine._runner = runner.WidgetRunner(["a.html", "b.html"], screen=screen, skip_stock_pages=True)
+    live._hidden = True
+    live._force.clear()
+    for _ in range(count):
+        turn(engine, 1)
+    assert live._next_index() == (1 if count == 1 else None)
+    screen.enter.assert_called_once_with()
+    assert not live._hidden and live._force.is_set()
+    turn(engine, -1)
+    assert live._next_index() == 1
+    screen.enter.assert_called_once_with()
 
-    engine.turn_knob(1)
 
-    assert standby_hits == [True]
-    assert entered == [True]
-    assert engine._runner._hidden is False
-    assert repainted == [True]
-    assert steps == [1]
-
-
-def test_render_bridge_fails_fast_on_render_process_gone() -> None:
+def test_render_bridge_handles_stalled_script_and_process_crash() -> None:
     if not shutil.which("node"):
         pytest.skip("node is required to test app/main/render.js")
 
@@ -89,6 +84,8 @@ const {{ EventEmitter }} = require("node:events");
 const {{ startRenderBridge }} = require({str(REPO / "app" / "main" / "render.js")!r});
 
 let lastWin = null;
+let captureStarted;
+const capturing = new Promise(resolve => {{ captureStarted = resolve; }});
 class FakeBrowserWindow extends EventEmitter {{
   constructor() {{
     super();
@@ -113,7 +110,7 @@ class FakeBrowserWindow extends EventEmitter {{
       detach() {{}},
       async sendCommand() {{ return {{ result: {{ value: null }} }}; }},
     }});
-    this.webContents.capturePage = () => new Promise(() => {{}});
+    this.webContents.capturePage = () => new Promise(() => {{ captureStarted(); }});
     lastWin = this;
   }}
   isDestroyed() {{ return this._destroyed; }}
@@ -133,8 +130,17 @@ class FakeBrowserWindow extends EventEmitter {{
     }});
     assert.equal(created.status, 200);
     const {{ id }} = await created.json();
+    const debug = lastWin.webContents.debugger;
+    const original = debug.sendCommand;
+    debug.sendCommand = () => new Promise(() => {{}});
+    const stalled = await fetch(bridge.url + `/pages/${{id}}/evaluate`, {{
+      method: "POST", headers, body: JSON.stringify({{ function: "() => 1", timeout: 0.05 }}),
+    }});
+    assert.equal(stalled.status, 504);
+    assert.match((await stalled.json()).error, /页面脚本执行超时/);
+    debug.sendCommand = original;
     const pending = fetch(bridge.url + `/pages/${{id}}/screenshot?format=bgra`, {{ headers }});
-    await new Promise(r => setTimeout(r, 40));
+    await capturing;
     lastWin.webContents.emit("render-process-gone", {{}}, {{ reason: "crashed" }});
     const res = await pending;
     assert.equal(res.status, 500);

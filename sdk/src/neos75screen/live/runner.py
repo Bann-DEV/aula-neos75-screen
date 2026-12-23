@@ -861,6 +861,12 @@ class WidgetRunner:
             return target if target != self.index else None
         if self._hidden:
             self._save_departure()
+            if step and self.skip_stock_pages:
+                # Both mapped turns and desktop steps use this slot. Enter once
+                # per batch, even when a full rotation lands on the same page.
+                self.screen.enter()
+                self._hidden = not self.screen.visible
+                self._force.set()
         if step:
             index = (self.index + step) % len(self.pages)
             if not self.skip_stock_pages:

@@ -755,9 +755,13 @@ def test_skip_stock_pages_on_fake_screen(service, monkeypatch) -> None:
     assert fake.pages == 1 and api.get("/api/status")["runner"]["skip_stock_pages"]
     assert labels[-1] == "Page 1"
     assert api.get("/api/knobs")["status"]["takeover"]
+    # A host-injected turn can hide the only slot even under takeover.
+    # The next physical turn must restore live output as well as the index.
+    fake.knob(1, from_host=True)
+    wait_for(lambda: engine._runner._hidden and not fake.realtime)
     events = engine.bus.subscribe()
     fake.knob(-1)
-    wait_for(lambda: engine.host_page == 2 and labels[-1] == "Page 3")
+    wait_for(lambda: fake.realtime and engine.host_page == 2 and labels[-1] == "Page 3")
     engine.bus.unsubscribe(events)
     event = next(e for e in events.queue if e["type"] == "page")
     assert event["index"] == 2 and event["label"] == "Page 3"

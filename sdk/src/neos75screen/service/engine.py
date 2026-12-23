@@ -1623,15 +1623,6 @@ class Engine:
             if runner is not None and runner.skip_stock_pages:
                 # Firmware-injected steps bypass takeover and would leave the shared slot.
                 self._standby_activity()
-                if getattr(runner, "_hidden", False) and hasattr(screen, "enter"):
-                    from ..errors import Neos75Error
-                    try:
-                        screen.enter()
-                    except Neos75Error as exc:
-                        raise RuntimeError(f"无法唤醒实时显示：{exc}") from exc
-                    runner._hidden = False
-                    if hasattr(runner, "request_repaint"):
-                        runner.request_repaint()
                 runner.step_page(direction)
                 return
             if not getattr(screen.capabilities, "test_knob", False):
