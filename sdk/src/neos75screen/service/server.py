@@ -480,9 +480,10 @@ class Service:
                 return kb.set_knob(_field(b, "layer", int), _field(b, "encoder", int), _field(b, "gesture", str),
                                    _field(b, "keycode", int))
             if (method, sub) == ("PUT", "/lighting"):
-                return kb.set_lighting(b)
+                return self.engine.set_keyboard_lighting(b)
             if (method, sub) == ("PUT", "/system"):
-                return {"value": kb.set_system(_field(b, "item", int), _field(b, "value", int))}
+                return {"value": self.engine.set_keyboard_system(_field(b, "item", int),
+                                                                 _field(b, "value", int))}
             if (method, sub) == ("PUT", "/macros"):
                 return kb.set_macros(_field(b, "macros", list))
             if (method, sub) == ("PUT", "/tapdance"):
@@ -492,7 +493,7 @@ class Service:
             if (method, sub) == ("POST", "/restore"):
                 if not kb.backup_path.exists():
                     raise ApiError(409, "还没有键盘备份")
-                return kb.restore()
+                return self.engine.restore_keyboard_backup()
         except via.KeyboardNotFound as exc:
             raise ApiError(409, "没有找到 Neos75 键盘（有线或 2.4G 接收器）") from exc
         except (via.ForbiddenCommand, ValueError) as exc:

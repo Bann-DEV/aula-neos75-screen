@@ -859,6 +859,52 @@ class KeyboardControl:
         self._backup_first()
         return self._with(lambda kb: kb.set_system(item, value))
 
+    # --- wired sleep (desktop-side execution of the vendor timer; see wired_sleep.py) ---
+    # These bypass the backup on purpose: brightness changes are temporary (save=False, no flash
+    # write) and must not trigger a full state read / backup cycle on every sleep and wake.
+
+    def wired_sleep_read(self) -> dict:
+        """Connection, sleep minutes (item 7), proximity switch (item 9) and lighting, in one session."""
+        def read(kb: via.Keyboard) -> dict:
+            return {"connection": kb.connection, "minutes": kb.system_item(7),
+                    "proximity": kb.system_item(9), "lighting": kb.lighting()}
+        return self._with(read)
+
+    def wired_sleep_enter(self, before_dark: Callable[[dict], None]) -> dict:
+        """Snapshot the lighting, let the caller persist it, then dim brightness to 0 temporarily.
+
+        One VIA session, so the snapshot cannot go stale between read and write. `before_dark`
+        receives {connection, minutes, proximity, lighting} and may raise to abort before any
+        write. Returns the same dict plus the verified dark lighting."""
+        def enter(kb: via.Keyboard) -> dict:
+            state = {"connection": kb.connection, "minutes": kb.system_item(7),
+                     "proximity": kb.system_item(9), "lighting": kb.lighting()}
+            before_dark(state)
+            dark = kb.set_lighting(brightness=0, save=False)
+            if dark["brightness"] != 0:
+                raise via.ViaError("键盘灯亮度未能临时设为 0")
+            return {**state, "dark": dark}
+        return self._with(enter)
+
+    def wired_sleep_wake(self, snapshot: dict) -> dict:
+        """Restore the snapshotted brightness unless the lighting was changed by hand meanwhile.
+
+        Manual change = current brightness is not the 0 we wrote, or effect/speed/color differ
+        from the snapshot; then nothing is overwritten. Returns {restored, manual, lighting}."""
+        def wake(kb: via.Keyboard) -> dict:
+            now = kb.lighting()
+            manual = now["brightness"] != 0 or any(
+                now[k] != snapshot.get(k) for k in ("effect", "speed", "hue", "saturation"))
+            if manual:
+                return {"restored": False, "manual": True, "lighting": now, "connection": kb.connection}
+            target = int(snapshot.get("brightness") or 0)
+            if target:
+                now = kb.set_lighting(brightness=target, save=False)
+                if now["brightness"] != target:
+                    raise via.ViaError("键盘灯亮度未能恢复")
+            return {"restored": True, "manual": False, "lighting": now, "connection": kb.connection}
+        return self._with(wake)
+
     def set_macros(self, macros: list) -> dict:
         if not isinstance(macros, list) or not all(isinstance(m, list) for m in macros):
             raise ValueError("macros is a list of action lists")

@@ -58,7 +58,7 @@ The screen is opened only while the runner runs; `stop` releases it for other to
 | `POST /api/screen/page5` (alias `/api/screen/gif`) | `{path, fit?, quality?, max_frames?, speed?, max_fps?, start_s?, max_duration_s?}` | persistently save an image, animated image (GIF/WebP/APNG/TIFF), SVG or short video (MP4/WebM/MOV/...) onto stock Page 5 in external flash (`B0` static or `FC` 2–256 frame `UB` animation). Stops and resumes the live runner automatically; returns `{ok, mode, kind, frames, width, height, duration_ms, quality, bytes, space, clipped, extractor}` |
 | `POST /api/system/power` | `{"event":"suspend"}` 或 `{"event":"resume"}`，使用 `X-Neos75-Token` | `{ok, event, action}`，action 为 `stopped`、`started` 或 `ignored` |
 | `POST /api/runner/start` · `/stop` · `/restart` | | `{ok, runner}` |
-| `GET /api/settings` · `PUT /api/settings` | changes | `{run_on_start, interval, quality, transfer_mode, skip_stock_pages, extra_dirs, feed_grants, capabilities, automation}`。传输偏好 `transfer_mode` 可选 `auto`（默认）、`concurrent`、`serial`、`standard`（常规 HID）。变更时重启正在运行的画面传输，实际通道见 `device.dual_hid`。 |
+| `GET /api/settings` · `PUT /api/settings` | changes | `{run_on_start, interval, quality, transfer_mode, skip_stock_pages, wired_sleep_enabled, extra_dirs, feed_grants, capabilities, automation}`。传输偏好 `transfer_mode` 可选 `auto`（默认）、`concurrent`、`serial`、`standard`（常规 HID）。变更时重启正在运行的画面传输，实际通道见 `device.dual_hid`。 |
 | `GET /api/log` | | `[{time, message}]` (last 300) |
 | `GET /api/events` | | server-sent events, see below |
 | `GET /api/keyboard/via` | | the keyboard itself over VIA (not the screen): `connection` (wired / 2.4g), `protocol`, `layers`, `rows`, `cols`, `keymap[layer][row][col]`, `encoders[layer][encoder]` = `{cw, ccw, press}` (encoder 0 volume knob, 1 screen knob), `lighting`, `system` (item → value), `battery` `{percent, charging}`, `names` (code → label/name), `layout` (key rectangles with matrix positions, from the official definition; null without it), `macros` (16 action lists, see PUT below), `macro_space` `{count, size, used}`, `tap_dances` (`[{index, tap, hold, double_tap, tap_hold, term}]`), `labels` `{macros, tap_dances}` (index → name), `backup`, `backup_time`, `simulated` (the `--fake` keyboard). `macros`/`tap_dances` are null when the keyboard does not answer them. 409 when no keyboard is connected. The first read saves `keyboard_backup.json` |
@@ -85,6 +85,11 @@ The screen is opened only while the runner runs; `stop` releases it for other to
 | `POST /api/knob` | `{direction: -1/0/1}` | 屏幕旋钮翻一页。真机通常需要 `device.capabilities.test_knob`，跳过原厂页时由服务直接翻页。仅模拟设备支持按下（0）。 |
 | `POST /api/fake/keyboard` | `{battery, charging, link}` | fake device only |
 | `POST /api/shutdown` | | stops the runner (releases the device) and the service |
+
+`settings.wired_sleep_enabled` 默认为 `false`：开启后，桌面端在有线连接时按键盘的「休眠时间」（VIA item 7）
+执行休眠（键盘无操作到时关闭键盘灯和小屏，按键 / 旋钮 / 按钮唤醒；鼠标、锁屏、媒体播放不影响计时）。
+无线休眠仍由键盘固件执行。**有线暂不支持感应唤醒**（感应开关 item 9 只对无线生效），感应信号来源待实机验证。
+活动感知不可用（macOS 未授输入监控等）时不执行，避免打字时误关灯。状态见 `status.wired_sleep` 与 `wired_sleep` 事件。
 
 `settings.skip_stock_pages` 默认为 `false`。可用 `neos75ctl settings skip_stock_pages=true --json` 开启，修改时会重启正在运行的实时显示。
 固件支持 `device.capabilities.knob_takeover` 时，`runner.skip_stock_pages` 为真表示服务正在接管翻页，所有已选页面共用一个实时槽位（`runner.paged=false`），不使用固件的分页面预览缓存。
@@ -221,6 +226,10 @@ macOS 服务凭据位于 `~/Library/Application Support/neos75screen/service.jso
                  "dual_hid": {"active": true, "frames": 12, "error": null},
                  "capabilities": {"proto_version": 2, "host_pages": true, "dual_hid": true, ...}},
   "keyboard": {"reported": true, "live": true, "battery": 76, "charging": false, "link": 4, "connection": "2.4g"},
+  "wired_sleep": {"enabled": false, "state": "disabled|armed|sleeping|degraded", "connection": "wired",
+                  "minutes": 5, "idle_seconds": 12, "remaining_seconds": 288, "sensing_ok": true,
+                  "keyboard_dark": false, "screen_dark": false, "reason": null,
+                  "proximity_wake": "unsupported_wired", "proximity_note": "有线下感应唤醒暂不支持，按键 / 旋钮 / 按钮唤醒"},
   "runner":   {"state": "stopped|starting|running|waiting|stopping|error", "error": null, "error_code": null, "fps": 1.0,
                "frames": 31, "regions": 0, "paged": true, "page_index": 1, "page": "neos_system",
                "label": "Page 8", "visible": true, "since": 1762560000.0},
@@ -263,6 +272,7 @@ V6 在 macOS 上默认使用兼容模式。Windows 并发失败后，能确认�
 | `runner`, `device` | `state`, `error`, `error_code` (`STOCK_FIRMWARE`, `DEVICE_ABSENT`, `DEVICE_LOST`, `SCREEN_DRIVER_MISMATCH`, `SCREEN_BOOTING`, `BROWSER_MISSING`, `BROWSER_FAILED`, `SCREEN_TIMEOUT`, `SCREEN_PROTOCOL`, `PAGE_CONFIG`, `UNKNOWN`) (+ `info` for device) |
 | `settings` | `settings` |
 | `standby` | 同 `runner.standby`，触发状态、锁定或错误变化时推送 |
+| `wired_sleep` | 同 `status.wired_sleep`，有线休眠状态、降级原因或剩余时间变化时推送 |
 | `capability` | `name`, `capability`：内置数据源能力配置变更或清空时推送最新状态对象 |
 | `feed` | `channel`, `rev`, `state`：非高频数据频道变更、过期或清除（仅元数据，不含任务内容） |
 | `media_upload` | `state` (`preparing`/`uploading`/`done`/`error`), `percent`, `sent?`, `total?`, `message`, `result?`, `error?` |

@@ -220,6 +220,7 @@ class Standby:
     def left_slot(self):
         with self.lock:
             self.saved = None  # the firmware restored stock brightness
+            self.engine._backlight_forget("standby")
             self.scrubbed = None
 
     def _configure(self, now, options):
@@ -258,17 +259,17 @@ class Standby:
         self.frame_time = 0
 
     def _switch_light(self, dark):
-        # Save the source as well as the value. None means follow the factory setting.
+        # Backlight arbitration lives in the engine: standby and wired sleep each claim dark,
+        # and the shared base snapshot is restored only when the last claim is released.
+        # `saved` stays as this owner's marker (and the base, for status/frame logic).
         if dark:
-            if self.saved is not None:
+            if self.saved is not None or not self.runner.screen.capabilities.live_backlight:
                 return
-            previous = self.engine.backlight
-            if not previous or not previous.get("percent") or not self.runner.screen.capabilities.live_backlight:
-                return
-            self.engine._write_backlight(0)
-            self.saved = dict(previous)
+            result = self.engine._backlight_claim("standby")
+            if result.get("ok"):
+                self.saved = dict(result["base"]) if result.get("base") else {"percent": 0, "override": True}
         elif self.saved is not None:
-            self.engine._write_backlight(self.saved["percent"] if self.saved["override"] else None)
+            self.engine._backlight_release("standby")
             self.saved = None
 
     def _light(self, dark):
@@ -335,7 +336,8 @@ class Standby:
             self.saved = None
             p.last_input = now
             return None, None, None, None
-        if options["enabled"] and self.saved is None and (self.engine.backlight or {}).get("percent") == 0:
+        if (options["enabled"] and self.saved is None and (self.engine.backlight or {}).get("percent") == 0
+                and not self.engine.backlight_claimed_by("wired_sleep")):
             return "manual", None, None, None
         if not available:
             return ("mask" if self.inputs else None), None, None, None

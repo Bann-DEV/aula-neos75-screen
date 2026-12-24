@@ -476,6 +476,7 @@ class KnobMapper:
         self._trigger_resolver = trigger_resolver
         self._on_trigger = on_trigger
         self._on_action = on_action or (lambda info: None)
+        self._activity_listener: Callable[[], None] | None = None  # wired-sleep device pulses
         self._log = log or (lambda message: None)
         self.pc_input = PC_INPUT_SUPPORTED or (sender is not None and hook_factory is not None)
         self._sender = sender
@@ -547,7 +548,8 @@ class KnobMapper:
         return {"pc_input": self.pc_input, "hook": self._hook is not None, "hook_error": self.hook_error,
                 "capabilities": platform_capabilities(self._via_keys), "hook_error_code": self.hook_error_code,
                 "via_enhanced_keys": dict(self._via_keys), "suppress_media": self._config.get("suppress_media", False),
-                "takeover": bool(self._takeover), "screen_turns": capture.screen_turns,
+                "takeover": bool(self._takeover), "activity": self._activity_listener is not None,
+                "screen_turns": capture.screen_turns,
                 "screen_hold": capture.screen_hold, "held": dict(self.machine.held)}
 
     # --- input (any thread) ---
@@ -579,6 +581,20 @@ class KnobMapper:
         self._queue.put(("refresh_permissions", done))
         if wait:
             done.wait(wait)
+
+    def set_activity_listener(self, listener: Callable[[], None] | None) -> None:
+        """Wired sleep: keyless Neos75 activity pulses. Forces the input hook to run even when no
+        knob capture or trigger needs it; clearing it lets the hook stop again."""
+        if listener is self._activity_listener:
+            return
+        self._activity_listener = listener
+        if self._thread is not None:
+            self._queue.put(("apply", None))
+
+    @property
+    def activity_sensing_ok(self) -> bool:
+        """The hook that would deliver activity pulses is running without error."""
+        return self._activity_listener is not None and self._hook is not None and not self.hook_error
 
     # --- worker ---
 
@@ -666,12 +682,14 @@ class KnobMapper:
             )
         has_triggers = bool(screen_actions) if self._mac else bool(active_triggers)
         options = dict(screen_press=capture.screen_press, block_screen_press=True, volume_turns=capture.volume_turns,
-                       volume_press=capture.volume_press, releases=True)
+                       volume_press=capture.volume_press, releases=True,
+                       activity=self._activity_listener is not None)
         if self._mac:
             options.update(via_keys=self._via_keys, suppress_media=self.machine.config.get("suppress_media", False))
             if screen_actions:
                 options["screen_actions"] = screen_actions
-        if self._listen_keyboard and self.pc_input and (capture.hook or (self._mac and self._via_keys) or has_triggers):
+        if self._listen_keyboard and self.pc_input and (capture.hook or (self._mac and self._via_keys)
+                                                        or has_triggers or self._activity_listener is not None):
             if self._hook is None or self._hook_options != options:
                 self._stop_hook()
                 self._start_hook(options)
@@ -697,6 +715,9 @@ class KnobMapper:
             self._queue.put(("hook", (generation, knob, value)))
 
         callbacks = {}
+        if options.get("activity"):
+            listener = self._activity_listener
+            callbacks["on_activity"] = (lambda: listener()) if listener is not None else None
         if self._mac:
             callbacks["on_error"] = lambda code, message: self._queue.put(("error", (generation, code, message)))
             if self._trigger_resolver is not None and options.get("screen_actions"):

@@ -16,6 +16,7 @@ import os
 import queue
 import sys
 import threading
+import types
 import uuid
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -36,6 +37,7 @@ from .companions import Companions
 from .provider_runtime import ProviderRuntime
 from .registry import Registry
 from .standby import Standby
+from .wired_sleep import WiredSleep
 from . import API_VERSION, catalog
 from .paths import Settings, cache_dir, data_dir, pages_file, remaining_reboot_silence, state_dir
 
@@ -342,6 +344,14 @@ class Engine:
         self.device_error_code: str | None = None
         self.device_info: dict = {}
         self.backlight: dict[str, Any] | None = None
+        self._backlight_claims: dict[str, dict | None] = {}  # owner -> shared base snapshot
+        self._backlight_base: dict | None = None
+        self._backlight_lock = threading.RLock()
+        self.wired_sleep: WiredSleep | None = None
+        self._kb_probe: dict = {}
+        self._kb_probe_at = 0.0
+        self._kb_probing = False
+        self._suspend_wall: float | None = None
         self.visible: bool | None = None
         self.host_page: int | None = None
         self.keyboard: dict = {"reported": False, **({"simulated": True} if fake else {})}
@@ -382,6 +392,18 @@ class Engine:
             log=self.log,
         )
         self.knobs.start()
+        # Wired sleep: desktop executes the vendor timer while wired (see wired_sleep.py).
+        # Independent of the runner; the screen part degrades when realtime display is off.
+        screen_port = types.SimpleNamespace(
+            claim=lambda: self._backlight_claim("wired_sleep"),
+            release=lambda: self._backlight_release("wired_sleep"),
+            forget=lambda: self._backlight_forget("wired_sleep"),
+            snapshot=lambda: dict(self.backlight) if self.backlight else None)
+        self.wired_sleep = WiredSleep(
+            self.kb, screen_port, self.config.parent / "wired_sleep_recovery.json",
+            log=self.log, on_status=lambda st: self.bus.publish("wired_sleep", st))
+        self._apply_wired_sleep_setting()
+        self.wired_sleep.start()
         self._bind_key_pulse_hook(True)
         self.kb.set_on_summary_change(lambda _snap: self._refresh_keymap_feed())
         self._refresh_keymap_feed()
@@ -406,6 +428,140 @@ class Engine:
                     knobpress.set_key_pulse_callback(cb)
             except Exception as exc:  # noqa: BLE001
                 self.log(f"knobpress key pulse hook: {exc}")
+
+    # --- wired sleep ---------------------------------------------------------------------------------
+
+    def _apply_wired_sleep_setting(self) -> None:
+        ws = self.wired_sleep
+        if ws is None:
+            return
+        enabled = bool(self.settings.wired_sleep_enabled)
+        ws.set_enabled(enabled)
+        self.knobs.set_activity_listener(ws.note_activity if enabled else None)
+        if enabled:
+            self._kb_probe_at = 0.0  # read connection + item 7 promptly
+
+    def _wired_sleep_activity(self, source: str) -> None:
+        if self.wired_sleep is not None:
+            self.wired_sleep.note_activity(source)
+
+    def _probe_keyboard_for_sleep(self) -> None:
+        """Refresh connection/minutes over VIA when telemetry cannot tell us (runner stopped,
+        or item 7 may have changed in Aula Hub). At most every 30 s, in the background."""
+        ws = self.wired_sleep
+        if ws is None or not ws.enabled or self._kb_probing:
+            return
+        now = time.monotonic()
+        telemetry_live = bool(self.keyboard.get("reported") and self.keyboard.get("live"))
+        due = now - self._kb_probe_at >= (300 if telemetry_live and ws.minutes is not None else 30)
+        if not due:
+            return
+        self._kb_probing = True
+        self._kb_probe_at = now
+
+        def probe() -> None:
+            try:
+                state = self.kb.wired_sleep_read()
+                self._kb_probe = state
+                ws.set_minutes(state.get("minutes"))
+            except Exception as exc:  # noqa: BLE001 - keyboard absent or Aula Hub holds it
+                if self._kb_probe:
+                    self.log(f"wired sleep probe: {exc}")
+                self._kb_probe = {}
+            finally:
+                self._kb_probing = False
+
+        threading.Thread(target=probe, name="neos75-wired-sleep-probe", daemon=True).start()
+
+    def _sync_wired_sleep_inputs(self) -> None:
+        ws = self.wired_sleep
+        if ws is None:
+            return
+        if self.fake:
+            connection = "wired"
+        elif self.keyboard.get("reported") and self.keyboard.get("live"):
+            connection = self.keyboard.get("connection") or "unknown"
+        else:
+            connection = self._kb_probe.get("connection") or "unknown"
+        ws.set_connection(connection)
+        if self.fake:
+            ws.set_sensing(True)
+        elif not self.knobs.pc_input:
+            ws.set_sensing(False, "当前平台不支持活动感知，不执行有线休眠")
+        elif self.knobs.activity_sensing_ok:
+            ws.set_sensing(True)
+        elif self.knobs.hook_error_code == "permission_denied":
+            ws.set_sensing(False, "活动感知未授权（输入监控），不执行有线休眠")
+        elif self.knobs.hook_error:
+            ws.set_sensing(False, f"活动感知不可用：{self.knobs.hook_error}")
+        else:
+            ws.set_sensing(False, "活动感知未就绪")
+        screen = self._screen
+        ws.set_screen_available(bool(screen is not None
+                                     and getattr(screen.capabilities, "live_backlight", False)))
+        self._probe_keyboard_for_sleep()
+
+    def set_keyboard_system(self, item: int, value: int) -> int:
+        result = self.kb.set_system(item, value)
+        if item == 7 and self.wired_sleep is not None:
+            self.wired_sleep.set_minutes(result)
+        return result
+
+    def set_keyboard_lighting(self, changes: dict) -> dict:
+        if self.wired_sleep is not None:
+            self.wired_sleep.manual_lighting_override()
+        return self.kb.set_lighting(changes)
+
+    def restore_keyboard_backup(self) -> dict:
+        if self.wired_sleep is not None:
+            self.wired_sleep.manual_lighting_override()
+        return self.kb.restore()
+
+    # --- backlight arbitration (standby vs wired sleep) ---------------------------------------------
+    # Either owner claiming dark keeps the backlight at 0; the shared base snapshot is restored
+    # only when the last claim is released. Manual backlight changes forget all claims.
+
+    def backlight_claimed_by(self, owner: str) -> bool:
+        with self._backlight_lock:
+            return owner in self._backlight_claims
+
+    def _backlight_claim(self, owner: str) -> dict:
+        with self._backlight_lock:
+            if owner in self._backlight_claims:
+                return {"ok": True, "base": self._backlight_base}
+            screen = self._screen
+            if screen is None or not getattr(screen.capabilities, "live_backlight", False):
+                return {"ok": False, "reason": "小屏未关（实时显示未运行或固件不支持背光）"}
+            if owner == "wired_sleep" and self.visible is False:
+                return {"ok": False, "reason": "小屏未关（原厂页）"}
+            if not self._backlight_claims:
+                previous = self.backlight
+                if not previous or not previous.get("percent"):
+                    return {"ok": False, "reason": "小屏未关（背光状态未知或已手动息屏）"}
+                self._backlight_base = dict(previous)
+                self._write_backlight(0)
+            elif (self.backlight or {}).get("percent") != 0:
+                self._write_backlight(0)
+            self._backlight_claims[owner] = self._backlight_base
+            return {"ok": True, "base": self._backlight_base}
+
+    def _backlight_release(self, owner: str) -> None:
+        with self._backlight_lock:
+            self._backlight_claims.pop(owner, None)
+            if self._backlight_claims:
+                if (self.backlight or {}).get("percent") != 0 and self._screen is not None:
+                    self._write_backlight(0)
+                return
+            base, self._backlight_base = self._backlight_base, None
+            if base is not None and self._screen is not None:
+                self._write_backlight(base["percent"] if base.get("override") else None)
+
+    def _backlight_forget(self, owner: str) -> None:
+        """Drop a claim without writing (manual override, screen left the slot, session ended)."""
+        with self._backlight_lock:
+            self._backlight_claims.pop(owner, None)
+            if not self._backlight_claims:
+                self._backlight_base = None
 
     # --- logging / events ----------------------------------------------------------------------------
 
@@ -663,6 +819,8 @@ class Engine:
                 self.capabilities.configure_all(updated.capabilities)
             if self.previewer is not None and hasattr(self.previewer, "set_sensitive_topics"):
                 self.previewer.set_sensitive_topics(self.capabilities.privacy_sensitive_topics())
+        if "wired_sleep_enabled" in changes:
+            self._apply_wired_sleep_setting()
         if grants_changed or caps_changed or restart:
             self._sync_cycle_topics()
         if grants_changed or caps_changed:
@@ -734,6 +892,7 @@ class Engine:
                 if any(_flash_lock_active(directory) for directory in lock_dirs):
                     self.log("正在刷写，忽略系统休眠通知")
                 elif not self._sleeping:
+                    self._suspend_wall = time.time()
                     self.knobs.reset_state()
                     self._sleeping = True
                     self._last_resume = float("-inf")  # a new sleep cycle, even after a short wake
@@ -744,6 +903,10 @@ class Engine:
                         action = "stopped"
             else:
                 self._sleeping = False
+                if self._suspend_wall is not None and self.wired_sleep is not None:
+                    # Keyboard idle kept counting while the PC slept; mouse wake is not activity.
+                    self.wired_sleep.note_system_suspend_elapsed(time.time() - self._suspend_wall)
+                self._suspend_wall = None
                 now = time.monotonic()
                 if now - self._last_resume >= 1.5:
                     self._last_resume = now
@@ -758,6 +921,9 @@ class Engine:
 
     def close(self) -> None:
         self.stop()
+        if self.wired_sleep is not None:
+            self.wired_sleep.shutdown()  # restore lights/screen before exit
+            self.knobs.set_activity_listener(None)
         self._bind_key_pulse_hook(False)
         self.capabilities.close()
         self.knobs.stop()
@@ -1062,6 +1228,11 @@ class Engine:
                 self.capabilities.on_media_track(None)
                 self.visible, self.host_page = None, None
                 self.backlight = None
+                self._backlight_forget("standby")
+                self._backlight_forget("wired_sleep")
+                if self.wired_sleep is not None:
+                    self.wired_sleep.screen_left_slot()
+                    self.wired_sleep.set_screen_available(False)
                 if screen is not None and self._trace_id is not None:
                     self._record_display("closed", screen)
                 self._screen = None
@@ -1093,6 +1264,7 @@ class Engine:
     def _on_page(self, event) -> None:  # noqa: ANN001
         if self.host_page is not None and event.page != self.host_page:
             self._standby_activity()
+            self._wired_sleep_activity("page")
         self.host_page = event.page
         self.bus.publish("page", {"index": event.page, "count": event.count,
                                   "label": self.page_label(event.page)})
@@ -1101,6 +1273,8 @@ class Engine:
         self.visible = bool(event.visible)
         if not self.visible and (standby := getattr(self._runner, "standby", None)):
             standby.left_slot()
+        if not self.visible and self.wired_sleep is not None:
+            self.wired_sleep.screen_left_slot()
         self.bus.publish("visibility", {"visible": self.visible, "reason": event.reason})
         if not self.visible and self.backlight and self.backlight.get("override"):
             stock_pct = int(self.backlight.get("stock_percent") or self.backlight.get("percent") or 80)
@@ -1113,6 +1287,7 @@ class Engine:
 
     def _on_knob(self, event) -> None:  # noqa: ANN001
         self._standby_activity()
+        self._wired_sleep_activity("knob")
         taken = bool(getattr(event, "taken", False))
         self.bus.publish("knob", {"direction": event.direction, "knob": getattr(event, "knob", "screen"),
                                   "taken": taken})
@@ -1121,6 +1296,7 @@ class Engine:
 
     def _on_button(self, event) -> None:  # noqa: ANN001
         self._standby_activity()
+        self._wired_sleep_activity("button")
         taken = bool(getattr(event, "taken", False))
         action_name = getattr(event, "action_name", str(event.action))
         self.bus.publish("button", {
@@ -1153,6 +1329,11 @@ class Engine:
 
     def set_screen_backlight(self, percent: int | None) -> dict[str, Any]:
         """Set RAM-only live PWM backlight (0..100) or restore stock brightness (None). Zero flash writes."""
+        # A manual backlight change wins over both automatic owners.
+        self._backlight_forget("standby")
+        self._backlight_forget("wired_sleep")
+        if self.wired_sleep is not None:
+            self.wired_sleep.manual_screen_override()
         if standby := getattr(self._runner, "standby", None):
             with standby.lock:
                 result = self._write_backlight(percent)
@@ -1478,6 +1659,7 @@ class Engine:
 
     def _on_knob_action(self, info: dict) -> None:
         self._standby_activity()
+        self._wired_sleep_activity("knob")
         self.bus.publish("knob_action", info)
 
     def _on_update(self, frame) -> None:  # noqa: ANN001
@@ -1827,6 +2009,8 @@ class Engine:
                           if screen is not None and hasattr(screen, "dual_hid_active") else {}),
                        **({"backlight": dict(self.backlight)} if self.backlight is not None else {})},
             "keyboard": self.keyboard,
+            "wired_sleep": self.wired_sleep.status() if self.wired_sleep is not None
+            else {"enabled": False, "state": "disabled"},
             "runner": {
                 "standby": runner.standby.status if getattr(runner, "standby", None) else {"state": "disabled"},
                 "state": self.runner_state, "error": self.runner_error, "error_code": self.runner_error_code,
@@ -1864,6 +2048,7 @@ class Engine:
                 if keyboard != self.keyboard:
                     self.keyboard = keyboard
                     self.bus.publish("keyboard", keyboard)
+                self._sync_wired_sleep_inputs()
                 stamp = self._stamp()
                 if stamp != self._selection_stamp:
                     self._selection_stamp = stamp

@@ -147,16 +147,18 @@ class MacKnobInputHook:
     def __init__(self, on_event, screen_press=True, block_screen_press=True, volume_turns=False,
                  volume_press=False, devices=knobpress.DEFAULT_DEVICES, tap_ms=knobpress.DEFAULT_TAP_MS,
                  releases=False, *, via_keys=None, suppress_media=False, on_error=None,
-                 screen_actions=None, on_trigger=None):
+                 screen_actions=None, on_trigger=None, activity=False, on_activity=None):
         self._event = on_event
         self._error = on_error or (lambda code, message: None)
         self._trigger = on_trigger
+        self._activity = on_activity if activity else None
         self._releases = releases
         self._args = ["--devices", ",".join(f"{vid:04x}:{pid:04x}" for vid, pid in devices), "--tap-ms", str(tap_ms)]
         via_keys = via_keys or {}
         consumer_turns = volume_turns and not {"cw", "ccw"}.issubset(via_keys)
         flags = [("--screen-press", screen_press), ("--volume-turns", consumer_turns),
-                 ("--volume-press", volume_press and "press" not in via_keys), ("--suppress-media", suppress_media)]
+                 ("--volume-press", volume_press and "press" not in via_keys), ("--suppress-media", suppress_media),
+                 ("--activity", activity)]
         self._args.extend(flag for flag, enabled in flags if enabled)
         if via_keys:
             self._args.extend(["--via-map", ",".join(f"{k}:{v}" for k, v in via_keys.items())])
@@ -212,6 +214,10 @@ class MacKnobInputHook:
                     knob, value = row["knob"], row["value"]
                     if knob in ("volume", "screen") and value in (-1, 0, 1, 2) and (self._releases or value != 2):
                         self._event(knob, value)
+                elif row["type"] == "activity" and self.ready:
+                    # Keyless wired-sleep pulse: the helper sends no usage or value.
+                    if self._activity is not None:
+                        self._activity()
                 elif row["type"] == "trigger" and self.ready:
                     trigger = row.get("trigger")
                     if isinstance(trigger, str) and trigger in SCREEN_ACTION_IDS and self._trigger is not None:

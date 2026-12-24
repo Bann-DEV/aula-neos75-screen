@@ -1382,8 +1382,8 @@ const SYSTEM_HINTS = {
   5: "切到 macOS 后，Win/Alt 等按 Mac 习惯工作",
   1: "两次按键之间的最短间隔",
   2: "先发送：响应更快；先防抖：更不容易误触",
-  7: "键盘无操作多久后进入休眠",
-  9: "手靠近时唤醒键盘",
+  7: "键盘无操作多久后关闭键盘灯和屏幕；无线由键盘固件执行，有线见下方开关",
+  9: "无线时手靠近唤醒；有线暂不支持感应唤醒，按键 / 旋钮 / 按钮唤醒",
   4: "让电脑上的灯光软件控制键盘背光",
 };
 function renderPerformance() {
@@ -1411,7 +1411,39 @@ function renderPerformance() {
     control.setAttribute("aria-label", item.label);
     panel.append(row(item.label, control, SYSTEM_HINTS[item.item]));
   }
+  panel.append(wiredSleepRows());
   return panel;
+}
+
+// Wired sleep is executed by the desktop app (the firmware only sleeps wirelessly). The duration
+// stays the vendor "休眠时间" above; this is only the execution toggle plus its live status.
+function wiredSleepRows() {
+  const wrap = el("div");
+  const status = (S.status && S.status.wired_sleep) || {};
+  const settings = (S.status && S.status.settings) || {};
+  const sw = el("label", "switch");
+  const input = el("input");
+  input.type = "checkbox";
+  input.setAttribute("role", "switch");
+  input.setAttribute("aria-label", "有线休眠由桌面端执行");
+  input.checked = !!settings.wired_sleep_enabled;
+  input.onchange = async () => {
+    const r = await act(() => api("PUT", "/api/settings", { wired_sleep_enabled: input.checked }), "已保存");
+    if (r) { if (S.status) S.status.settings = r; renderKb(); }
+    else input.checked = !input.checked;
+  };
+  sw.append(input, el("i"));
+  wrap.append(row("有线休眠由桌面端执行", sw,
+    "有线连接且程序运行时，按上面的休眠时间关闭键盘灯和屏幕；只看键盘本身的操作，鼠标、锁屏、媒体播放不影响。有线暂不支持感应唤醒。"));
+  const labels = { disabled: "未开启", armed: "计时中", sleeping: "已休眠", degraded: "未执行" };
+  let text = labels[status.state] || status.state || "—";
+  if (status.state === "armed" && status.remaining_seconds != null) {
+    const m = Math.floor(status.remaining_seconds / 60), sec = status.remaining_seconds % 60;
+    text += ` · 约 ${m ? `${m} 分 ` : ""}${sec} 秒后休眠`;
+  }
+  if (status.reason) text += ` · ${status.reason}`;
+  wrap.append(row("有线休眠状态", el("span", "dim", text), null));
+  return wrap;
 }
 
 // --- device and backup -----------------------------------------------------------------------------------

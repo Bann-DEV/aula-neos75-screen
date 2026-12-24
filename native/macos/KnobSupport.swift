@@ -146,6 +146,7 @@ private struct ListenOptions {
     var devices = [[kIOHIDVendorIDKey: 0x1ea7, kIOHIDProductIDKey: 0x4884],
                    [kIOHIDVendorIDKey: 0x6d66, kIOHIDProductIDKey: 0x8572]]
     var screenPress = false, volumeTurns = false, volumePress = false, suppressMedia = false
+    var activity = false  // wired sleep: keyless activity pulses from the wired keyboard
     var tapMS = 25
     var via = [UInt32: String]()
     var screenActions = [UInt32: String]()
@@ -156,8 +157,14 @@ private struct ListenOptions {
         if volumePress { consumer.append(0xE2) }
         var keyboard = Set(via.keys)
         keyboard.formUnion(screenActions.keys)
-        return consumer.map { [kIOHIDElementUsagePageKey: 12, kIOHIDElementUsageKey: $0] }
+        var matched = consumer.map { [kIOHIDElementUsagePageKey: 12, kIOHIDElementUsageKey: $0] }
              + keyboard.sorted().map { [kIOHIDElementUsagePageKey: 7, kIOHIDElementUsageKey: $0] }
+        if activity {
+            // Whole keyboard (7) and consumer (12) pages: any element change is activity.
+            // The callback below filters to the wired VID/PID and emits no usage or value.
+            matched += [[kIOHIDElementUsagePageKey: 7], [kIOHIDElementUsagePageKey: 12]]
+        }
+        return matched
     }
 
     init(_ args: [String]) throws {
@@ -169,6 +176,7 @@ private struct ListenOptions {
             case "--volume-turns": volumeTurns = true
             case "--volume-press": volumePress = true
             case "--suppress-media": suppressMedia = true
+            case "--activity": activity = true
             case "--tap-ms":
                 guard let text = it.next(), let n = Int(text), (0...60000).contains(n) else { throw invalid }
                 tapMS = n
@@ -212,6 +220,8 @@ private final class KnobListener {
     var tap: CFMachPort?
     var failure: Error?
     private var pressed = [IOHIDElement: UInt64]()
+    private var activityPressed = Set<IOHIDElement>()  // element identity only, never usages
+    private var lastActivityEmit = Date.distantPast
     // Quartz does not expose the keyboard VID/PID. Consume only edges whose HID
     // timestamp and key match a target report. An unattributed event passes through.
     private struct Edge {
@@ -240,9 +250,37 @@ private final class KnobListener {
         sentinelCodes = codes
     }
 
+    private func emitActivity() throws {
+        let now = Date()
+        guard now.timeIntervalSince(lastActivityEmit) >= 0.2 else { return }
+        lastActivityEmit = now
+        try jsonLine(["type": "activity"])  // keyless: no usage, value, or device detail
+    }
+
+    func activityHeartbeat() throws {
+        // A held key produces no further IOHID value changes; keep pulsing while held.
+        if !activityPressed.isEmpty { try emitActivity() }
+    }
+
+    private func noteActivity(_ value: IOHIDValue, page: UInt32) throws {
+        guard options.activity, page == 7 || page == 12 else { return }
+        let element = IOHIDValueGetElement(value)
+        let device = IOHIDElementGetDevice(element)
+        let vid = (IOHIDDeviceGetProperty(device, kIOHIDVendorIDKey as CFString) as? NSNumber)?.intValue
+        let pid = (IOHIDDeviceGetProperty(device, kIOHIDProductIDKey as CFString) as? NSNumber)?.intValue
+        guard vid == 0x1ea7, pid == 0x4884 else { return }  // wired only, not the 2.4G receiver
+        if IOHIDValueGetIntegerValue(value) != 0 {
+            activityPressed.insert(element)
+        } else {
+            activityPressed.remove(element)
+        }
+        try emitActivity()
+    }
+
     func input(_ value: IOHIDValue) throws {
         let element = IOHIDValueGetElement(value), usage = IOHIDElementGetUsage(element)
         let page = IOHIDElementGetUsagePage(element)
+        try noteActivity(value, page: page)
         let keyboard = page == 7
         switch (page, usage) {
         case (7, _) where options.via[usage] != nil: break
@@ -287,6 +325,7 @@ private final class KnobListener {
     }
 
     func removed(_ device: IOHIDDevice) {
+        activityPressed = activityPressed.filter { IOHIDElementGetDevice($0) != device }
         for element in pressed.keys where IOHIDElementGetDevice(element) == device {
             // No key-up will follow this device. Tell the mapper to discard its held gestures.
             failure = TapError("按下旋钮时键盘已断开", "hid_error")
@@ -399,5 +438,6 @@ func listenKnobs(_ args: [String]) throws {
     while !shouldStop() {
         autoreleasepool { _ = CFRunLoopRunInMode(.defaultMode, 0.05, false) }
         if let error = state.failure { throw error }
+        do { try state.activityHeartbeat() } catch { state.failure = error }
     }
 }
