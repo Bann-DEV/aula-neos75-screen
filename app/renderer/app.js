@@ -5144,6 +5144,12 @@ function connectEvents() {
       case "knobs":
         kbKnobsChanged();
         break;
+      case "wired_sleep":
+        if (s) {
+          s.wired_sleep = e;
+          if (typeof KB !== "undefined" && KB.view === "performance") updateWiredSleepStatus(e);
+        }
+        break;
       case "selection":
         S.pages = e.pages; renderCycle(); renderLibrary();
         if (s) s.pages = e.pages;

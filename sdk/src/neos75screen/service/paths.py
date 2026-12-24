@@ -124,6 +124,7 @@ class Settings:
     automation: dict[str, Any] = field(default_factory=lambda: automation.validate({}))
     transfer_mode: str = "auto"
     skip_stock_pages: bool = False     # cycle only the selected widgets while the service owns the screen
+    wired_sleep_enabled: bool = False  # desktop executes the vendor sleep timer while wired (see wired_sleep.py)
 
     @classmethod
     def load(cls, path: Path | None = None) -> Settings:

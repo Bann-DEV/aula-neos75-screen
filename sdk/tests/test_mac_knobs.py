@@ -61,6 +61,21 @@ def stream(rows, wait=True):
     return pipe_peer(f"import sys\nprint({lines!r})\n" + ("sys.stdin.read()" if wait else ""))
 
 
+def test_wired_activity_only_delivers_keyless_pulses(monkeypatch):
+    proc = stream([READY, {"type": "activity"}])
+    worker = Mock(return_value=proc)
+    monkeypatch.setattr(knob_mac, "_worker", worker)
+    calls = queue.Queue()
+    hook = knob_mac.MacKnobInputHook(Mock(), screen_press=False, activity=True,
+                                     on_activity=lambda *args: calls.put(args))
+    try:
+        hook.start()
+        assert "--activity" in worker.call_args.args
+        assert calls.get(timeout=2) == ()
+    finally:
+        hook.stop()
+
+
 def test_hook_json_lines_and_clean_stop(monkeypatch):
     proc = stream([READY, {"type": "event", "source": "via_key", "knob": "volume", "value": -1},
                    {"type": "event", "source": "hid", "knob": "screen", "value": 2}])

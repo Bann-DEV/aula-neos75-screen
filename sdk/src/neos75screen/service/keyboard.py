@@ -850,14 +850,91 @@ class KeyboardControl:
             self._log(f"keyboard: restored Fn screen control preset ({len(updates)} slots)")
         return result
 
-    def set_lighting(self, changes: dict) -> dict:
+    def set_lighting(self, changes: dict, *, sleep_record: dict | None = None) -> dict:
         allowed = {k: changes[k] for k in ("brightness", "effect", "speed", "hue", "saturation") if k in changes}
         self._backup_first()
-        return self._with(lambda kb: kb.set_lighting(**allowed))
+
+        def write(kb: via.Keyboard) -> dict:
+            if sleep_record:
+                self._check_sleep_device(kb, sleep_record)
+                # VIA saves the entire lighting channel, even for an effect-only edit.
+                if allowed.get("brightness") is None and kb.lighting()["brightness"] == 0:
+                    allowed["brightness"] = sleep_record["lighting"]["brightness"]
+            return kb.set_lighting(**allowed)
+        return self._with(write)
 
     def set_system(self, item: int, value: int) -> int:
         self._backup_first()
         return self._with(lambda kb: kb.set_system(item, value))
+
+    # --- wired sleep (desktop-side execution of the vendor timer; see wired_sleep.py) ---
+    @staticmethod
+    def _sleep_device(kb: via.Keyboard) -> str:
+        # A receiver can enumerate even after the wired keyboard was unplugged. Never
+        # assume a matching RGB configuration identifies a device. For firmware with
+        # no serial, use a keymap fingerprint as for knob enhancement.
+        if kb.serial:
+            return "serial:" + hashlib.sha256(str(kb.serial).encode()).hexdigest()
+        return "map:" + hashlib.sha256(json.dumps(kb.keymap(1)).encode()).hexdigest()
+
+    @classmethod
+    def _check_sleep_device(cls, kb: via.Keyboard, record: dict) -> None:
+        if cls._sleep_device(kb) != record.get("device"):
+            raise via.ViaError("请连接原键盘以恢复休眠前的灯光")
+
+    @classmethod
+    def _sleep_state(cls, kb: via.Keyboard) -> dict:
+        return {"connection": kb.connection, "minutes": kb.system_item(7),
+                "device": cls._sleep_device(kb), "lighting": kb.lighting()}
+
+    def wired_sleep_read(self) -> dict:
+        """Only the timer and connection are needed during background polling."""
+        return self._with(lambda kb: {"connection": kb.connection, "minutes": kb.system_item(7)})
+
+    def wired_sleep_inspect(self, record: dict) -> dict:
+        def read(kb: via.Keyboard) -> dict:
+            self._check_sleep_device(kb, record)
+            return {"connection": kb.connection, "minutes": kb.system_item(7), "lighting": kb.lighting()}
+        return self._with(read)
+
+    def wired_sleep_enter(self, before_dark: Callable[[dict], None]) -> dict:
+        """Snapshot the lighting, let the caller persist it, then dim brightness to 0 temporarily.
+
+        One VIA session, so the snapshot cannot go stale between read and write. `before_dark`
+        receives {connection, minutes, device, lighting} and may raise to abort before any
+        write. Returns the same dict plus the verified dark lighting."""
+        # The first backup must never see the temporary zero (e.g. enabled via CLI).
+        self._backup_first()
+
+        def enter(kb: via.Keyboard) -> dict:
+            state = self._sleep_state(kb)
+            before_dark(state)
+            dark = kb.set_lighting(brightness=0, save=False)
+            if dark["brightness"] != 0:
+                raise via.ViaError("键盘灯亮度未能临时设为 0")
+            return {**state, "dark": dark}
+        return self._with(enter)
+
+    def wired_sleep_wake(self, record: dict) -> dict:
+        """Restore the snapshotted brightness unless the lighting was changed by hand meanwhile.
+
+        Manual change = current brightness is not the 0 we wrote, or effect/speed/color differ
+        from the snapshot; then nothing is overwritten. Returns {restored, manual, lighting}."""
+        def wake(kb: via.Keyboard) -> dict:
+            self._check_sleep_device(kb, record)
+            snapshot = record["lighting"]
+            now = kb.lighting()
+            manual = now["brightness"] != 0 or any(
+                now[k] != snapshot.get(k) for k in ("effect", "speed", "hue", "saturation"))
+            if manual:
+                return {"restored": False, "manual": True, "lighting": now, "connection": kb.connection}
+            target = int(snapshot.get("brightness") or 0)
+            if target:
+                now = kb.set_lighting(brightness=target, save=False)
+                if now["brightness"] != target:
+                    raise via.ViaError("键盘灯亮度未能恢复")
+            return {"restored": True, "manual": False, "lighting": now, "connection": kb.connection}
+        return self._with(wake)
 
     def set_macros(self, macros: list) -> dict:
         if not isinstance(macros, list) or not all(isinstance(m, list) for m in macros):
@@ -891,11 +968,13 @@ class KeyboardControl:
         names = {str(td[f]): keycodes.describe(td[f]) for f in via.TD_FIELDS}
         return {**td, "names": names}
 
-    def restore(self) -> dict:
+    def restore(self, *, sleep_record: dict | None = None) -> dict:
         """Write the backup back: keymap, knobs, lighting and system settings."""
         backup = json.loads(self.backup_path.read_text(encoding="utf-8"))
 
         def write(kb: via.Keyboard) -> int:
+            if sleep_record:
+                self._check_sleep_device(kb, sleep_record)
             changed = 0
             now = kb.keymap(len(backup["keymap"]))
             for l, layer in enumerate(backup["keymap"]):

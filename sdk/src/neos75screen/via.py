@@ -334,6 +334,13 @@ class Keyboard:
         with self._lock:
             return {item: self._menu_get(SYSTEM_CHANNEL, 0x04, item)[4] for item in SYSTEM_ITEMS}
 
+    def system_item(self, item: int) -> int:
+        """One vendor system setting (see SYSTEM_ITEMS), read-only."""
+        if item not in SYSTEM_ITEMS:
+            raise ValueError(f"unknown system item {item}")
+        with self._lock:
+            return self._menu_get(SYSTEM_CHANNEL, 0x04, item)[4]
+
     def battery(self) -> dict | None:
         """{percent, charging} from the keyboard itself (works over 2.4G too); None if it does not answer."""
         packet = _BATTERY_PACKET

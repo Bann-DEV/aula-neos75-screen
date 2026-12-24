@@ -25,6 +25,12 @@ knob's press is taken over, an Fn+key Mute shortcut on the same keyboard (if it 
 Only Volume Up/Down, Mute and Calculator are examined for knob control; no other key's code or character is
 looked at or recorded. An optional opt-in keyless pulse callback may be notified on non-injected key-down
 events with zero arguments (strictly no virtual-key code, scan code, flags, or text).
+
+For wired sleep, `on_activity` is a second keyless pulse: Raw Input is also registered for the standard
+keyboard collection (usage page 0x01 / usage 0x06) and every report whose device path names the wired
+Neos75 (VID 1EA7 / PID 4884) pulses it. Only the report header's device handle is read -- never the
+RAWKEYBOARD payload (no make code, virtual key, or flags), so no key identity exists to record.
+Consumer-control reports from the same wired device pulse it too (volume knob, Fn media keys).
 """
 from __future__ import annotations
 
@@ -52,6 +58,7 @@ PRESS, RELEASE = 0, 2                   # event values besides the +1 / -1 steps
 # Neos75 keyboard wired, and its 2.4G receiver (verified 2026-11-09: same reports, a volume step <1 ms).
 # Bluetooth not verified.
 DEFAULT_DEVICES = ((0x1EA7, 0x4884), (0x6D66, 0x8572))
+WIRED_DEVICE = (0x1EA7, 0x4884)        # wired sleep activity counts this device only, not the receiver
 DEFAULT_TAP_MS = 25
 REPLAY_MARK = 0x4E3735                  # dwExtraInfo of keys this module replays ('N75')
 _KEYDOWN = (0x0100, 0x0104)
@@ -95,6 +102,11 @@ def device_matches(name: str, devices: Iterable[tuple[int, int]]) -> bool:
     """True if a Raw Input device path names one of the (vid, pid) pairs."""
     m = _VID_PID_RE.search(name)
     return bool(m) and (int(m.group(1), 16), int(m.group(2), 16)) in set(devices)
+
+
+def wired_device_matches(name: str) -> bool:
+    """True if a Raw Input device path names the wired Neos75 keyboard (activity sensing)."""
+    return device_matches(name, (WIRED_DEVICE,))
 
 
 def consumer_usage(report: bytes) -> int | None:
@@ -235,7 +247,9 @@ class KnobInputHook:
                  trace: Callable[[dict], None] | None = None, releases: bool = False,
                  on_key_pulse: Callable[[], None] | None = None,
                  trigger_resolver: Callable[[], Mapping[int, str]] | None = None,
-                 on_trigger: Callable[[str], None] | None = None) -> None:
+                 on_trigger: Callable[[str], None] | None = None,
+                 activity: bool = False,
+                 on_activity: Callable[[], None] | None = None) -> None:
         if sys.platform != "win32":
             raise OSError("knob capture on the PC needs Windows")
         self._trace = trace  # diagnostics: consumer reports and the handled keys only
@@ -246,6 +260,8 @@ class KnobInputHook:
         self._on_key_pulse = on_key_pulse
         self._trigger_resolver = trigger_resolver
         self._on_trigger = on_trigger
+        self._activity = activity
+        self._on_activity = on_activity
         self._thread: threading.Thread | None = None
         self._thread_id = 0
         self._ready = threading.Event()
@@ -254,6 +270,11 @@ class KnobInputHook:
     def set_key_pulse_callback(self, callback: Callable[[], None] | None) -> None:
         """Set or clear an instance-level parameterless key-down pulse callback."""
         self._on_key_pulse = callback
+
+    @property
+    def running(self) -> bool:
+        thread = self._thread
+        return self._ready.is_set() and not self._error and thread is not None and thread.is_alive()
 
     def start(self) -> None:
         if self._thread is not None:
@@ -342,11 +363,12 @@ class KnobInputHook:
         kernel32.GetModuleHandleW.argtypes = (w.LPCWSTR,)
 
         knob_device: dict[int, bool] = {}
+        wired_device: dict[int, bool] = {}
         last = {"knob": False, "usage": None}  # the consumer report Windows delivered most recently
         last_kbd = {"neos": False}  # device-match bit only from standard keyboard Raw Input (never stores VKs/text)
         pending_replay: list[tuple[int, bool]] = []
         peek_msg = w.MSG()
-        listen_kbd = self._trigger_resolver is not None
+        listen_kbd = self._trigger_resolver is not None or self._activity
 
         def is_knob_device(handle: int) -> bool:
             if handle not in knob_device:
@@ -356,6 +378,22 @@ class KnobInputHook:
                 user32.GetRawInputDeviceInfoW(handle, 0x20000007, buf, ctypes.byref(size))
                 knob_device[handle] = device_matches(buf.value, self._devices)
             return knob_device[handle]
+
+        def is_wired_device(handle: int) -> bool:
+            if handle not in wired_device:
+                size = w.UINT(0)
+                user32.GetRawInputDeviceInfoW(handle, 0x20000007, None, ctypes.byref(size))  # RIDI_DEVICENAME
+                buf = ctypes.create_unicode_buffer(size.value + 1)
+                user32.GetRawInputDeviceInfoW(handle, 0x20000007, buf, ctypes.byref(size))
+                wired_device[handle] = wired_device_matches(buf.value)
+            return wired_device[handle]
+
+        def pulse_activity() -> None:
+            if self._on_activity is not None:
+                try:
+                    self._on_activity()
+                except Exception:  # noqa: BLE001 - never let a callback break input handling
+                    pass
 
         @wndproc_t
         def wndproc(hwnd, msg, wparam, lparam):  # noqa: ANN001, ANN202
@@ -371,10 +409,16 @@ class KnobInputHook:
                         report = bytes(buf[header_size + 8:header_size + 8 + hid_size])
                         last["knob"] = is_knob_device(header.hDevice)
                         last["usage"] = consumer_usage(report)
+                        if self._activity and is_wired_device(header.hDevice):
+                            pulse_activity()  # volume knob / Fn media keys on the wired keyboard
                         if self._trace:
                             self._trace({"kind": "raw", "knob": last["knob"], "usage": last["usage"]})
                     elif header.dwType == 1 and listen_kbd:  # RIM_TYPEKEYBOARD: device identity only, zero key data
                         last_kbd["neos"] = is_knob_device(header.hDevice)
+                        if self._activity and is_wired_device(header.hDevice):
+                            # Header only: the RAWKEYBOARD payload is never read. Key-up and
+                            # auto-repeat reports pulse too, so a held key keeps the timer alive.
+                            pulse_activity()
             return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
 
         hook = None
