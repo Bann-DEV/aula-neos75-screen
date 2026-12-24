@@ -180,6 +180,11 @@ class MacKnobInputHook:
         self._started = threading.Event()
         self._failure = None
 
+    @property
+    def running(self):
+        thread = self._thread
+        return bool(self.ready and not self._failure and thread is not None and thread.is_alive())
+
     def start(self):
         if self._proc is not None:
             return

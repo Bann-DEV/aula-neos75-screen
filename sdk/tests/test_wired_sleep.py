@@ -7,12 +7,19 @@ structural -- the tests below only ever feed Neos75 activity pulses.
 from __future__ import annotations
 
 import json
+import threading
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
-from neos75screen import knobpress
+from fake_device import FakeVia
+from neos75screen import knobpress, via
+from neos75screen.service.engine import Engine
+from neos75screen.service.keyboard import KeyboardControl
 from neos75screen.service.paths import Settings
-from neos75screen.service.wired_sleep import WiredSleep
+from neos75screen.service.standby import Standby
+from neos75screen.service.wired_sleep import RETRY_S, WiredSleep
 
 LIGHT = {"brightness": 200, "effect": 43, "speed": 131, "hue": 85, "saturation": 100}
 
@@ -26,8 +33,11 @@ class FakeKb:
         self.woken = 0
 
     def wired_sleep_read(self):
-        return {"connection": self.connection, "minutes": self.minutes, "proximity": 1,
+        return {"connection": self.connection, "minutes": self.minutes, "device": "test",
                 "lighting": dict(self.lighting)}
+
+    def wired_sleep_inspect(self, record):
+        return self.wired_sleep_read()
 
     def wired_sleep_enter(self, before_dark):
         state = self.wired_sleep_read()
@@ -36,7 +46,8 @@ class FakeKb:
         self.lighting = {**self.lighting, "brightness": 0}
         return {**state, "dark": dict(self.lighting)}
 
-    def wired_sleep_wake(self, snapshot):
+    def wired_sleep_wake(self, record):
+        snapshot = record["lighting"]
         self.woken += 1
         now = dict(self.lighting)
         manual = now["brightness"] != 0 or any(
@@ -297,11 +308,6 @@ def test_wired_device_matches_only_wired_vid_pid():
 
 def test_keyboard_control_temporary_dark_and_wake(tmp_path):
     """KeyboardControl port against FakeVia: brightness 0 with save=False (no flash save)."""
-    from fake_device import FakeVia
-
-    from neos75screen import via
-    from neos75screen.service.keyboard import KeyboardControl
-
     fake = FakeVia()
     fake.system[7] = 5
     control = KeyboardControl(tmp_path, opener=lambda: via.Keyboard(fake, None, "wired"))
@@ -310,24 +316,22 @@ def test_keyboard_control_temporary_dark_and_wake(tmp_path):
     assert seen["minutes"] == 5 and seen["connection"] == "wired"
     assert result["dark"]["brightness"] == 0 and fake.light["brightness"] == 0
     assert fake.saved == []  # save=False: nothing written to keyboard flash
-    wake = control.wired_sleep_wake(seen["lighting"])
+    wake = control.wired_sleep_wake(seen)
     assert wake["restored"] and fake.light["brightness"] == 255
     assert fake.saved == []
 
 
-def test_backlight_arbitration_standby_and_wired_sleep():
-    """Either owner dark keeps 0; restoring happens only after the last release."""
-    from neos75screen.service.engine import Engine
-
+@pytest.fixture
+def display():
     engine = Engine.__new__(Engine)
-    import threading
-
+    engine.log = Mock()
+    engine._runner = engine.wired_sleep = None
     engine._backlight_claims = {}
     engine._backlight_base = None
     engine._backlight_lock = threading.RLock()
     engine.backlight = {"percent": 80, "override": False, "stock_percent": 80}
     engine.visible = True
-    engine._screen = type("S", (), {"capabilities": type("C", (), {"live_backlight": True})()})()
+    engine._screen = SimpleNamespace(capabilities=SimpleNamespace(live_backlight=True))
     writes = []
 
     def write(percent):
@@ -337,6 +341,12 @@ def test_backlight_arbitration_standby_and_wired_sleep():
         return {"ok": True, **engine.backlight}
 
     engine._write_backlight = write
+    return engine, writes
+
+
+def test_backlight_arbitration_standby_and_wired_sleep(display):
+    """Either owner dark keeps 0; restoring happens only after the last release."""
+    engine, writes = display
     assert engine._backlight_claim("wired_sleep")["ok"]
     assert writes == [0]
     assert engine._backlight_claim("standby")["ok"]  # second claim: no extra write
@@ -358,3 +368,200 @@ def test_activity_wakes_immediately_despite_screen_retry(tmp_path):
     ws.note_activity("keyboard")  # same instant: screen-claim backoff must not delay wake
     assert ws.tick()["state"] == "armed"
     assert kb.lighting == LIGHT
+
+
+@pytest.fixture
+def keyboard(tmp_path):
+    device = FakeVia()
+    device.system[7] = 1
+    engine = Engine.__new__(Engine)
+    engine.kb = KeyboardControl(tmp_path, opener=lambda: via.Keyboard(device, None, "wired", "A"))
+    engine.wired_sleep, _, _, clock = make(tmp_path, kb=engine.kb)
+    sleep_now(engine.wired_sleep, clock)
+    assert device.light["brightness"] == 0
+    return engine, device, clock
+
+
+@pytest.mark.parametrize("change, expected", [({"effect": 2}, 255), ({"hue": 80}, 255),
+                                               ({"brightness": 0}, 0), ({"brightness": 111}, 111)])
+def test_manual_light_edit_saves_real_brightness(keyboard, change, expected):
+    engine, device, _ = keyboard
+    saved = []
+    device.save_custom_menu = lambda channel: saved.append(device.light["brightness"])
+    engine.kb.state()
+    backup = json.loads(engine.kb.backup_path.read_text(encoding="utf-8"))
+    assert backup["lighting"]["brightness"] == 255
+    engine.set_keyboard_lighting(change)
+    engine.wired_sleep.note_activity()
+    engine.wired_sleep.tick()
+    assert saved == [expected] and device.light["brightness"] == expected
+
+
+def test_failed_edit_and_restore_keep_journal(keyboard):
+    engine, device, _ = keyboard
+    with pytest.raises(ValueError):
+        engine.set_keyboard_lighting({"effect": 255})
+    engine.kb.restore = Mock(side_effect=via.ViaError("busy"))
+    with pytest.raises(via.ViaError):
+        engine.restore_keyboard_backup()
+    engine.wired_sleep.note_activity()
+    engine.wired_sleep.tick()
+    assert device.light["brightness"] == 255
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_recovery_rejects_other_keyboard(keyboard, tmp_path, restart):
+    engine, original, clock = keyboard
+    ws = engine.wired_sleep
+    ws.set_connection("unknown")
+    ws.tick()
+    other = FakeVia()
+    other.light["brightness"] = 0
+    engine.kb._opener = lambda: via.Keyboard(other, None, "wired", "B")
+    if restart:
+        clock.advance(120)
+        ws, *_ = make(tmp_path, kb=engine.kb, clock=clock)
+    ws.set_connection("wired")
+    assert ws.tick()["state"] == "degraded"
+    assert other.light["brightness"] == 0 and ws._recovery_path.exists()
+    engine.kb._opener = lambda: via.Keyboard(original, None, "wired", "A")
+    clock.advance(RETRY_S + 1)
+    ws.tick()
+    assert original.light["brightness"] == 255 and not ws._recovery_path.exists()
+
+
+@pytest.mark.parametrize("during_read", [True, False])
+def test_activity_racing_enter_wins(tmp_path, during_read):
+    ws, kb, screen, clock = make(tmp_path)
+    enter = kb.wired_sleep_enter
+
+    def interrupt(before_dark):
+        if during_read:
+            ws.note_activity()
+        result = enter(before_dark)
+        ws.note_activity()
+        return result
+
+    kb.wired_sleep_enter = interrupt
+    assert sleep_now(ws, clock)["state"] == "armed"
+    assert kb.lighting == LIGHT and not screen.claims
+    assert kb.entered == (0 if during_read else 1)
+
+
+def test_sensing_lost_while_asleep_restores_and_disarms(tmp_path):
+    ws, kb, screen, clock = make(tmp_path)
+    sleep_now(ws, clock)
+    ws.set_sensing(False, "listener stopped")
+    assert ws.tick()["state"] == "degraded"
+    assert kb.lighting == LIGHT and screen.releases == 1
+    clock.advance(120)
+    ws.set_sensing(True)
+    assert ws.tick()["remaining_seconds"] == 60
+
+
+def test_journal_failure_prevents_dimming(tmp_path):
+    ws, kb, _, clock = make(tmp_path)
+    ws._recovery_path.mkdir()
+    assert sleep_now(ws, clock)["state"] == "degraded"
+    assert not kb.entered and kb.lighting == LIGHT
+
+
+def test_recovery_probes_even_when_disabled_without_screen(tmp_path):
+    ws, kb, screen, clock = make(tmp_path)
+    sleep_now(ws, clock)
+    engine = Engine.__new__(Engine)
+    engine.wired_sleep = WiredSleep(kb, screen, ws._recovery_path, clock=clock)
+    engine.fake, engine.kb, engine._screen = False, kb, None
+    engine._kb_probe, engine._kb_probe_at, engine._kb_probing = {}, float("-inf"), False
+    engine.keyboard, engine.knobs = {"reported": False}, SimpleNamespace(pc_input=False)
+    done = threading.Event()
+    engine.wired_sleep.set_minutes = lambda _: done.set()
+    engine._sync_wired_sleep_inputs()
+    assert done.wait(2)
+    engine._sync_wired_sleep_inputs()
+    assert engine.wired_sleep.tick()["state"] == "disabled"
+    assert kb.lighting == LIGHT and not engine.wired_sleep.needs_probe
+
+
+def test_recovery_retries_without_activity_and_does_not_redarken(tmp_path):
+    ws, kb, _, clock = make(tmp_path)
+    sleep_now(ws, clock)
+    ws, _, screen, _ = make(tmp_path, kb=kb, clock=clock)
+    wake = kb.wired_sleep_wake
+    kb.wired_sleep_wake = Mock(side_effect=TimeoutError())
+    assert ws.tick()["state"] == "degraded"
+    kb.wired_sleep_wake = wake
+    clock.advance(RETRY_S + 1)
+    assert ws.tick()["state"] == "armed"
+    assert kb.lighting == LIGHT and not screen.claims
+
+
+def test_independent_retry_deadlines_and_bluetooth(tmp_path):
+    ws, kb, _, clock = make(tmp_path)
+    enter = kb.wired_sleep_enter
+    kb.wired_sleep_enter = Mock(side_effect=TimeoutError())
+    sleep_now(ws, clock)
+    for _ in range(4):
+        clock.advance(1)
+        ws.set_screen_available(True)
+        ws.tick()
+    kb.wired_sleep_enter.assert_called_once()
+    kb.wired_sleep_enter = enter
+    clock.advance(RETRY_S)
+    assert ws.tick()["state"] == "sleeping"
+    ws.set_connection("bluetooth")
+    for _ in range(4):
+        clock.advance(1)
+        ws.tick()
+    assert not kb.woken
+    ws.set_connection("wired")
+    ws.tick()
+    assert kb.lighting == LIGHT
+
+
+def test_backlight_release_and_manual_failure_retain_standby_claim(display):
+    engine, writes = display
+    standby = Standby(engine, SimpleNamespace(screen=engine._screen))
+    standby._light(True)
+    write = engine._write_backlight
+    engine._write_backlight = Mock(side_effect=TimeoutError())
+    with pytest.raises(TimeoutError):
+        engine.set_screen_backlight(50)
+    standby._light(False)
+    assert engine.backlight_claimed_by("standby") and "brightness" in standby.errors
+    engine._write_backlight = write
+    standby._light(False)
+    assert writes == [0, None] and not standby.errors
+
+
+def test_retry_screen_without_second_keyboard_write(tmp_path):
+    ws, kb, screen, clock = make(tmp_path)
+    sleep_now(ws, clock)
+    screen.release = Mock(side_effect=[TimeoutError(), None])
+    ws.note_activity()
+    status = ws.tick()
+    assert status["screen_dark"] and not status["keyboard_dark"]
+    clock.advance(RETRY_S + 1)
+    assert ws.tick()["state"] == "armed"
+    assert screen.release.call_count == 2 and kb.woken == 1
+
+
+@pytest.mark.parametrize("mono_delta, activity", [(0, False), (35, False), (35, True), (0, True)])
+def test_resume_only_compensates_missing_idle(tmp_path, mono_delta, activity):
+    ws, _, _, clock = make(tmp_path)
+    stamp = ws.suspend_stamp()
+    clock.wall += 35
+    clock.now += mono_delta
+    if activity:
+        ws.note_activity()
+    ws.resume(stamp)
+    assert ws.tick()["idle_seconds"] == (0 if activity else 35)
+
+
+def test_disabled_timer_does_not_broadcast_every_second(tmp_path):
+    ws, _, _, clock = make(tmp_path, enabled=False)
+    ws._on_status = Mock()
+    for _ in range(5):
+        clock.advance(1)
+        ws.tick()
+    ws._on_status.assert_called_once()

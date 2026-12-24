@@ -5147,7 +5147,7 @@ function connectEvents() {
       case "wired_sleep":
         if (s) {
           s.wired_sleep = e;
-          if (typeof KB !== "undefined" && KB.view === "performance") renderKb();
+          if (typeof KB !== "undefined" && KB.view === "performance") updateWiredSleepStatus(e);
         }
         break;
       case "selection":

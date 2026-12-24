@@ -594,7 +594,9 @@ class KnobMapper:
     @property
     def activity_sensing_ok(self) -> bool:
         """The hook that would deliver activity pulses is running without error."""
-        return self._activity_listener is not None and self._hook is not None and not self.hook_error
+        hook = self._hook
+        return bool(self._activity_listener is not None and (self._hook_options or {}).get("activity")
+                    and hook is not None and hook.running and not self.hook_error)
 
     # --- worker ---
 
@@ -716,8 +718,11 @@ class KnobMapper:
 
         callbacks = {}
         if options.get("activity"):
-            listener = self._activity_listener
-            callbacks["on_activity"] = (lambda: listener()) if listener is not None else None
+            def pulse():
+                listener = self._activity_listener
+                if generation == self._generation and listener is not None:
+                    listener()
+            callbacks["on_activity"] = pulse
         if self._mac:
             callbacks["on_error"] = lambda code, message: self._queue.put(("error", (generation, code, message)))
             if self._trigger_resolver is not None and options.get("screen_actions"):

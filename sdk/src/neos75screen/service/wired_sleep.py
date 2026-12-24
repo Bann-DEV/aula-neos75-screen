@@ -1,32 +1,11 @@
-"""Wired sleep: the desktop executes the vendor sleep timer while the keyboard is wired.
-
-The keyboard firmware only runs its sleep logic (idle timer -> keyboard lights and screen off)
-on Bluetooth / 2.4G; wired, the "休眠时间" setting (VIA system item 7) is stored but never
-executed. When `wired_sleep_enabled` is on, this controller mirrors the wireless behaviour from
-the desktop, on Windows and macOS alike:
-
-- the timer counts only Neos75 activity (keys, both knobs, keyboard buttons). Mouse movement,
-  lock screen, display sleep and media playback neither reset it nor wake the keyboard;
-- the duration is item 7 itself (no second setting); only the desktop-execution toggle is ours;
-- at the deadline the keyboard RGB brightness goes to 0 temporarily (save=False, no flash
-  write) and the screen backlight is claimed dark through the engine's arbitration, so the
-  automation standby and wired sleep never fight over the backlight;
-- Neos75 activity restores the snapshot, unless the lighting was changed by hand meanwhile;
-- a recovery snapshot is persisted before darkening, so a crash or kill cannot leave the
-  keyboard dark forever: the next start restores it, or adopts the sleeping state if the idle
-  time still exceeds the timer;
-- fail-safe: if device activity sensing is unavailable (no permission, helper failure), the
-  keyboard never sleeps, so it cannot go dark while typing.
-
-Known deviation from wireless: proximity wake is NOT supported wired yet. The proximity switch
-(item 9) is readable, but no read-only channel for the sensor state is known (candidates: the
-unparsed bytes of the 26-byte keyboard-status telemetry, other VIA system items, screen
-firmware events). Until that is verified on hardware, wired wake is keys / knobs / buttons
-only. The UI and docs say so explicitly.
+"""Desktop execution of the wired idle timer. No keyboard events are stored, just a
+timestamp and a counter. All VIA and screen writes run under the controller lock.
+Input callbacks only take the short activity lock, including during blocking I/O.
 """
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from pathlib import Path
@@ -37,25 +16,15 @@ PROXIMITY_NOTE = "有线下感应唤醒暂不支持，按键 / 旋钮 / 按钮�
 
 
 class _AbortSleep(Exception):
-    """Raised from the before-dark hook when fresh keyboard state says do not sleep yet."""
-
-    def __init__(self, minutes: int | None, connection: str) -> None:
-        super().__init__("sleep aborted by fresh keyboard state")
-        self.minutes = minutes
-        self.connection = connection
+    """The connection, timeout or activity changed while reading the keyboard."""
 
 
 class WiredSleep:
-    """State machine + timer. Ports are injected so tests need no hardware:
-
-    - `kb`: wired_sleep_read() / wired_sleep_enter(before_dark) / wired_sleep_wake(snapshot)
-      (KeyboardControl);
-    - `screen`: claim() -> {ok, reason?}, release(), forget(), snapshot() -> dict | None
-      (the engine's backlight arbitration);
-    - `recovery_path`: where the crash-recovery snapshot lives.
+    """One controller per service. When awake, an outstanding journal or backlight
+    claim represents an unfinished restore. The two resources retry independently.
     """
 
-    def __init__(self, kb, screen, recovery_path: Path, *, log=None,  # noqa: ANN001
+    def __init__(self, kb, screen, recovery_path: Path, *, log=None,
                  on_status: Callable[[dict], None] | None = None,
                  clock: Callable[[], float] = time.monotonic,
                  wall_clock: Callable[[], float] = time.time) -> None:
@@ -73,45 +42,52 @@ class WiredSleep:
         self._stopped = threading.Event()
 
         self.enabled = False
-        self.connection = "unknown"      # wired | 2.4g | bluetooth | unknown
-        self.minutes: int | None = None  # VIA item 7, cached; refreshed on read/enter/set
+        self.connection = "unknown"
+        self.minutes: int | None = None
         self.sensing_ok = False
         self.sensing_reason: str | None = "活动感知未就绪"
         self.screen_available = False
-
-        now = clock()
-        self._last_activity = now
-        self._sleeping = False
-        self._slept_at: float | None = None
-        self._snapshot: dict | None = None        # lighting before darkening
-        self._keyboard_dark = False
-        self._screen_dark = False
-        self._screen_reason: str | None = None
-        self._manual_lighting = False
+        self._last_activity = clock()
+        self._activity_seq = self._slept_seq = 0
+        self._sleeping = self._keyboard_dark = self._screen_dark = False
         self._manual_screen = False
+        self._screen_reason: str | None = None
         self._reason: str | None = None
-        self._retry_at = 0.0
-        self._wake_retry_at = 0.0
+        self._keyboard_retry = self._screen_retry = 0.0
         self._last_status: dict | None = None
-        self._recovery: dict | None = self._load_recovery()
-        self._activity_since_recovery = False
-        self._activity_seq = 0
-        self._slept_seq = 0
+        self._recovery = self._load_recovery()
+        self._may_adopt = self._recovery is not None
 
-    # --- inputs (any thread; activity must never block on I/O) --------------------------------
+    @property
+    def needs_probe(self) -> bool:
+        return self.enabled or self._recovery is not None
 
     def note_activity(self, source: str = "keyboard") -> None:
-        """A Neos75 key / knob / button pulse. Only the timestamp is kept; no key data exists here."""
         with self._activity_lock:
             self._last_activity = self._clock()
             self._activity_seq += 1
-        self._activity_since_recovery = True
         self._wake_event.set()
 
-    @property
-    def last_activity(self) -> float:
+    def _activity(self) -> tuple[float, int]:
         with self._activity_lock:
-            return self._last_activity
+            return self._last_activity, self._activity_seq
+
+    def _reset_idle(self, now: float) -> None:
+        with self._activity_lock:
+            self._last_activity = max(self._last_activity, now)
+
+    def suspend_stamp(self) -> tuple[float, float, int]:
+        with self._activity_lock:
+            return self._wall(), self._clock(), self._activity_seq
+
+    def resume(self, stamp: tuple[float, float, int]) -> None:
+        # QPC and GetTickCount64 include suspend. Only compensate time missing
+        # from the monotonic clock, and never move a fresh keystroke backwards.
+        wall, mono, seq = stamp
+        with self._activity_lock:
+            if self._activity_seq == seq:
+                self._last_activity -= max(0, (self._wall() - wall) - (self._clock() - mono))
+        self._wake_event.set()
 
     def set_enabled(self, enabled: bool) -> None:
         with self._lock:
@@ -119,107 +95,92 @@ class WiredSleep:
                 return
             self.enabled = enabled
             if enabled:
-                # Enabling is not keyboard activity, but the timer starts now: the user may
-                # have been idle for an hour already and must not sleep instantly.
-                with self._activity_lock:
-                    self._last_activity = self._clock()
+                self._reset_idle(self._clock())
             self._wake_event.set()
 
     def set_connection(self, connection: str) -> None:
         with self._lock:
             if connection == self.connection:
                 return
-            was = self.connection
             self.connection = connection
-            if connection == "wired" and was != "wired" and not self._sleeping:
-                # Re-plugging starts a fresh idle window.
-                with self._activity_lock:
-                    self._last_activity = self._clock()
+            self._keyboard_retry = 0.0
+            if connection == "wired":
+                self._reset_idle(self._clock())
             self._wake_event.set()
 
     def set_minutes(self, minutes: int | None) -> None:
-        """Item 7 changed (through this app). Re-evaluated on the next tick against idle time."""
         with self._lock:
-            if minutes is not None and 1 <= int(minutes) <= 60:
-                self.minutes = int(minutes)
+            self.minutes = minutes if type(minutes) is int and 1 <= minutes <= 60 else None
             self._wake_event.set()
 
     def set_sensing(self, ok: bool, reason: str | None = None) -> None:
         with self._lock:
-            self.sensing_ok = bool(ok)
-            self.sensing_reason = None if ok else (reason or "活动感知不可用")
+            reason = None if ok else reason or "活动感知不可用"
+            if (self.sensing_ok, self.sensing_reason) == (ok, reason):
+                return
+            if ok:
+                self._reset_idle(self._clock())
+            self.sensing_ok, self.sensing_reason = ok, reason
             self._wake_event.set()
 
     def set_screen_available(self, available: bool) -> None:
         with self._lock:
-            self.screen_available = bool(available)
+            if self.screen_available == available:
+                return
+            self.screen_available = available
             if available:
-                self._retry_at = 0.0
+                self._screen_retry = 0.0
             self._wake_event.set()
 
-    def note_system_suspend_elapsed(self, seconds: float) -> None:
-        """The PC slept: keyboard idle time kept running (mouse wake must not wake the keyboard,
-        and monotonic clocks may not count suspend time, so shift the activity stamp back)."""
-        if seconds > 0 and not self._sleeping:
-            with self._activity_lock:
-                self._last_activity -= seconds
-            self._wake_event.set()
-
-    def manual_lighting_override(self) -> None:
-        """The user set the keyboard lighting through the app while sleeping: do not overwrite."""
+    def change_lighting(self, write: Callable[[dict | None], dict]) -> dict:
+        """Serialize manual writes with sleep. Rejected or failed writes keep the journal."""
         with self._lock:
-            if self._sleeping:
-                self._manual_lighting = True
-                self._snapshot = None
-                self._keyboard_dark = False
-                self._persist_recovery()
+            result = write(self._recovery)
+            if self._recovery:
+                self._clear_recovery()
+            self._reset_idle(self._clock())
+            return result
 
-    def manual_screen_override(self) -> None:
-        """The user set the screen backlight by hand while sleeping: release our claim silently."""
+    def change_backlight(self, write: Callable[[], dict]) -> dict:
         with self._lock:
-            if self._sleeping:
-                self._manual_screen = True
-                self._screen_dark = False
-                self._screen_reason = None
+            result = write()
+            self._manual_screen = self._sleeping
+            self._screen_dark = False
+            self._screen_reason = None
+            return result
 
     def screen_left_slot(self) -> None:
-        """The screen left the realtime slot; firmware restored stock brightness."""
         with self._lock:
             if self._screen_dark:
-                self._screen_dark = False
-                self._screen_reason = "小屏未关（原厂页）"
                 self._screen.forget()
-
-    # --- lifecycle -----------------------------------------------------------------------------
+                self._screen_dark = False
+                self._screen_reason = "小屏已切到原厂页" if self._sleeping else None
 
     def start(self) -> None:
-        if self._thread is not None:
-            return
-        self._stopped.clear()
-        self._thread = threading.Thread(target=self._run, name="neos75-wired-sleep", daemon=True)
-        self._thread.start()
+        if self._thread is None:
+            self._stopped.clear()
+            self._thread = threading.Thread(target=self._run, name="neos75-wired-sleep", daemon=True)
+            self._thread.start()
 
     def shutdown(self) -> None:
-        """Normal exit: restore lights/screen before the service goes away."""
         self._stopped.set()
         self._wake_event.set()
         if self._thread is not None:
             self._thread.join(5)
             self._thread = None
         with self._lock:
-            if self._sleeping or self._recovery:
-                self._wake_locked(self._clock(), reason="shutdown")
+            self._sleeping = self._may_adopt = False
+            self._keyboard_retry = self._screen_retry = 0.0
+            self._restore(self._clock())
 
     def _run(self) -> None:
         while not self._stopped.is_set():
             try:
                 self.tick()
-            except Exception as exc:  # noqa: BLE001 - the controller must survive port failures
+            except Exception as exc:  # a failed port must not kill the worker
                 self._log(f"wired sleep: {exc!r}")
-            self._wake_event.wait(0.5)
+            self._wake_event.wait(0.5 if self.needs_probe or self._screen_dark else None)
             self._wake_event.clear()
-
-    # --- state machine ---------------------------------------------------------------------------
 
     def tick(self, now: float | None = None) -> dict:
         now = self._clock() if now is None else now
@@ -232,264 +193,181 @@ class WiredSleep:
         return status
 
     def _tick_locked(self, now: float) -> None:
-        idle = now - self.last_activity
+        last, seq = self._activity()
         if self._sleeping:
-            if self._activity_seq != self._slept_seq:
-                # Screen-claim retries must not delay waking; only a failed wake backs off.
-                if now >= self._wake_retry_at:
-                    self._wake_locked(now, reason="activity")
+            if self.enabled and self.sensing_ok and self.connection == "wired" and seq == self._slept_seq:
+                if not self._screen_dark and not self._manual_screen and now >= self._screen_retry:
+                    self._claim_screen(now)
                 return
-            if self.connection != "wired":
-                self._leave_wired_locked(now)
-                return
-            if not self.enabled:
-                self._wake_locked(now, reason="disabled")
-                return
-            # Still sleeping: keep trying to darken the screen if it was not dark yet.
-            if not self._screen_dark and not self._manual_screen and now >= self._retry_at:
-                self._claim_screen_locked(now)
-            return
+            self._sleeping = False
+            self._manual_screen = False
+            self._screen_reason = None
+            self._screen_retry = 0.0
+            self._reset_idle(now)
 
-        if self._recovery:
-            self._recover_locked(now)
-            return
+        if self._recovery or self._screen_dark:
+            self._restore(now)
+            if self._sleeping or self._recovery or self._screen_dark:
+                return
+            last, seq = self._activity()
         if not self.enabled:
             self._reason = None
-            return
-        if self.connection != "wired":
-            self._reason = "非有线连接，桌面端不执行" if self.connection != "unknown" else "未检测到有线键盘"
-            return
-        if not self.sensing_ok:
-            # Fail-safe: unknown activity during the outage must not count as idle.
-            with self._activity_lock:
-                self._last_activity = now
-            self._reason = self.sensing_reason or "活动感知不可用，不执行休眠"
-            return
-        if self.minutes is None:
+        elif self.connection != "wired":
+            self._reason = "未检测到有线键盘" if self.connection == "unknown" else "无线连接由键盘管理休眠"
+        elif not self.sensing_ok:
+            self._reset_idle(now)
+            self._reason = self.sensing_reason
+        elif self.minutes is None:
             self._reason = "正在读取休眠时间"
-            return
-        self._reason = None
-        if idle >= self.minutes * 60 and now >= self._retry_at:
-            self._enter_locked(now, idle)
+        elif now >= self._keyboard_retry:
+            self._reason = None
+            if now - last >= self.minutes * 60:
+                self._enter(now, seq)
 
-    def _enter_locked(self, now: float, idle: float) -> None:
+    def _enter(self, now: float, seq: int) -> None:
         def before_dark(state: dict) -> None:
-            # Fresh values from the same VIA session: a longer timer set in Aula Hub, or a
-            # connection change, aborts before anything is written.
-            if state["connection"] != "wired":
-                raise _AbortSleep(state.get("minutes"), state["connection"])
-            fresh = state.get("minutes")
-            if fresh is not None and idle < int(fresh) * 60:
-                raise _AbortSleep(int(fresh), state["connection"])
-            self._snapshot = dict(state["lighting"])
-            self._persist_recovery(minutes=fresh)
+            self.connection = state["connection"]
+            self.set_minutes(state.get("minutes"))
+            last, current = self._activity()
+            if (self.connection != "wired" or not self.minutes or now - last < self.minutes * 60
+                    or current != seq or self._stopped.is_set()):
+                raise _AbortSleep
+            self._persist_recovery(state)
+            if self._activity()[1] != seq:
+                self._clear_recovery()
+                raise _AbortSleep
 
         try:
-            result = self._kb.wired_sleep_enter(before_dark)
-        except _AbortSleep as abort:
-            self.minutes = abort.minutes if abort.minutes is not None else self.minutes
-            self.connection = abort.connection
-            self._snapshot = None
-            self._clear_recovery()
+            self._kb.wired_sleep_enter(before_dark)
+        except _AbortSleep:
             return
-        except Exception as exc:  # noqa: BLE001 - degrade and retry; recovery file (if written) heals
-            self._reason = f"关闭键盘灯失败：{exc}"
-            self._retry_at = now + RETRY_S
-            if self._snapshot is not None:
-                self._recovery = self._load_recovery()
+        except Exception as exc:
+            # If the device write may have succeeded, the committed journal
+            # triggers restoration on the next tick even without a keypress.
+            self._reason = f"无法进入休眠：{exc}"
+            self._keyboard_retry = now if self._recovery else now + RETRY_S
             return
-        self.minutes = result.get("minutes", self.minutes)
-        self._sleeping = True
-        self._slept_at = now
-        self._slept_seq = self._activity_seq
+        self._begin_sleep(now, seq)
+
+    def _begin_sleep(self, now: float, seq: int) -> None:
         self._keyboard_dark = True
-        self._manual_lighting = self._manual_screen = False
-        self._reason = None
-        self._log("wired sleep: keyboard idle, lights and screen off")
-        self._claim_screen_locked(now)
-
-    def _claim_screen_locked(self, now: float) -> None:
-        if not self.screen_available:
-            self._screen_reason = "小屏未关（实时显示未运行）"
-            self._retry_at = now + RETRY_S
+        self._may_adopt = False
+        if self._activity()[1] != seq or self._stopped.is_set():
+            self._restore(now)
             return
-        try:
-            result = self._screen.claim()
-        except Exception as exc:  # noqa: BLE001
-            result = {"ok": False, "reason": f"小屏息屏失败：{exc}"}
-        if result.get("ok"):
-            self._screen_dark = True
-            self._screen_reason = None
-        else:
-            self._screen_dark = False
-            self._screen_reason = result.get("reason") or "小屏未关"
-            self._retry_at = now + RETRY_S
+        self._sleeping = True
+        self._slept_seq = seq
+        self._reason = None
+        self._claim_screen(now)
 
-    def _wake_locked(self, now: float, *, reason: str) -> None:
-        snapshot = self._snapshot
-        if snapshot is None and self._recovery:
-            snapshot = self._recovery.get("lighting")
-        restored = True
-        if snapshot is not None and not self._manual_lighting:
+    def _claim_screen(self, now: float) -> None:
+        if not self.screen_available:
+            self._screen_reason = "小屏未关（实时显示未运行或固件不支持）"
+        else:
             try:
-                self._kb.wired_sleep_wake(snapshot)
-            except Exception as exc:  # noqa: BLE001 - keep the snapshot and retry
-                restored = False
-                self._reason = f"恢复键盘灯失败：{exc}"
-                self._wake_retry_at = now + RETRY_S
-        if self._screen_dark and not self._manual_screen:
+                result = self._screen.claim()
+                if result.get("ok"):
+                    self._screen_dark = True
+                    self._screen_reason = None
+                    return
+                self._screen_reason = result.get("reason") or "小屏未关"
+            except Exception as exc:
+                self._screen_reason = f"小屏息屏失败：{exc}"
+        self._screen_retry = now + RETRY_S
+
+    def _restore(self, now: float) -> None:
+        if self._screen_dark and now >= self._screen_retry:
             try:
                 self._screen.release()
-            except Exception as exc:  # noqa: BLE001
-                self._log(f"wired sleep: screen release failed: {exc!r}")
-        self._screen_dark = False
-        self._screen_reason = None
-        if restored:
-            self._sleeping = False
-            self._slept_at = None
-            self._snapshot = None
-            self._keyboard_dark = False
-            self._manual_lighting = self._manual_screen = False
-            self._reason = None
-            self._clear_recovery()
-            with self._activity_lock:
-                self._last_activity = max(self._last_activity, now)
-            if reason == "activity":
-                self._log("wired sleep: keyboard activity, lights and screen restored")
+            except Exception as exc:
+                self._screen_reason = f"恢复小屏亮度失败：{exc}"
+                self._screen_retry = now + RETRY_S
+            else:
+                self._screen_dark = False
+                self._screen_reason = None
+                self._reset_idle(now)
 
-    def _leave_wired_locked(self, now: float) -> None:
-        """Switched to wireless or unplugged while sleeping.
-
-        Wireless: hand the lights back (VIA works over the 2.4G receiver) and clear our state;
-        the factory logic owns sleep from here. Unplugged/unknown: keep the recovery snapshot
-        and restore or re-adopt when the keyboard comes back wired."""
-        if self.connection in ("2.4g", "bluetooth"):
-            self._wake_locked(now, reason="wireless")
-            if not self._sleeping:
-                self._reason = "非有线连接，桌面端不执行"
+        record = self._recovery
+        if not record or now < self._keyboard_retry:
             return
-        if self._screen_dark:
-            self._screen.forget()
-            self._screen_dark = False
-        self._sleeping = False
-        self._slept_at = None
-        self._keyboard_dark = False
-        self._reason = "键盘已断开，等待重连后恢复灯光"
-        self._activity_since_recovery = False
-        # _snapshot/_recovery stay: _recover_locked runs when wired again.
-
-    def _recover_locked(self, now: float) -> None:
-        """A recovery snapshot exists but we are not (yet) sleeping: crashed/killed mid-sleep,
-        or the keyboard was unplugged while dark."""
         if self.connection not in ("wired", "2.4g"):
-            self._reason = "等待键盘重连后恢复灯光" if self.connection == "unknown" else None
+            self._reason = "等待键盘重连后恢复灯光"
             return
-        if now < self._retry_at:
-            return
-        recovery = self._recovery or {}
-        snapshot = recovery.get("lighting")
-        minutes = recovery.get("minutes") or self.minutes
-        slept_wall = recovery.get("slept_at") or 0
-        still_idle = (self._wall() - slept_wall) if slept_wall else 0
-        adopt = (self.enabled and self.connection == "wired" and self.sensing_ok
-                 and minutes and still_idle >= int(minutes) * 60
-                 and not self._activity_since_recovery)
-        if adopt and snapshot is not None:
-            try:
-                state = self._kb.wired_sleep_read()
-            except Exception as exc:  # noqa: BLE001
-                self._reason = f"恢复休眠状态失败：{exc}"
-                self._retry_at = now + RETRY_S
-                return
-            now_light = state["lighting"]
-            manual = now_light["brightness"] != 0 or any(
-                now_light[k] != snapshot.get(k) for k in ("effect", "speed", "hue", "saturation"))
-            if not manual:
-                self._snapshot = dict(snapshot)
-                self._sleeping = True
-                self._slept_at = now
-                self._slept_seq = self._activity_seq
-                self._keyboard_dark = True
-                self._manual_lighting = self._manual_screen = False
-                self._reason = None
-                self._log("wired sleep: adopted sleeping state after restart")
-                self._claim_screen_locked(now)
-                return
-            self._log("wired sleep: lighting was changed by hand, recovery snapshot dropped")
+        try:
+            # Only an uninterrupted idle period after a crash can be adopted.
+            # A failed restore, unplug or keypress always requires a real wake.
+            if self._may_adopt and self.enabled and self.connection == "wired" and self.sensing_ok:
+                seq = self._activity()[1]
+                if seq == 0 and self._wall() - record["slept_at"] >= record["minutes"] * 60:
+                    state = self._kb.wired_sleep_inspect(record)
+                    self.set_minutes(state.get("minutes"))
+                    dark = {**record["lighting"], "brightness": 0}
+                    if (state["connection"] == "wired" and state["lighting"] == dark and self.minutes
+                            and self._wall() - record["slept_at"] >= self.minutes * 60):
+                        self._begin_sleep(now, seq)
+                        return
+            self._may_adopt = False
+            self._kb.wired_sleep_wake(record)
             self._clear_recovery()
-            with self._activity_lock:
-                self._last_activity = now
-            return
-        # Otherwise restore the lights (also when the feature was turned off meanwhile).
-        self._sleeping = True
-        self._slept_at = now
-        self._snapshot = dict(snapshot) if snapshot else None
-        self._wake_locked(now, reason="recovery")
-
-    # --- recovery snapshot ---------------------------------------------------------------------
+            self._reset_idle(now)
+            self._reason = None
+        except Exception as exc:
+            self._may_adopt = False
+            self._reason = f"恢复键盘灯失败：{exc}"
+            self._keyboard_retry = now + RETRY_S
 
     def _load_recovery(self) -> dict | None:
         try:
             data = json.loads(self._recovery_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            if (data["version"] == 2 and isinstance(data["device"], str) and data["device"]
+                    and type(data["minutes"]) is int and 1 <= data["minutes"] <= 60
+                    and isinstance(data["slept_at"], (int, float))
+                    and all(type(data["lighting"][k]) is int and 0 <= data["lighting"][k] <= 255
+                            for k in ("brightness", "effect", "speed", "hue", "saturation"))):
+                return data
+        except FileNotFoundError:
             return None
-        return data if isinstance(data, dict) and data.get("lighting") else None
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        self._log("有线休眠恢复记录不可用，跳过自动恢复")
+        return None
 
-    def _persist_recovery(self, minutes: int | None = None) -> None:
-        data = {"version": 1, "lighting": self._snapshot,
-                "minutes": minutes if minutes is not None else self.minutes,
-                "slept_at": self._wall(),
-                "screen_base": self._screen.snapshot()}
-        try:
-            self._recovery_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self._recovery_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-            tmp.replace(self._recovery_path)
-            self._recovery = data
-        except OSError as exc:
-            self._log(f"wired sleep: cannot persist recovery snapshot: {exc!r}")
+    def _persist_recovery(self, state: dict) -> None:
+        data = {"version": 2, "device": state["device"], "lighting": dict(state["lighting"]),
+                "minutes": self.minutes, "slept_at": self._wall()}
+        self._recovery_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self._recovery_path.with_suffix(".tmp")
+        with tmp.open("w", encoding="utf-8") as stream:
+            json.dump(data, stream, ensure_ascii=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        tmp.replace(self._recovery_path)
+        self._recovery = data
 
     def _clear_recovery(self) -> None:
+        self._recovery_path.unlink(missing_ok=True)
         self._recovery = None
-        try:
-            self._recovery_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-
-    # --- status ----------------------------------------------------------------------------------
+        self._may_adopt = self._keyboard_dark = False
+        self._keyboard_retry = 0.0
 
     def status(self, now: float | None = None) -> dict[str, Any]:
         now = self._clock() if now is None else now
-        idle = max(0.0, now - self.last_activity)
         if self._sleeping:
             state = "sleeping"
-        elif not self.enabled and not self._recovery:
+        elif self._recovery or self._screen_dark:
+            state = "degraded"
+        elif not self.enabled:
             state = "disabled"
         elif self._reason:
             state = "degraded"
-        elif self.enabled:
-            state = "armed"
         else:
-            state = "degraded"
-        remaining = None
-        if state == "armed" and self.minutes:
-            remaining = max(0, round(self.minutes * 60 - idle))
-        reason = self._reason
-        if self._sleeping and self._screen_reason:
-            reason = self._screen_reason
-        elif self._sleeping and not self.sensing_ok:
-            reason = "活动感知已失效，按键仍可唤醒" if self.sensing_reason else reason
+            state = "armed"
+        idle = max(0.0, now - self._activity()[0]) if state == "armed" else 0
+        remaining = max(0, round(self.minutes * 60 - idle)) if state == "armed" and self.minutes else None
         return {
-            "enabled": self.enabled,
-            "state": state,
-            "connection": self.connection,
-            "minutes": self.minutes,
-            "idle_seconds": round(idle),
-            "remaining_seconds": remaining,
-            "sensing_ok": self.sensing_ok,
-            "keyboard_dark": self._keyboard_dark,
-            "screen_dark": self._screen_dark,
-            "reason": reason,
-            "proximity_wake": "unsupported_wired",
-            "proximity_note": PROXIMITY_NOTE,
+            "enabled": self.enabled, "state": state, "connection": self.connection,
+            "minutes": self.minutes, "idle_seconds": round(idle), "remaining_seconds": remaining,
+            "sensing_ok": self.sensing_ok, "keyboard_dark": self._keyboard_dark,
+            "screen_dark": self._screen_dark, "reason": self._reason or self._screen_reason,
+            "proximity_wake": "unsupported_wired", "proximity_note": PROXIMITY_NOTE,
         }

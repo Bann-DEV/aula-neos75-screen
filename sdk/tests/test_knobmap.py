@@ -229,6 +229,23 @@ def test_mapper_installs_the_hook_only_when_needed_and_reconfigures() -> None:
         mapper.stop()
 
 
+def test_wired_sleep_requires_a_live_activity_hook() -> None:
+    mapper, *_ = make_mapper(knobmap.default_config())
+    pulses = []
+    try:
+        mapper.set_activity_listener(lambda: pulses.append(1))
+        wait_for(lambda: mapper.activity_sensing_ok)
+        hook = FakeHook.made[-1]
+        hook.options["on_activity"]()
+        hook.stop()
+        assert not mapper.activity_sensing_ok
+        mapper.set_activity_listener(None)
+        hook.options["on_activity"]()
+        assert pulses == [1]
+    finally:
+        mapper.stop()
+
+
 def test_mapper_runs_actions_from_the_hook_and_the_firmware() -> None:
     cfg = config(screen_cw="scroll_down", screen_ccw="page_prev", volume_cw={"action": "keys", "keys": "alt+tab"},
                  screen_hold_cw="zoom_in")

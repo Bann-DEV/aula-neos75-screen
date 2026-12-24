@@ -19,6 +19,7 @@ import threading
 import types
 import uuid
 import time
+from contextlib import nullcontext
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -349,9 +350,9 @@ class Engine:
         self._backlight_lock = threading.RLock()
         self.wired_sleep: WiredSleep | None = None
         self._kb_probe: dict = {}
-        self._kb_probe_at = 0.0
+        self._kb_probe_at = float("-inf")
         self._kb_probing = False
-        self._suspend_wall: float | None = None
+        self._suspend_stamp: tuple[float, float, int] | None = None
         self.visible: bool | None = None
         self.host_page: int | None = None
         self.keyboard: dict = {"reported": False, **({"simulated": True} if fake else {})}
@@ -397,10 +398,9 @@ class Engine:
         screen_port = types.SimpleNamespace(
             claim=lambda: self._backlight_claim("wired_sleep"),
             release=lambda: self._backlight_release("wired_sleep"),
-            forget=lambda: self._backlight_forget("wired_sleep"),
-            snapshot=lambda: dict(self.backlight) if self.backlight else None)
+            forget=lambda: self._backlight_forget("wired_sleep"))
         self.wired_sleep = WiredSleep(
-            self.kb, screen_port, self.config.parent / "wired_sleep_recovery.json",
+            self.kb, screen_port, self.kb.backup_path.with_name("wired_sleep_recovery.json"),
             log=self.log, on_status=lambda st: self.bus.publish("wired_sleep", st))
         self._apply_wired_sleep_setting()
         self.wired_sleep.start()
@@ -439,7 +439,7 @@ class Engine:
         ws.set_enabled(enabled)
         self.knobs.set_activity_listener(ws.note_activity if enabled else None)
         if enabled:
-            self._kb_probe_at = 0.0  # read connection + item 7 promptly
+            self._kb_probe_at = float("-inf")  # read connection + item 7 promptly
 
     def _wired_sleep_activity(self, source: str) -> None:
         if self.wired_sleep is not None:
@@ -449,7 +449,7 @@ class Engine:
         """Refresh connection/minutes over VIA when telemetry cannot tell us (runner stopped,
         or item 7 may have changed in Aula Hub). At most every 30 s, in the background."""
         ws = self.wired_sleep
-        if ws is None or not ws.enabled or self._kb_probing:
+        if ws is None or not ws.needs_probe or self._kb_probing:
             return
         now = time.monotonic()
         telemetry_live = bool(self.keyboard.get("reported") and self.keyboard.get("live"))
@@ -508,14 +508,16 @@ class Engine:
         return result
 
     def set_keyboard_lighting(self, changes: dict) -> dict:
-        if self.wired_sleep is not None:
-            self.wired_sleep.manual_lighting_override()
-        return self.kb.set_lighting(changes)
+        if self.wired_sleep is None:
+            return self.kb.set_lighting(changes)
+        return self.wired_sleep.change_lighting(lambda record: self.kb.set_lighting(changes, sleep_record=record))
 
     def restore_keyboard_backup(self) -> dict:
-        if self.wired_sleep is not None:
-            self.wired_sleep.manual_lighting_override()
-        return self.kb.restore()
+        if self.wired_sleep is None:
+            return self.kb.restore()
+        result = self.wired_sleep.change_lighting(lambda record: self.kb.restore(sleep_record=record))
+        self._kb_probe_at = float("-inf")
+        return result
 
     # --- backlight arbitration (standby vs wired sleep) ---------------------------------------------
     # Either owner claiming dark keeps the backlight at 0; the shared base snapshot is restored
@@ -547,14 +549,16 @@ class Engine:
 
     def _backlight_release(self, owner: str) -> None:
         with self._backlight_lock:
-            self._backlight_claims.pop(owner, None)
-            if self._backlight_claims:
+            if owner not in self._backlight_claims:
+                return
+            # Keep ownership and the base until the hardware acknowledges the write.
+            if len(self._backlight_claims) > 1:
                 if (self.backlight or {}).get("percent") != 0 and self._screen is not None:
                     self._write_backlight(0)
-                return
-            base, self._backlight_base = self._backlight_base, None
-            if base is not None and self._screen is not None:
+            elif self._backlight_base is not None and self._screen is not None:
+                base = self._backlight_base
                 self._write_backlight(base["percent"] if base.get("override") else None)
+            self._backlight_forget(owner)
 
     def _backlight_forget(self, owner: str) -> None:
         """Drop a claim without writing (manual override, screen left the slot, session ended)."""
@@ -892,7 +896,7 @@ class Engine:
                 if any(_flash_lock_active(directory) for directory in lock_dirs):
                     self.log("正在刷写，忽略系统休眠通知")
                 elif not self._sleeping:
-                    self._suspend_wall = time.time()
+                    self._suspend_stamp = self.wired_sleep.suspend_stamp() if self.wired_sleep else None
                     self.knobs.reset_state()
                     self._sleeping = True
                     self._last_resume = float("-inf")  # a new sleep cycle, even after a short wake
@@ -903,10 +907,9 @@ class Engine:
                         action = "stopped"
             else:
                 self._sleeping = False
-                if self._suspend_wall is not None and self.wired_sleep is not None:
-                    # Keyboard idle kept counting while the PC slept; mouse wake is not activity.
-                    self.wired_sleep.note_system_suspend_elapsed(time.time() - self._suspend_wall)
-                self._suspend_wall = None
+                if self._suspend_stamp is not None and self.wired_sleep is not None:
+                    self.wired_sleep.resume(self._suspend_stamp)
+                self._suspend_stamp = None
                 now = time.monotonic()
                 if now - self._last_resume >= 1.5:
                     self._last_resume = now
@@ -1264,7 +1267,6 @@ class Engine:
     def _on_page(self, event) -> None:  # noqa: ANN001
         if self.host_page is not None and event.page != self.host_page:
             self._standby_activity()
-            self._wired_sleep_activity("page")
         self.host_page = event.page
         self.bus.publish("page", {"index": event.page, "count": event.count,
                                   "label": self.page_label(event.page)})
@@ -1329,18 +1331,17 @@ class Engine:
 
     def set_screen_backlight(self, percent: int | None) -> dict[str, Any]:
         """Set RAM-only live PWM backlight (0..100) or restore stock brightness (None). Zero flash writes."""
-        # A manual backlight change wins over both automatic owners.
-        self._backlight_forget("standby")
-        self._backlight_forget("wired_sleep")
-        if self.wired_sleep is not None:
-            self.wired_sleep.manual_screen_override()
-        if standby := getattr(self._runner, "standby", None):
-            with standby.lock:
+        def write() -> dict:
+            standby = getattr(self._runner, "standby", None)
+            with (standby.lock if standby else nullcontext()), self._backlight_lock:
                 result = self._write_backlight(percent)
-                standby.activity(manual=True)
-                standby.runner.request_repaint()
+                self._backlight_claims.clear()
+                self._backlight_base = None
+                if standby:
+                    standby.activity(manual=True)
+                    standby.runner.request_repaint()
                 return result
-        return self._write_backlight(percent)
+        return self.wired_sleep.change_backlight(write) if self.wired_sleep else write()
 
     def _write_backlight(self, percent: int | None) -> dict[str, Any]:
         if percent is not None and (not isinstance(percent, int) or isinstance(percent, bool) or not 0 <= percent <= 100):

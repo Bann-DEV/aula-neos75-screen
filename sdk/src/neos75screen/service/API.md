@@ -86,10 +86,11 @@ The screen is opened only while the runner runs; `stop` releases it for other to
 | `POST /api/fake/keyboard` | `{battery, charging, link}` | fake device only |
 | `POST /api/shutdown` | | stops the runner (releases the device) and the service |
 
-`settings.wired_sleep_enabled` 默认为 `false`：开启后，桌面端在有线连接时按键盘的「休眠时间」（VIA item 7）
-执行休眠（键盘无操作到时关闭键盘灯和小屏，按键 / 旋钮 / 按钮唤醒；鼠标、锁屏、媒体播放不影响计时）。
-无线休眠仍由键盘固件执行。**有线暂不支持感应唤醒**（感应开关 item 9 只对无线生效），感应信号来源待实机验证。
-活动感知不可用（macOS 未授输入监控等）时不执行，避免打字时误关灯。状态见 `status.wired_sleep` 与 `wired_sleep` 事件。
+`settings.wired_sleep_enabled` 默认为 `false`。开启后，桌面端在有线连接时按键盘的「休眠时间」（VIA item 7）
+关闭键盘灯，按键或操作旋钮即可唤醒。鼠标、锁屏和媒体播放不影响计时。支持实时背光的自定义页面会同时息屏。
+无线休眠仍由键盘固件执行。**有线暂不支持感应唤醒**，感应开关（item 9）只对无线生效。
+macOS 需授予输入监控权限。活动感知中断时，服务会尝试恢复灯光并暂停计时。待恢复的亮度记录保存在
+`wired_sleep_recovery.json`，即使功能已关闭，服务也会在键盘重连后核对设备并重试。详见 `status.wired_sleep` 与 `wired_sleep` 事件。
 
 `settings.skip_stock_pages` 默认为 `false`。可用 `neos75ctl settings skip_stock_pages=true --json` 开启，修改时会重启正在运行的实时显示。
 固件支持 `device.capabilities.knob_takeover` 时，`runner.skip_stock_pages` 为真表示服务正在接管翻页，所有已选页面共用一个实时槽位（`runner.paged=false`），不使用固件的分页面预览缓存。

@@ -271,6 +271,11 @@ class KnobInputHook:
         """Set or clear an instance-level parameterless key-down pulse callback."""
         self._on_key_pulse = callback
 
+    @property
+    def running(self) -> bool:
+        thread = self._thread
+        return self._ready.is_set() and not self._error and thread is not None and thread.is_alive()
+
     def start(self) -> None:
         if self._thread is not None:
             return
