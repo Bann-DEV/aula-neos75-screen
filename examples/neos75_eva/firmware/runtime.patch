@@ -1,0 +1,53 @@
+--- runtime.c
++++ runtime.c
+@@ -152,3 +152,5 @@
+ static inline uint8_t *rx_buf(void) { return RX + rt.rx_off; }
+-
++
++#include "offline.inc"
++
+ /* Replace the stock confirmation init entry with explicit runtime initialization. */
+@@ -156,2 +158,4 @@
+     zero(&rt, sizeof(rt));
++    offline_init();
++    trial_init();
+     rt.magic = 0x3154534eu;
+@@ -242,3 +246,3 @@
+ void rt_flush_cb(void *disp_drv, const void *area, void *color_p) {
+-    if (rt.magic == 0x3154534eu && rt.active) {
++    if (rt.magic == 0x3154534eu && (rt.active || offline_keep())) {
+         FN(FN_LV_DISP_FLUSH_READY, void (*)(void *))(disp_drv);
+@@ -667,2 +671,3 @@
+     rt.restoring = 0;
++    offline_drop(0);
+     rt.armed = 1u; rt.active = 1u; BARRIER();
+@@ -923,3 +928,11 @@
+         f[15] = (uint8_t)rt.page; f[16] = (uint8_t)page_count();
+-        reply(f, 17u);
++        f[17]='E'; f[18]='V'; f[19]='A'; f[20]='2';
++        f[21]=(uint8_t)health.stage; f[22]=(uint8_t)health.reason;
++        f[23]=(uint8_t)row_state(); f[24]=(uint8_t)health.requests;
++        f[25]=(uint8_t)rt.confirmed; f[26]=(uint8_t)offline.owned;
++        f[27]=U8(ADDR_CUR_PAGE); f[28]=(uint8_t)offline.rows;
++        f[29]=(uint8_t)offline.lowmem; f[30]=(uint8_t)offline.e.timer;
++        f[31]=(uint8_t)offline.e.state;
++        put32(f+32, offline.frames); put32(f+36, rt.gui_ticks);
++        reply(f, 40u);
+     } else if (f[0] == 5u) {
+@@ -1130,2 +1143,4 @@
+     rt.gui_ticks++;
++    trial_before();
++    uint32_t prior_value=eva2_time_value();
+ #ifdef DUAL_HID
+@@ -1187,5 +1202,11 @@
+     if (!rt.active) {
++        uint32_t cmd = health.stage==STOPPED ? 0u : offline_before();
++        if(cmd && health.stage==PROBING) {
++            health.good=health.counted=health.changes=0;
++        }
+         stock_poll(timer);
+         rt.restoring = 0;
++        if(health.stage!=STOPPED) offline_after(cmd);
+     } else FN(FN_POLL_ACTIVE, void (*)(uint32_t))(0);
++    trial_after(prior_value);
+ }
