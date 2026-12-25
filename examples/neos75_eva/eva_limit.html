@@ -1,0 +1,388 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-only
+     Neos75 community page. Visual inspiration: EVA-UI-Pannel by Salieri4869.
+     https://github.com/Salieri4869/EVA-UI-Pannel
+     Gitee: https://gitee.com/AmadeusC204/eva-ui-pannel
+     Independent inline SVG, CSS and JavaScript. No external fonts or image files. -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=480, initial-scale=1">
+<title>EVA · 活動限界</title>
+<meta name="neos75:title" content="EVA · 活動限界">
+<meta name="neos75:description" content="装甲数码时钟与倒计时。开始后切到内部电源，最后 7 秒进入红色警戒。">
+<meta name="neos75:category" content="clock">
+<meta name="neos75:credits" content='[{"label":"视觉参考","text":"Salieri4869 / EVA-UI-Pannel","url":"https://github.com/Salieri4869/EVA-UI-Pannel"},{"label":"原界面作者","text":"Salieri4869（Gitee: AmadeusC204）","url":"https://github.com/Salieri4869"}]'>
+<meta name="neos75:options" content='[
+  {"key":"theme","type":"select","label":"装甲配色","quick":true,"default":"eoe","choices":[["eoe","EOE 琥珀"],["roe","ROE 绯红"],["unit05","EVA-05 熔金"],["field","A.T. 紫焰"]]},
+  {"key":"view","type":"select","label":"默认画面","default":"24","choices":[["24","24 小时制"],["12","12 小时制"],["timer","倒计时"]]},
+  {"key":"minutes","type":"number","label":"倒计时分钟数（1–99）","default":"5"},
+  {"key":"seconds","type":"number","label":"附加秒数（0–59）","default":"0"},
+  {"key":"warning","type":"bool","label":"最后 7 秒切换红色警戒","on":"1","off":"0","default":true}
+]'>
+<meta name="neos75:actions" content='[
+  {"id":"toggle","label":"开始 / 暂停","triggers":["screen:primary"]},
+  {"id":"reset","label":"重置计时","triggers":["screen:secondary"]},
+  {"id":"view","label":"时钟 / 计时","triggers":["screen:next"]},
+  {"id":"skin","label":"换肤","triggers":["screen:prev"]}
+]'>
+<style>
+*{box-sizing:border-box}
+html,body{width:480px;height:360px;margin:0;overflow:hidden;background:#000}
+body{font-family:"Helvetica Neue",Helvetica,Arial,sans-serif;user-select:none}
+#hud{width:480px;height:360px;display:block;isolation:isolate;
+ --panel:#050300;--dark:#000;--edge:#ffb032;--ink:#ffb432;--led:#ffb01c;--sec:#ffb01c;
+ --tick:#50e4ff;--shade:#070200;--hot:#ff2b11;--lit:#ffe158;--glow:#ff860084;
+ --rail:#020407;--idle:#523414;--pwr:#0b0500;--light:#ffdc43;--alert:#ff261c;--trim:#070907;
+ --skin:url(#classic);--rim:url(#green);--line:#f5a627;--bar:#ff290f;--matte:#000}
+#hud[data-theme="roe"],#hud[data-theme="field"]{
+ --skin:url(#violet);--rim:url(#blue);--panel:#17123f;--dark:#07041d;--edge:#aba4f3;
+ --ink:#f5f7ff;--led:#ff2341;--sec:#ff2341;--tick:#e6eeff;--shade:#070319;--hot:#fd1834;
+ --lit:#ff1632;--glow:#ff225981;--rail:#4441878c;--idle:#acb9e7;--pwr:url(#buttons);
+ --light:#e6f4ff;--alert:#ff253b;--trim:#e4eaff;--line:#aeabff;--bar:#ff3332;--matte:#030313}
+#hud[data-theme="field"]{--skin:url(#at);--panel:#2b082f;--edge:#ef8dde;--led:#ff58bc;--sec:#fe8edd;
+ --pwr:url(#pink);--lit:#9c0052;--tick:#ffcdf6;--glow:#ff147c91;--rail:#661746;--idle:#cd6fa5;--rim:url(#pink);--dark:#16021b}
+#hud[data-theme="unit05"]{--skin:url(#gold);--edge:#ffea94;--ink:#fff0ad;--led:#ffe93d;--sec:#ffb735;
+ --tick:#ffffb0;--glow:#ffb31287;--lit:#fff9bf;--light:#fff3b5;--idle:#83623e;--line:#fff297;
+ --panel:#130e05;--rail:#452b03;--bar:#fff6be;--pwr:#764211;--trim:#fff399;--rim:url(#gold)}
+#hud[data-alert="yes"]{--skin:url(#emergency);--panel:#190000;--edge:#ff4932;--ink:#ff5c3d;
+ --tick:#ffab8c;--led:#ff361f;--sec:#ff4e2c;--lit:#ffd3b0;--light:#ff9881;--idle:#541609;
+ --dark:#0f0000;--rail:#270303;--glow:#ff1600ab;--pwr:#a70c00;--trim:#ff9675;--line:#ff2912;--rim:url(#emergency)}
+text{fill:var(--ink);font-weight:700}
+.jp{font-family:"Hiragino Mincho ProN","Hiragino Mincho Pro","Songti SC","Yu Mincho","SimSun",serif;
+ font-weight:900;paint-order:stroke;stroke:currentColor;stroke-width:.8;letter-spacing:-.7px}
+.title{color:var(--ink);text-shadow:0 2px 1px var(--shade),0 0 7px var(--glow)}
+#en{font-weight:500;text-shadow:0 0 5px var(--glow)}
+.ticks{fill:var(--tick);filter:drop-shadow(0 0 2px var(--tick))}
+.cut{fill:var(--trim)}
+#plate{filter:drop-shadow(0 1px 4px #13000091)}
+#face{fill:var(--panel);stroke:var(--edge);stroke-width:1.4;stroke-linejoin:round}
+.primary{fill:var(--led)}
+.minor{fill:var(--sec)}
+.figure{filter:drop-shadow(1px 2px 0 var(--shade)) drop-shadow(0 0 2px var(--glow)) drop-shadow(0 0 6px var(--glow))}
+#unlit{fill:var(--led);opacity:.055}
+[data-theme="unit05"] .figure{stroke:#fff4a7;stroke-width:.8px}
+.lamp{color:var(--idle)}
+.lamp text{fill:currentColor}
+.lamp .box{fill:var(--dark);stroke:currentColor;stroke-width:1.4}
+.lamp .hatch{visibility:hidden}
+.lamp.on{color:var(--lit);filter:drop-shadow(0 0 3px var(--glow))}
+.lamp.on .box{fill:var(--pwr);stroke:var(--light)}
+.lamp.on .hatch{visibility:visible}
+.lamp.on .jp{text-shadow:0 0 5px var(--glow)}
+.lamp.off{opacity:.72}
+#power text{fill:var(--ink)}
+#power rect{fill:var(--rail);stroke:var(--edge);stroke-width:1.2}
+.gear rect{fill:var(--rail);stroke:var(--line);stroke-width:1.1}
+.gear text{fill:var(--ink);font-size:12px;letter-spacing:-.4px;text-anchor:middle;font-weight:800}
+.gear .strip{stroke:none;fill:#0005}
+.gear.active .strip{fill:var(--bar);filter:drop-shadow(0 0 3px var(--bar))}
+#warning text{fill:var(--alert);font-weight:900;text-anchor:middle}
+#warning rect{stroke:var(--alert);stroke-width:1.5;fill:#240605}
+#warning{filter:drop-shadow(0 0 3px #ff0e0c77)}
+#warning.on rect{fill:var(--alert);stroke:#ff7c63}
+#warning.on text{fill:#fff9da}
+.hit{fill:transparent;cursor:pointer;pointer-events:all}
+.hit:focus-visible{outline:none;stroke:var(--tick);stroke-width:2px}
+#date,#day,#charge{font-variant-numeric:tabular-nums}
+#day{fill:var(--matte)}
+#nicks,#indexMarks,#feet{shape-rendering:crispEdges}
+</style>
+</head>
+<body data-live-options data-knob-input data-status="off" data-pill="off" data-max-fps="12" data-quality="88">
+<svg id="hud" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 360" data-theme="eoe" role="group" aria-label="EVA 装甲时钟和倒计时">
+<defs>
+  <linearGradient id="classic" x1=".72" y1="-.08" x2=".18" y2="1">
+    <stop stop-color="#4564ae"/><stop offset=".24" stop-color="#429491"/><stop offset=".51" stop-color="#73ae59"/>
+    <stop offset=".68" stop-color="#b5c44a"/><stop offset=".83" stop-color="#c49141"/><stop offset="1" stop-color="#ae4733"/>
+  </linearGradient>
+  <radialGradient id="warm" cx="0" cy=".09" r=".86">
+    <stop stop-color="#80b453"/><stop offset=".98" stop-color="#92ba50" stop-opacity="0"/>
+  </radialGradient>
+  <linearGradient id="green"><stop stop-color="#ffd207"/><stop offset="1" stop-color="#83d038"/></linearGradient>
+  <linearGradient id="blue"><stop stop-color="#ff74c6"/><stop offset="1" stop-color="#8a95ff"/></linearGradient>
+  <linearGradient id="violet" x1=".86" y1=".01" x2=".12" y2="1">
+    <stop stop-color="#3833c9"/><stop offset=".33" stop-color="#9748de"/><stop offset=".58" stop-color="#d44ac0"/>
+    <stop offset=".8" stop-color="#ed5e89"/><stop offset="1" stop-color="#f8885a"/>
+  </linearGradient>
+  <linearGradient id="buttons" x2=".12" y2="1"><stop stop-color="#e1eeff"/><stop offset="1" stop-color="#8ba9ea"/></linearGradient>
+  <linearGradient id="pink"><stop stop-color="#ffc1d9"/><stop offset="1" stop-color="#e583ff"/></linearGradient>
+  <linearGradient id="at" x1=".96" y1="0" x2=".05" y2="1">
+    <stop stop-color="#511bd2"/><stop offset=".55" stop-color="#d70a8e"/><stop offset="1" stop-color="#f72426"/>
+  </linearGradient>
+  <linearGradient id="gold" x1=".95" y1=".06" x2=".1" y2=".67">
+    <stop stop-color="#740b04"/><stop offset=".4" stop-color="#ff7821"/><stop offset=".77" stop-color="#fcc332"/><stop offset="1" stop-color="#9a8913"/>
+  </linearGradient>
+  <linearGradient id="emergency" x1="1" y1="0" x2="0" y2="1">
+    <stop stop-color="#60000d"/><stop offset=".5" stop-color="#f21707"/><stop offset="1" stop-color="#ff5123"/>
+  </linearGradient>
+  <pattern id="perforate" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(25)">
+    <rect width="7" height="7" fill="black" opacity=".92"/>
+    <circle cx="3.5" cy="3.5" r="1.95" fill="white"/>
+  </pattern>
+  <pattern id="stripes" patternUnits="userSpaceOnUse" width="16" height="16">
+    <path d="M0 0H8L0 8ZM0 16L16 0V8L8 16Z" fill="#ff0918"/>
+  </pattern>
+  <clipPath id="outer"><path d="M7 14H480V293H467V243H373V288L368 293H135L69 360H7Z"/></clipPath>
+  <mask id="dots"><rect width="480" height="360" fill="white"/><rect width="480" height="360" fill="url(#perforate)"/></mask>
+</defs>
+<rect width="480" height="360" fill="var(--matte)"/>
+<g clip-path="url(#outer)">
+  <g id="metal">
+    <rect width="480" height="360" fill="var(--skin)"/>
+    <rect id="tint" width="480" height="360" fill="url(#warm)"/>
+  </g>
+  <rect x="12" y="14" width="3" height="346" fill="var(--matte)"/>
+</g>
+<path class="ticks" id="nicks"/>
+<path class="cut" id="indexMarks"/>
+<path d="M25 48H48V80L25 74Z" fill="var(--dark)"/>
+<path d="M23 49v4m0 14v4m15-34v5m6-5v5m144-5v5m24 10v6m76-6v6m86-6v6m85-6v6" fill="none" stroke="var(--trim)" stroke-width="1.5"/>
+<g id="plate">
+  <path id="face" d="M39 46H190L201 62H466V242H100L18 360H-20L39 265Z"/>
+</g>
+<path d="M0 316L42 326" stroke="var(--edge)" stroke-width="2" fill="none"/>
+<path d="M5 310l-3 5m41 4l-3 5m-38-5l-2 4m38 4l-3 5" stroke="var(--tick)" stroke-width="1.8"/>
+<text class="jp title" id="jp" lang="ja" x="46" y="80" font-size="29" textLength="146" lengthAdjust="spacingAndGlyphs">現在の時間は</text>
+<text id="en" x="201" y="80" font-size="15" font-weight="500" textLength="201" lengthAdjust="spacingAndGlyphs">CURRENT TIME COUNTING:</text>
+<path fill="var(--tick)" d="M431 68h2v9h-2zm25 0h2v9h-2z"/>
+<path id="unlit"/>
+<g id="clock" class="primary figure">
+  <path id="d0"/><path id="d1"/><path id="d2"/><path id="d3"/>
+  <path d="M160 131h7v8h-7zm0 60h7v8h-7z"/>
+</g>
+<g class="minor figure">
+  <path id="d4"/><path id="d5"/>
+  <path id="period" d="M283 161h6v6h-6zm0 47h6v6h-6z"/>
+</g>
+<g id="indicator">
+  <path d="M295 95H368V123H295Z" fill="none" stroke="var(--edge)" stroke-width="1"/>
+  <path d="M298 98h4l-4 7zm67 22h-4l4-7z" fill="var(--edge)"/>
+  <text id="marker" x="331.5" y="117" text-anchor="middle" font-size="22" font-weight="900" letter-spacing="1">24H</text>
+</g>
+<g transform="translate(377 90)">
+  <g id="internal" class="lamp off">
+    <rect class="box" width="82" height="53" rx="1.5"/>
+    <rect class="hatch" x="64" y="1" width="17" height="51" fill="url(#stripes)"/>
+    <text class="jp" lang="ja" x="4" y="34" font-size="32" textLength="56" lengthAdjust="spacingAndGlyphs">内部</text>
+    <text x="4" y="48" font-size="11.5" textLength="56" lengthAdjust="spacingAndGlyphs">INTERNAL</text>
+  </g>
+  <g id="power" transform="translate(0 59)">
+    <rect width="82" height="27" rx="1.2"/>
+    <text x="41" y="18.8" text-anchor="middle" class="jp" style="color:var(--ink)" font-size="14.5" textLength="74" lengthAdjust="spacingAndGlyphs" lang="ja">主電源供給</text>
+  </g>
+  <g transform="translate(0 92)" id="external" class="lamp on">
+    <rect class="box" width="82" height="53" rx="1.5"/>
+    <rect class="hatch" x="64" y="1" width="17" height="51" fill="url(#stripes)"/>
+    <text class="jp" lang="ja" x="4" y="34" font-size="32" textLength="56" lengthAdjust="spacingAndGlyphs">外部</text>
+    <text x="4" y="48" font-size="11.5" textLength="56" lengthAdjust="spacingAndGlyphs">EXTERNAL</text>
+  </g>
+</g>
+<path d="M377 84v4m82-4v4m-82 56v4m82-4v4m-82 29v4m82-4v4m-82 55v5m82-5v5" stroke="var(--tick)" stroke-width="1.8"/>
+<g id="gears"></g>
+<g id="warning" transform="translate(377 250)">
+  <rect width="84" height="36" rx="1"/>
+  <text x="42" y="17.5" font-size="17.5" textLength="73" lengthAdjust="spacingAndGlyphs">DANGER</text>
+  <text x="42" y="31" font-size="11.5" textLength="73" lengthAdjust="spacingAndGlyphs">EMERGENCY</text>
+</g>
+<path id="feet" class="ticks"/>
+<rect x="132" y="302" width="334" height="3" fill="#332d27"/>
+<rect id="progress" x="132" y="302" width="334" height="3" fill="var(--rim)"/>
+<g transform="translate(0 319)">
+  <text x="123" y="23" font-size="24" id="date" textLength="134" lengthAdjust="spacingAndGlyphs">2026.12.16</text>
+  <rect x="268" y="3" width="54" height="22" fill="var(--ink)"/>
+  <text id="day" x="295" y="20" text-anchor="middle" font-size="17" font-weight="900">WED</text>
+  <path d="M341 3v22" stroke="var(--tick)" stroke-width="1.3"/>
+  <g transform="translate(359 6)">
+    <path stroke="var(--ink)" stroke-width="1.8" fill="none" d="M0 0H30V16H0Z"/>
+    <rect x="32" y="4" width="3" height="8" fill="var(--ink)"/>
+    <path id="cells" fill="var(--ink)"/>
+    <path id="bolt" d="M17 -3L8 9H14L12 19L23 6H16Z" fill="var(--tick)" stroke="var(--dark)" stroke-width="1.25"/>
+  </g>
+  <text id="charge" x="464" y="22" text-anchor="end" font-size="22">--%</text>
+</g>
+<g>
+  <path class="hit" data-act="view" aria-label="时钟或倒计时" role="button" tabindex="0" d="M25 44H195L207 62H463V87H25Z"/>
+  <rect class="hit" data-act="toggle" aria-label="开始或暂停倒计时" role="button" tabindex="0" x="376" y="89" width="84" height="55"/>
+  <rect class="hit" data-act="reset" aria-label="重置倒计时" role="button" tabindex="0" x="376" y="148" width="84" height="29"/>
+  <rect class="hit" data-act="clock" aria-label="显示时钟" role="button" tabindex="0" x="376" y="181" width="84" height="55"/>
+  <path class="hit" data-act="skin" aria-label="切换装甲配色" role="button" tabindex="0" d="M0 360V272L42 238H102L48 360Z"/>
+  <rect class="hit" data-act="format" aria-label="切换计时制式" role="button" tabindex="0" x="293" y="93" width="77" height="31"/>
+</g>
+</svg>
+<script>
+(() => {
+  "use strict";
+  const id = name => document.getElementById(name);
+  const root = id("hud");
+  const put = (key, val) => { const el = id(key); if (el.textContent !== val) el.textContent = val; };
+  const set = (key, field, val) => {
+    const el = id(key);
+    if (el.getAttribute(field) !== String(val)) el.setAttribute(field, val);
+  };
+  const rect = (x,y,w,h) => "M"+x+" "+y+"h"+w+"v"+h+"h-"+w+"Z";
+  const range = (n, fn) => Array.from({length:n},(_,i)=>fn(i)).join("");
+  const two = n => String(n).padStart(2,"0");
+  const clamp = (n,lo,hi) => Math.max(lo,Math.min(n,hi));
+  const skins = ["eoe","roe","unit05","field"];
+  const days = ["SUN","MON","TUE","WED","THU","FRI","SAT"];
+  // Each face has its own calibration rail. No bitmap assets or remote fonts.
+  id("nicks").setAttribute("d",
+    range(12,i=>rect(29+i*39,6,2,6)+rect(35+i*39,6,2,6))+
+    range(16,i=>rect(1,27+i*21,4,1.5)));
+  id("indexMarks").setAttribute("d",
+    range(12,i=>rect(32+i*39,15,2,7))+
+    range(16,i=>rect(17,27+i*21,5,1.5)));
+  id("feet").setAttribute("d",range(11,i=>
+    rect(132+i*33,295,2,5)+rect(132+i*33,307,2,5)));
+  id("gears").innerHTML = ["STOP","SLOW","NORMAL","RACING"].map((s,i)=>{
+    const x = 106+67*i;
+    return '<g id="gear'+i+'" class="gear" transform="translate('+x+' 250)">'+
+      '<path d="M0 -6v4m59-4v4m-59 40v4m59-4v4" stroke="var(--trim)" stroke-width="1.4"/>'+
+      '<rect width="59" height="36" rx="1"/><text x="29.5" y="14.8">'+s+'</text>'+
+      '<rect class="strip" x="2" y="19" width="55" height="14" rx="1"/></g>';
+  }).join("");
+
+  // Separate bevels make the digits readable after the screen's JPEG pass.
+  const masks = [63,6,91,79,102,109,125,7,127,111];
+  function buildDigits(x,y,w,h,t) {
+    const mid = h/2, b=t*.51, space = Math.max(1,t*.095);
+    const poly = pts => "M"+pts.map(([a,b])=>(a+x).toFixed(1)+" "+(b+y).toFixed(1)).join("L")+"Z";
+    const top = [[b+space,b],[t+space,0],[w-t-space,0],[w-b-space,b],[w-t-space,t],[t+space,t]];
+    const left = [[0,t+space],[b,b+space],[t,t+space],[t,mid-b-space],[b,mid-space],[0,mid-b-space]];
+    const center = [[b+space,mid],[t+space,mid-b],[w-t-space,mid-b],[w-b-space,mid],[w-t-space,mid+b],[t+space,mid+b]];
+    const flipX = p => p.map(([a,b])=>[w-a,b]);
+    const flipY = p => p.map(([a,b])=>[a,h-b]);
+    const parts = [top,flipX(left),flipY(flipX(left)),flipY(top),flipY(left),left,center].map(poly);
+    return masks.map(m => parts.filter((_,i)=>m & (1<<i)).join(""));
+  }
+  const digits = [46,103,171,228,295,334].map((x,i) =>
+    i<4 ? buildDigits(x,94,52,139,12) : buildDigits(x,134,34,99,8));
+  set("unlit","d",digits.map(paths=>paths[8]).join(""));
+
+  // The host supplies wall time in ms. A wall-clock deadline avoids drift on
+  // slow USB frames and keeps counting while another page is visible.
+  let prefs, theme, mode, hours12, duration, warn, left, until, state;
+  let host = false, localTick, level = null, charging = false;
+  const getNumber = (value,fallback,lo,hi) =>
+    value===undefined || value==="" || !Number.isFinite(+value) ? fallback : clamp(Math.round(+value),lo,hi);
+  function reset() { state="ready"; until=0; left=duration; }
+  function configure(opts) {
+    const next = opts || {};
+    if (!prefs || prefs.theme !== next.theme)
+      theme = skins.includes(next.theme) ? next.theme : "eoe";
+    if (!prefs || prefs.view !== next.view) {
+      hours12 = next.view==="12";
+      mode = next.view==="timer" ? "timer" : "clock";
+    }
+    const minutes = getNumber(next.minutes,5,1,99);
+    const seconds = getNumber(next.seconds,0,0,59);
+    const span = (60*minutes+seconds)*1000;
+    if (duration !== span) { duration=span; reset(); }
+    warn = !["0","off","false"].includes(String(next.warning));
+    prefs = {...next};
+  }
+  function sync(now) {
+    if (state !== "running") return;
+    left = clamp(until-now,0,duration);
+    if (!left) state="ended";
+  }
+  function act(key,now) {
+    sync(now);
+    if (key==="toggle") {
+      mode="timer";
+      if (state==="running") state="paused";
+      else {
+        if (state==="ended") reset();
+        until=now+left;
+        state="running";
+      }
+    } else if (key==="reset") {
+      reset(); mode="timer";
+    } else if (key==="view") {
+      mode=mode==="timer" ? "clock" : "timer";
+    } else if (key==="clock") {
+      mode="clock";
+    } else if (key==="format") {
+      hours12=!hours12; mode="clock";
+    } else if (key==="skin" || key==="back") {
+      theme=skins[(skins.indexOf(theme)+(key==="skin"?1:skins.length-1))%skins.length];
+    }
+  }
+  function paint(now) {
+    sync(now);
+    const timer=mode==="timer", date=new Date(now), hour=date.getHours();
+    const internal=timer && state!=="ready";
+    const warning=internal && warn && left<=7000;
+    const form=hours12 ? (hour<12 ? "AM" : "PM") : "24H";
+    const cs=Math.ceil(left/10);
+    const string=timer ?
+      two(Math.floor(cs/6000))+two(Math.floor(cs/100)%60)+two(cs%100) :
+      two(hours12?(hour%12||12):hour)+two(date.getMinutes())+two(date.getSeconds());
+    for (let i=0;i<6;i++) set("d"+i,"d",digits[i][+string[i]]);
+    set("hud","data-theme",theme);
+    set("hud","data-alert",warning?"yes":"no");
+    set("tint","visibility",theme==="eoe" && !warning ? "visible":"hidden");
+    set("metal","mask",theme==="unit05" && !warning ? "url(#dots)":"none");
+    put("jp",timer?"活動限界まで":"現在の時間は");
+    put("en",timer?"ACTIVE TIME REMAINING:":"CURRENT TIME COUNTING:");
+    put("marker", timer ? (state==="ended"?"終了":"あと") : form);
+    set("marker","class", timer?"jp title":"title");
+    set("period","d",timer?"M283 224h7v8h-7z":"M283 161h6v6h-6zm0 47h6v6h-6z");
+    set("internal","class","lamp "+(internal?"on":"off"));
+    set("external","class","lamp "+(internal?"off":"on"));
+    const gear = !timer ? 2 : state==="paused"?1:state==="running"?3:0;
+    for(let i=0;i<4;i++) set("gear"+i,"class",gear===i?"gear active":"gear");
+    set("warning","class",warning?"on":"");
+    put("date",date.getFullYear()+"."+two(date.getMonth()+1)+"."+two(date.getDate()));
+    put("day",days[date.getDay()]);
+    const pct=Number.isFinite(level)?clamp(Math.round(level),0,100):null;
+    put("charge",pct==null?"--%":pct+"%");
+    set("cells","d",range(pct==null?0:Math.round(pct/20),i=>rect(3+5*i,3,4,10)));
+    set("bolt","visibility",charging && pct!==null ? "visible":"hidden");
+    const amount=timer?Math.ceil(left/1000)/(duration/1000):(date.getSeconds()+1)/60;
+    set("progress","width", Math.round(334*amount));
+    set("clock","aria-label",string.slice(0,2)+":"+string.slice(2,4)+(timer?".":":")+string.slice(4));
+  }
+  window.neos75SetOptions = opts => { configure(opts); paint(Date.now()); };
+  window.neos75Update = (data={}) => {
+    if (!host) { host=true; clearTimeout(localTick); }
+    if (data.options) configure(data.options);
+    if ("kb_battery" in data) level=data.kb_battery;
+    if ("kb_charging" in data) charging=data.kb_charging;
+    const now=Number.isFinite(data.now)?data.now:Date.now();
+    if (data.frame?.active) {
+      for(const event of data.frame.actions||[]) act(event.action,now);
+      const gestures={press:"view",cw:"skin",ccw:"back",hold_cw:"skin",hold_ccw:"reset"};
+      for(const event of data.frame.inputs||[]) act(gestures[event.gesture],now);
+    }
+    paint(now);
+  };
+
+  // A browser preview works as a self-contained file. No timers run alongside
+  // Neos75's own renderer once the first device update arrives.
+  function previewTick() {
+    if (host) return;
+    paint(Date.now());
+    localTick=setTimeout(previewTick,mode==="timer" && state==="running"?80:1000-Date.now()%1000+5);
+  }
+  function manual(command) {
+    if (!command) return;
+    const now=Date.now();
+    act(command,now);
+    clearTimeout(localTick);
+    if (host) paint(now); else previewTick();
+  }
+  root.addEventListener("click",e=>manual(e.target.dataset.act));
+  document.addEventListener("keydown",e=>{
+    if(e.repeat || e.altKey || e.ctrlKey || e.metaKey) return;
+    const shortcuts={" ":"toggle",Enter:"toggle",r:"reset",t:"view",h:"format",ArrowRight:"skin",ArrowLeft:"back"};
+    const command = (e.key==="Enter" || e.key===" ") && e.target.dataset?.act || shortcuts[e.key];
+    if(command) { e.preventDefault(); manual(command); }
+  });
+  configure(Object.fromEntries(new URLSearchParams(location.search)));
+  previewTick();
+})();
+</script>
+</body>
+</html>
